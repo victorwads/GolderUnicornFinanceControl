@@ -41,6 +41,14 @@ describe('prepareMeaningSearch', () => {
     expect(meaning.isWithoutMeaning()).toBe(false);
   });
 
+  it('puts a match by meaning ahead of a record that shares half of the words', async () => {
+    // "conta de luz": the bank fee only has "conta", and ENEL is the electricity company
+    const fee = { id: 'fee', text: 'fee' };
+    session.engine = engineWith(async () => (id) => (id === 'enel' ? 0.2 : 0));
+    const { blend } = await prepareMeaningSearch('t', 'conta de luz');
+    expect(blend([{ item: fee, score: 0.5 }], [fee, enel]).map(({ item }) => item.id)).toEqual(['enel', 'fee']);
+  });
+
   it('embeds the query once and scores every part on the same scale', async () => {
     session.engine = engineWith();
     const { blend } = await prepareMeaningSearch('t', 'luz');

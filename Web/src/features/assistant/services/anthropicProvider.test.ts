@@ -149,17 +149,20 @@ describe("requests", () => {
   });
 
   it("records the usage without charging the app limit", async () => {
-    replies = [reply([finish])];
+    replies = [reply([use("a", "accounts_count")]), reply([finish])];
     const expensive = new AiCallContext("big", "gpt-5.4");
     expensive.tokens = { input: 1e7, cachedInput: 0, output: 0 };
     expensive.finishedAt = new Date();
-    repos.aiCalls.getAll.mockResolvedValue([expensive]);
+    repos.aiCalls.put(expensive);
     await createController().run("oi", "pt-BR");
 
     expect(addUse).toHaveBeenCalledWith({ ai: { [MODEL]: { requests: 1 } } });
     expect(addUse).toHaveBeenCalledWith({ ai: { [MODEL]: { input: 3210, cachedInput: 3000, output: 50 } } });
     expect(lastContext.provider).toBe("Anthropic");
     expect(lastContext.getCostBRL()).toBe(0);
+    expect(lastContext.tokens).toEqual({ input: 6420, cachedInput: 6000, output: 100 });
+    expect(lastContext.history.at(-2)).toMatchObject({ processing: { inputTokens: 3210, cachedInputTokens: 3000, outputTokens: 50 } });
+    expect(repos.aiCalls.set).toHaveBeenCalledWith(lastContext, true);
   });
 });
 
@@ -168,7 +171,8 @@ describe("changing provider in the same conversation", () => {
     const openRouter: any[] = [];
     vi.mocked(createOpenAIClient).mockResolvedValue({ chat: { completions: { create: async (params: any) => {
       openRouter.push(JSON.parse(JSON.stringify(params)));
-      return { model: "gpt-5.4-mini", choices: [{ finish_reason: "tool_calls", message: { role: "assistant", content: null, tool_calls: [
+      // Without prompt_tokens_details, as models without cache answer
+      return { model: "gpt-5.4-mini", usage: { prompt_tokens: 100, completion_tokens: 10 }, choices: [{ finish_reason: "tool_calls", message: { role: "assistant", content: null, tool_calls: [
         { id: "call:1", type: "function", function: { name: "state_to_user", arguments: '{"message":"Olá"}' } },
       ] } }] };
     } } } } as any);
@@ -188,6 +192,7 @@ describe("changing provider in the same conversation", () => {
     await controller.run("terceira", "pt-BR");
     expect(JSON.stringify(openRouter[1].messages)).not.toContain("sig");
     expect(openRouter[1].messages.some(({ content }: any) => content === "Oi")).toBe(true);
+    expect(lastContext.tokens).toEqual({ input: 3410, cachedInput: 3000, output: 70 });
   });
 
   it("leaves out reasoning written with other instructions or tools", async () => {
