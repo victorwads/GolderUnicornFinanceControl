@@ -25,7 +25,15 @@ export function useExportDataModel(): ExportDataViewModel {
 
   const handleExport = async (format: 'json' | 'csv') => {
     try {
-      await exportUserData(format);
+      const { failedDomains } = await exportUserData(format);
+      if (failedDomains.length > 0) {
+        toast({
+          variant: "destructive",
+          title: Lang.visual.privacy.exportPartialTitle,
+          description: Lang.visual.privacy.exportErrorToastDescription(failedDomains.length),
+        });
+        return;
+      }
       toast({
         title: "Exportação concluída",
         description: "Seus dados foram exportados com sucesso.",
