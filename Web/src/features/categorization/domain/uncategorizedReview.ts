@@ -9,11 +9,8 @@ export interface ReviewableTransaction {
   _deletedAt?: Date;
 }
 
-export type ReviewOutcome = 'confirmed' | 'changed' | 'skipped';
-
 export interface ReviewDecision<T> {
   item: T;
-  outcome: ReviewOutcome;
   /** Absent when the item was skipped: nothing is saved for it. */
   categoryId?: string;
 }
@@ -58,14 +55,13 @@ export function resolveDecision<T>(
 ): ReviewDecision<T> {
   const [item] = state.pending;
   if (item === undefined) throw new Error('The review has no pending items');
-  if (action.type === 'skip') return { item, outcome: 'skipped' };
+  if (action.type === 'skip') return { item };
   if (action.type === 'confirm') {
     if (!suggestion) throw new Error('There is no suggestion to confirm');
-    return { item, outcome: 'confirmed', categoryId: suggestion.categoryId };
+    return { item, categoryId: suggestion.categoryId };
   }
   if (!action.categoryId) throw new Error('Choose a category or skip the item');
-  const isSameAsSuggested = action.categoryId === suggestion?.categoryId;
-  return { item, outcome: isSameAsSuggested ? 'confirmed' : 'changed', categoryId: action.categoryId };
+  return { item, categoryId: action.categoryId };
 }
 
 /** Moves to the next item. Call it only after the decision was saved. */

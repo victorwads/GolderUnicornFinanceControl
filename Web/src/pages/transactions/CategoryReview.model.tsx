@@ -99,7 +99,7 @@ export function useCategoryReviewModel(): CategoryReviewViewModel {
   }
 
   const decisions = review?.decisions ?? [];
-  const skipped = decisions.filter(({ outcome }) => outcome === "skipped").length;
+  const skipped = decisions.filter(({ categoryId }) => !categoryId).length;
   const total = decisions.length + (review?.pending.length ?? 0);
   const status = hasLoadError ? "error" : !review ? "loading" : item ? "reviewing" : total > 0 ? "finished" : "empty";
 
