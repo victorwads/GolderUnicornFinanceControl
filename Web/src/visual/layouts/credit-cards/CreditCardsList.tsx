@@ -114,12 +114,12 @@ export default function CreditCardsList({
             <div className="flex-1 min-w-0">
               <p className="text-base font-semibold text-foreground truncate">{card.name}</p>
               <p className="text-sm text-muted-foreground">{card.brand}</p>
-              <p className="mt-1 flex items-center gap-1 text-sm text-muted-foreground">
+              <div className="mt-1 flex items-center gap-1 text-sm text-muted-foreground">
                 {Lang.invoices.cardTotal}:
                 {card.invoice === null
                   ? <Skeleton className="inline-block h-4 w-16" />
                   : <span className="font-medium text-foreground">{formatCurrency(card.invoice)}</span>}
-              </p>
+              </div>
               {card.archived && (
                 <div className="mt-1 flex flex-wrap items-center gap-2">
                   <Badge variant="secondary">{Lang.cardArchive.badge}</Badge>
