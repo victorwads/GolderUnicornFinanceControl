@@ -12,7 +12,7 @@ import {
   ToSettingsRoute,
   MoreViewModel
 } from "@layouts/core/More";
-import { Calendar, CreditCard, FileCode2, FileText, Link2, Receipt, Sparkles, Wallet, Lock, Bot } from "lucide-react";
+import { Calendar, CreditCard, FileCode2, FileText, Link2, PieChart, Receipt, Sparkles, Wallet, Lock, Bot } from "lucide-react";
 
 export function useMoreModel(): MoreViewModel {
   const router = useNavigate();
@@ -50,6 +50,7 @@ export function useMoreModel(): MoreViewModel {
           { label: "Contas", icon: Wallet, route: "/accounts" },
           { label: "Cartões de Crédito", icon: CreditCard, route: "/creditcards" },
           { label: "Categorias", icon: Receipt, route: "/categories" },
+          { label: "Gastos por categoria", icon: PieChart, route: "/spending" },
           { label: "Gastos e Entradas Recorrentes", icon: Calendar, route: "/recurrents" },
         ],
       },

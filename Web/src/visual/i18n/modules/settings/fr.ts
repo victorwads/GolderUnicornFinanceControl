@@ -83,6 +83,7 @@ const fr: SettingsModuleTranslation = {
       turnOn: "Activer",
       idle: "Activée. Le modèle s’ouvre quand vous utilisez la recherche de l’assistant.",
       loading: (percent) => `Préparation du modèle : ${percent} %`,
+      reading: "Lecture de vos données…",
       indexing: (done, total) => `Préparation de vos données : ${done} sur ${total}`,
       paused: (done, total) => `En pause à ${done} sur ${total}.`,
       ready: (total) => `Prête : ${total} éléments.`,

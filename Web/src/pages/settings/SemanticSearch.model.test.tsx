@@ -60,6 +60,11 @@ describe("semantic search settings", () => {
     expect(session.setIndexingPaused).toHaveBeenCalledWith(true);
   });
 
+  it("does not say it is ready while the records are still being read", async () => {
+    await show(ready, { indexed: 0, total: 0, isReading: true } as Partial<SemanticSearchState>);
+    expect(screen.getByRole("status").textContent).toContain("Lendo seus registros");
+  });
+
   it("says when the search covers only part of the history", async () => {
     await show(ready, { isPartial: true });
     expect(screen.getByText(/Parte do histórico/)).toBeTruthy();

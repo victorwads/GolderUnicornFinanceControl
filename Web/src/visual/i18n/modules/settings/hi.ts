@@ -83,6 +83,7 @@ const hi: SettingsModuleTranslation = {
       turnOn: "चालू करें",
       idle: "चालू है। सहायक की खोज इस्तेमाल करने पर मॉडल खुलेगा।",
       loading: (percent) => `मॉडल तैयार हो रहा है: ${percent}%`,
+      reading: "आपके रिकॉर्ड पढ़े जा रहे हैं…",
       indexing: (done, total) => `आपके रिकॉर्ड तैयार हो रहे हैं: ${total} में से ${done}`,
       paused: (done, total) => `${total} में से ${done} रिकॉर्ड पर रुका है।`,
       ready: (total) => `तैयार: ${total} रिकॉर्ड।`,

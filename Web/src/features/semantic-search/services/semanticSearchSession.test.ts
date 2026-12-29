@@ -34,7 +34,10 @@ import {
   acceptSemanticSearch, getSemanticSearch, getSemanticSearchState, removeSemanticSearch, setIndexingPaused, startSemanticSearch,
 } from './semanticSearchSession';
 
-const repository = (items: object[], isReady = true) => ({ isReady, getCache: () => items });
+const repository = (items: object[], loading: Promise<void> = Promise.resolve()) => ({
+  waitUntilReady: () => loading,
+  getCache: () => items,
+});
 const history = (stored: object[], changes: { items?: object[]; deletedIds?: string[] } = {}, complete = true) => ({
   getChangesSince: vi.fn(async (_since: Date) => ({ items: [], deletedIds: [], ...changes })),
   walkLocal: vi.fn(async (_options: object, visit: (items: object[]) => void) => {
@@ -54,7 +57,7 @@ beforeEach(async () => {
     categories: repository([{ id: 'home', name: 'Moradia' }]),
     accountTransactions: history([{ id: 'enel', description: 'ENEL 1234', categoryId: 'home', value: -98.7 }]),
     creditCardsTransactions: history([]),
-    recurrentTransactions: repository([{ id: 'loading', description: 'Aluguel' }], false),
+    recurrentTransactions: repository([{ id: 'rent', description: 'Aluguel' }]),
   };
 });
 
@@ -71,10 +74,22 @@ describe('semantic search session', () => {
     expect(embedders).toHaveLength(0);
   });
 
-  it('indexes loaded repositories only, without amounts', async () => {
+  it('waits for the lists still loading before saying that the records are ready', async () => {
+    let finish = () => undefined as void;
+    const loading = new Promise<void>((resolve) => { finish = resolve; });
+    app.repositories.categories = repository([{ id: 'home', name: 'Moradia' }], loading);
+    await acceptSemanticSearch();
+    expect(getSemanticSearchState()).toMatchObject({ total: 0, isReading: true });
+    finish();
+    await vi.waitFor(() => expect(getSemanticSearchState()).toMatchObject({ indexed: 3, total: 3, isReading: false }));
+  });
+
+  it('indexes what is on the device, without amounts', async () => {
     expect(await acceptSemanticSearch()).toBe(true);
-    await vi.waitFor(() => expect(getSemanticSearchState()).toMatchObject({ indexed: 2, total: 2 }));
-    expect(embedders[0].embedded.sort()).toEqual(['ENEL | Moradia | luz, energia, energia eletrica, eletricidade', 'Moradia']);
+    await vi.waitFor(() => expect(getSemanticSearchState()).toMatchObject({ indexed: 3, total: 3 }));
+    expect(embedders[0].embedded.sort()).toEqual([
+      'Aluguel | aluguel, financiamento imobiliario, rent', 'ENEL | Moradia | luz, energia, energia eletrica, eletricidade', 'Moradia',
+    ]);
   });
 
   it('walks the history once and then follows only the changes', async () => {
@@ -84,11 +99,11 @@ describe('semantic search session', () => {
     );
     app.repositories.accountTransactions = entries;
     await acceptSemanticSearch();
-    await vi.waitFor(() => expect(getSemanticSearchState()).toMatchObject({ indexed: 3, total: 3, isPartial: false }));
+    await vi.waitFor(() => expect(getSemanticSearchState()).toMatchObject({ indexed: 4, total: 4, isPartial: false }));
     const before = Date.now();
     await startSemanticSearch();
     await vi.waitFor(() => expect(embedders[0].embedded.some((text) => text.startsWith('Uber'))).toBe(true));
-    await vi.waitFor(() => expect(getSemanticSearchState()).toMatchObject({ indexed: 3, total: 3, isPartial: false }));
+    await vi.waitFor(() => expect(getSemanticSearchState()).toMatchObject({ indexed: 4, total: 4, isPartial: false }));
     expect(entries.walkLocal).toHaveBeenCalledOnce();
     expect(entries.getChangesSince.mock.calls[0][0].getTime()).toBeLessThan(before);
   });
@@ -96,7 +111,7 @@ describe('semantic search session', () => {
   it('says that the search is partial when the device lacks part of the history', async () => {
     app.repositories.accountTransactions = history([{ id: 'recent', description: 'ENEL' }], {}, false);
     await acceptSemanticSearch();
-    await vi.waitFor(() => expect(getSemanticSearchState()).toMatchObject({ indexed: 2, isPartial: true }));
+    await vi.waitFor(() => expect(getSemanticSearchState()).toMatchObject({ indexed: 3, isPartial: true }));
   });
 
   it('keeps one engine per user and never reuses the one of another account', async () => {

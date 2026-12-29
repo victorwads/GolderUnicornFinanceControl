@@ -17,6 +17,7 @@ export default function SemanticSearchSettings({ model }: SemanticSearchSettings
     off: model.isDownloaded ? LocalLang.alreadyDownloaded : LocalLang.offer(megabytes),
     idle: LocalLang.idle,
     loading: LocalLang.loading(model.downloadPercent),
+    reading: LocalLang.reading,
     indexing: LocalLang.indexing(indexed, total),
     paused: LocalLang.paused(indexed, total),
     ready: LocalLang.ready(total),
@@ -62,7 +63,7 @@ export default function SemanticSearchSettings({ model }: SemanticSearchSettings
 
 export interface SemanticSearchSettingsViewModel {
   /** 'incompatible': the device cannot run the model, so nothing is offered. */
-  phase: "checking" | "incompatible" | "off" | "idle" | "loading" | "indexing" | "paused" | "ready" | "failed" | "gpu-lost";
+  phase: "checking" | "incompatible" | "off" | "idle" | "loading" | "reading" | "indexing" | "paused" | "ready" | "failed" | "gpu-lost";
   megabytes: number;
   termsName: string;
   termsUrl: string;

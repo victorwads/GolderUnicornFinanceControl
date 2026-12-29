@@ -131,6 +131,8 @@ export class SemanticCollection<T extends RankableDocument = RankableDocument> {
 
   /** Embeds whatever still has no vector. The engine calls it when the model becomes ready. */
   reindex(removedBefore = 0, onProgress?: (progress: SyncProgress) => void): Promise<SyncReport> {
+    // The new totals are known at once, before any vector
+    this.context.notify();
     const run = this.work.then(() => this.updateVectors(removedBefore, onProgress));
     this.work = run;
     return run;

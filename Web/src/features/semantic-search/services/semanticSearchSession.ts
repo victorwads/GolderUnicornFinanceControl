@@ -13,14 +13,21 @@ const HISTORY_REPOSITORIES = ['accountTransactions', 'creditCardsTransactions'] 
 /** Changes are asked from a little before the last read, in case the device clock is ahead. */
 const CLOCK_MARGIN_MS = 5 * 60_000;
 
+export interface SemanticSearchSessionState extends SemanticSearchState {
+  /** The records are still being read, so the totals are not the final ones. */
+  isReading: boolean;
+}
+
 /** Everything here stays off until the user accepts the download of the model. */
-let engineState: SemanticSearchState | null = null;
+let engineState: SemanticSearchSessionState | null = null;
+/** Engines whose records were already read once. */
+const prepared = new WeakSet<SemanticSearch>();
 /** Collections of history that were already read, and from when on to ask for changes. */
 const historyReadAt = new WeakMap<SemanticCollection, Date>();
 const listeners = new Set<() => void>();
 
-function emit(state: SemanticSearchState | null): void {
-  engineState = state;
+function emit(engine: SemanticSearch | null): void {
+  engineState = engine && { ...engine.state, isReading: !prepared.has(engine) };
   listeners.forEach((listener) => listener());
 }
 
@@ -29,7 +36,7 @@ export function subscribeToSemanticSearch(listener: () => void): () => void {
   return () => listeners.delete(listener);
 }
 
-export function getSemanticSearchState(): SemanticSearchState | null {
+export function getSemanticSearchState(): SemanticSearchSessionState | null {
   return engineState;
 }
 
@@ -50,8 +57,8 @@ export function getSemanticSearch(): SemanticSearch | null {
     embedder: new WorkerEmbedder(),
     paused: preferences.isPaused(),
   });
-  engine.subscribe(() => emit(engine.state));
-  emit(engine.state);
+  engine.subscribe(() => emit(engine));
+  emit(engine);
   return engine;
 }
 
@@ -68,7 +75,7 @@ export async function acceptSemanticSearch(): Promise<boolean> {
 export async function startSemanticSearch(): Promise<boolean> {
   const engine = getSemanticSearch();
   if (!engine || engine.modelStatus.state === 'failed') return false;
-  indexUserData(engine);
+  void readUserData(engine);
   return engine.loadModel();
 }
 
@@ -89,37 +96,48 @@ export function setIndexingPaused(paused: boolean): void {
   else engine?.resume();
 }
 
+async function readUserData(engine: SemanticSearch): Promise<void> {
+  try {
+    await indexUserData(engine);
+  } catch (error) {
+    console.warn('Could not read the records to prepare the search', error);
+  }
+  prepared.add(engine);
+  if (getActiveSemanticSearch(engine.userId) === engine) emit(engine);
+}
+
 /** Reads only what is on this device: indexing never downloads history. */
-function indexUserData(engine: SemanticSearch): void {
+async function indexUserData(engine: SemanticSearch): Promise<void> {
   const { categories, recurrentTransactions, ...repositories } = getRepositories();
-  if (!categories.isReady) return;
+  // Right after the user accepts, these small lists may not be loaded yet
+  await Promise.all([categories.waitUntilReady(), recurrentTransactions.waitUntilReady()]);
+  if (getActiveSemanticSearch(engine.userId) !== engine) return;
+
   const paths = categoryPaths(categories.getCache());
   const toDocuments = (entries: (EntrySource & { categoryId?: string })[]) =>
     entries.map((entry) => entryDocument(entry, entry.categoryId ? paths.get(entry.categoryId) : undefined));
 
   void engine.collection('categories').sync([...paths].map(([id, text]) => ({ id, text })));
-  // A list still loading would look like deletions
-  if (recurrentTransactions.isReady) {
-    void engine.collection('recurrentTransactions').sync(toDocuments(recurrentTransactions.getCache()));
-  }
+  void engine.collection('recurrentTransactions').sync(toDocuments(recurrentTransactions.getCache()));
 
-  for (const name of HISTORY_REPOSITORIES) {
+  await Promise.all(HISTORY_REPOSITORIES.map(async (name) => {
     const collection = engine.collection(name);
     const since = historyReadAt.get(collection);
     historyReadAt.set(collection, new Date(Date.now() - CLOCK_MARGIN_MS));
-    const read = since
-      ? indexChanges(repositories[name], since, collection, toDocuments)
-      : indexHistory(repositories[name], collection, toDocuments);
-    void read.catch((error) => {
+    try {
+      if (since) await indexChanges(repositories[name], since, collection, toDocuments);
+      else await indexHistory(repositories[name], collection, toDocuments);
+    } catch (error) {
       if (since) historyReadAt.set(collection, since);
       else historyReadAt.delete(collection);
       console.warn(`Could not read ${name} to prepare the search`, error);
-    });
-  }
+    }
+  }));
 }
 
 type HistoryRepository = Repositories[(typeof HISTORY_REPOSITORIES)[number]];
 
+/** Resolves when the records were read; their vectors are created afterwards. */
 async function indexHistory(
   repository: HistoryRepository,
   collection: SemanticCollection,
@@ -127,8 +145,8 @@ async function indexHistory(
 ): Promise<void> {
   const documents: RankableDocument[] = [];
   const { complete } = await repository.walkLocal({}, (entries: EntrySource[]) => { documents.push(...toDocuments(entries)); });
-  if (complete) await collection.sync(documents);
-  else await collection.upsert(documents);
+  if (complete) void collection.sync(documents);
+  else void collection.upsert(documents);
 }
 
 /** After the first walk, only what was created, edited or deleted since then. */
@@ -139,5 +157,6 @@ async function indexChanges(
   toDocuments: (entries: EntrySource[]) => RankableDocument[],
 ): Promise<void> {
   const { items, deletedIds } = await repository.getChangesSince(since);
-  await Promise.all([collection.remove(deletedIds), collection.upsert(toDocuments(items))]);
+  void collection.remove(deletedIds);
+  void collection.upsert(toDocuments(items));
 }

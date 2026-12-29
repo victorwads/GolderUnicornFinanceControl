@@ -22,7 +22,7 @@ function phaseOf(isCompatible: boolean | null, isAccepted: boolean, state: Retur
   if (!state || state.model.state === "idle") return "idle";
   if (state.model.state === "failed") return state.model.reason === "gpu-lost" ? "gpu-lost" : "failed";
   if (state.model.state === "loading") return "loading";
-  if (state.indexed === state.total) return "ready";
+  if (state.indexed === state.total) return state.isReading ? "reading" : "ready";
   return state.paused ? "paused" : "indexing";
 }
 
