@@ -254,7 +254,7 @@ Notas importantes:
 
 - vetores devem ser armazenados com versionamento (`modelId`, `vectorVersion`, `updatedAt`)
 - considerar compressão/quantização no payload salvo remotamente
-- por segurança e consistência com o app, manter criptografia via `RepositoryWithCrypt`
+- não salvar o vetor como `number[]` via `RepositoryWithCrypt`: o esquema usado para números não protege vetores. Serializar em um único blob e cifrar com AES-GCM. Ver [Decisão: busca vetorial no Firestore](./VectorSearchDecision.md)
 
 ## Plano de Implementação
 
