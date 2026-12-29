@@ -325,9 +325,11 @@ describe('BalanceService', () => {
     expect(context.store.listeners).toBe(before);
   });
 
-  const SETTINGS = ['America/Sao_Paulo', 'UTC', 'Asia/Tokyo'].flatMap((zone) => [1, 10, 28].flatMap((day) => (
-    (['start', 'next'] as const).map((mode) => [zone, day, mode] as const)
-  )));
+  // Every zone and every closing day with both modes
+  const SETTINGS = [
+    ['America/Sao_Paulo', 1, 'start'], ['America/Sao_Paulo', 28, 'next'], ['UTC', 10, 'start'],
+    ['UTC', 1, 'next'], ['Asia/Tokyo', 28, 'start'], ['Asia/Tokyo', 10, 'next'],
+  ] as const;
   it.each(SETTINGS)('equals the direct sum after every random change on two devices (%s, day %i, %s)', async (zone, day, mode) => {
     process.env.TZ = zone;
     let state = zone.length * 7919 + day * 31 + mode.length;

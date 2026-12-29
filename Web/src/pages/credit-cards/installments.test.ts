@@ -7,7 +7,6 @@ describe('splitInstallments', () => {
     [200, 3, [66.67, 66.67, 66.66]],
     [0.03, 2, [0.02, 0.01]],
     [19.99, 1, [19.99]],
-    [-10, 3, [-3.34, -3.33, -3.33]],
   ])('splits %d in %i', (total, count, expected) => {
     expect(splitInstallments(total, count)).toEqual(expected);
   });

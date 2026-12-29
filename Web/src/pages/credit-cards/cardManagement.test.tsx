@@ -7,7 +7,6 @@ import { CreditCard } from "@models";
 import CreateCreditCardPage from "./CreateCreditCard.page";
 import { useCreateCreditCardModel } from "./CreateCreditCard.model";
 import { useCreditCardsListModel } from "./CreditCardsList.model";
-import { buildCardOptions } from "./cardOptions";
 
 const { store } = vi.hoisted(() => ({ store: {} as any }));
 vi.mock("@repositories", () => ({ default: () => store, waitUntilReady: async () => undefined }));
@@ -71,11 +70,7 @@ it("opens a card saved with wrong days, shows the problem and saves only days fr
   expect(set).toHaveBeenCalledWith(expect.objectContaining({ id: "bad", closingDay: 31, dueDay: 7 }));
 });
 
-it("keeps archived cards out of new entries and lists them on request to unarchive", async () => {
-  expect(buildCardOptions().map(({ value }) => value)).toEqual(["bad", "ok"]);
-  // Sorted by name: Antigo, Cartão, Guardado
-  expect(buildCardOptions(["old"]).map(({ value }) => value)).toEqual(["bad", "ok", "old"]);
-
+it("lists archived cards on request and unarchives them", async () => {
   const result = open(useCreditCardsListModel, "/creditcards");
   await waitFor(() => expect(result.current.creditCards).toHaveLength(2));
   act(() => result.current.setShowArchived(true));

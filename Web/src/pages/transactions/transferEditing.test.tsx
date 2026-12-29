@@ -117,6 +117,14 @@ describe('editing a transfer', () => {
   });
 });
 
+describe('new transfer', () => {
+  it('refuses an empty date', async () => {
+    const { result } = renderHook(useCreateTransferModel, { wrapper: wrapper('/create', '/create') });
+    await act(async () => result.current.onSubmit({ ...form, date: '' }));
+    expect(saveAll).not.toHaveBeenCalled();
+  });
+});
+
 describe('transfer that cannot be edited', () => {
   const withoutLink = () => { delete (saved[0] as any).transfer; };
   const withoutOther = () => { saved = [saved[0]]; };

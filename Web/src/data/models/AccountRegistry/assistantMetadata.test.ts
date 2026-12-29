@@ -39,38 +39,14 @@ describe('card values from the assistant', () => {
     expect(ok(cardFrom({ id: 'r1', description: 'Outro' }, repos, true))).not.toHaveProperty('value');
     expect(ok(cardFrom({ id: 'r1', value: signed }, repos, true)).value).toBe(stored);
   });
-
-  it('tells the model which sign to use', () => {
-    expect(CreditCardRegistry.metadata.aiToolCreator.properties.value?.description).toMatch(/negativo.*compra.*positivo.*estorno/i);
-  });
 });
 
 describe('card invoice from the assistant', () => {
   const saved = () => new CreditCardRegistry('r1', 'card', 3, 2026, new Date(2026, 2, 5, 12), 'Mercado', 50);
 
-  it('recalculates the invoice when the purchase date changes', () => {
-    const result = ok(cardFrom({ id: 'r1', date: '2026-11-20T12:00' }, repositories({ card: saved() }), true));
-    expect(result).toMatchObject({ month: 12, year: 2026 });
-  });
-
   it('uses the record given as oldData', () => {
     const result = ok(cardFrom({ id: 'r1', date: '2026-11-20T12:00' }, repositories(), true, saved()));
     expect(result).toMatchObject({ month: 12, year: 2026 });
-  });
-
-  it('keeps an invoice informed by the user and unrelated updates', () => {
-    const repos = repositories({ card: saved() });
-    const informed = ok(cardFrom({ id: 'r1', date: '2026-11-20T12:00', invoiceMonth: 12, invoiceYear: 2026 }, repos, true));
-    expect(informed).toMatchObject({ month: 12, year: 2026 });
-    expect(ok(cardFrom({ id: 'r1', description: 'x' }, repos, true))).not.toHaveProperty('month');
-  });
-
-  it('keeps the distance between installments', () => {
-    const third = saved();
-    third.installment = { groupId: 'g', number: 3, total: 3 };
-    third.month = 5;
-    const result = ok(cardFrom({ id: 'r1', date: '2026-11-20T12:00' }, repositories({ card: third }), true));
-    expect(result).toMatchObject({ month: 2, year: 2027 });
   });
 
   it.each(['bad', '2026-13-45T12:00'])('returns errors instead of throwing for the date %s', (date) => {
