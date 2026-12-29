@@ -10,11 +10,13 @@ import { canRunModel } from './webGpu';
 import { WorkerEmbedder } from './workerEmbedder';
 
 const HISTORY_REPOSITORIES = ['accountTransactions', 'creditCardsTransactions'] as const;
+/** Changes are asked from a little before the last read, in case the device clock is ahead. */
+const CLOCK_MARGIN_MS = 5 * 60_000;
 
 /** Everything here stays off until the user accepts the download of the model. */
 let engineState: SemanticSearchState | null = null;
-/** Engines whose history was already read in this session. */
-const historyRead = new WeakSet<SemanticSearch>();
+/** Collections of history that were already read, and from when on to ask for changes. */
+const historyReadAt = new WeakMap<SemanticCollection, Date>();
 const listeners = new Set<() => void>();
 
 function emit(state: SemanticSearchState | null): void {
@@ -101,14 +103,16 @@ function indexUserData(engine: SemanticSearch): void {
     void engine.collection('recurrentTransactions').sync(toDocuments(recurrentTransactions.getCache()));
   }
 
-  const isFirstTime = !historyRead.has(engine);
-  historyRead.add(engine);
   for (const name of HISTORY_REPOSITORIES) {
     const collection = engine.collection(name);
-    // Entries created or edited since the walk are in the periods held in memory
-    if (!isFirstTime) void collection.upsert(toDocuments(repositories[name].getCache()));
-    else void indexHistory(repositories[name], collection, toDocuments).catch((error) => {
-      historyRead.delete(engine);
+    const since = historyReadAt.get(collection);
+    historyReadAt.set(collection, new Date(Date.now() - CLOCK_MARGIN_MS));
+    const read = since
+      ? indexChanges(repositories[name], since, collection, toDocuments)
+      : indexHistory(repositories[name], collection, toDocuments);
+    void read.catch((error) => {
+      if (since) historyReadAt.set(collection, since);
+      else historyReadAt.delete(collection);
       console.warn(`Could not read ${name} to prepare the search`, error);
     });
   }
@@ -125,4 +129,15 @@ async function indexHistory(
   const { complete } = await repository.walkLocal({}, (entries: EntrySource[]) => { documents.push(...toDocuments(entries)); });
   if (complete) await collection.sync(documents);
   else await collection.upsert(documents);
+}
+
+/** After the first walk, only what was created, edited or deleted since then. */
+async function indexChanges(
+  repository: HistoryRepository,
+  since: Date,
+  collection: SemanticCollection,
+  toDocuments: (entries: EntrySource[]) => RankableDocument[],
+): Promise<void> {
+  const { items, deletedIds } = await repository.getChangesSince(since);
+  await Promise.all([collection.remove(deletedIds), collection.upsert(toDocuments(items))]);
 }

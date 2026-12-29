@@ -28,6 +28,7 @@ it("offers an archived account only to the entry that already uses it", () => {
 });
 
 it("opens each account with a real button and never nests one button in another", async () => {
+  (globalThis as any).CurrentLangInfo = { short: "pt-BR" };
   const navigate = vi.fn();
   render(<AccountsList model={{
     navigate, accounts: [{ id: "old", name: "old", bank: "Banco", balance: 1, color: "#000", archived: true }],

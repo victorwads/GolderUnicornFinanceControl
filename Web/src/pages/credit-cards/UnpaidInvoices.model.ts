@@ -4,8 +4,9 @@ import { useNavigate } from "react-router-dom";
 import routes from "@features/navigate";
 import type { UnpaidInvoicesViewModel } from "@layouts/credit-cards/UnpaidInvoices";
 import type { HistoryState } from "@components/HistoryNotice";
+import { getInvoiceDates } from "@models";
 import getRepositories, { waitUntilReady } from "@repositories";
-import { getInvoiceDay, getServices, type InvoiceMonth, type InvoiceSummary } from "@services";
+import { getServices, type InvoiceMonth, type InvoiceSummary } from "@services";
 
 /** From the next month back. Older ones are only read when asked. */
 const FIRST_OFFSET = 1;
@@ -66,7 +67,7 @@ export function useUnpaidInvoicesModel(): UnpaidInvoicesViewModel {
   return {
     invoices: invoices && invoices.map((summary) => {
       const card = getRepositories().creditCards.getLocalById(summary.cardId);
-      const dueDate = getInvoiceDay(summary.month, card?.dueDay ?? 1);
+      const dueDate = getInvoiceDates(card ?? { closingDay: 1, dueDay: 1 }, summary.month).due;
       return { summary, card, dueDate };
     })
       .sort((a, b) => a.dueDate.getTime() - b.dueDate.getTime())

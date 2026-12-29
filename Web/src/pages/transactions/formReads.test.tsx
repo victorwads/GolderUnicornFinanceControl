@@ -86,9 +86,10 @@ beforeEach(async () => {
     return repository;
   };
   const named = ["a", "b"].map((id) => ({ id, name: id, bank: {} }));
+  const card = { id: "card", name: "Cartão", closingDay: 10, dueDay: 20, bank: {} };
   Object.assign(holder.store, {
     accounts: { getCacheWithBank: () => named },
-    creditCards: { getCacheWithBank: () => [{ id: "card", name: "Cartão", bank: {} }] },
+    creditCards: { getCacheWithBank: () => [card], getLocalById: () => card },
     categories: { getCache: () => [] },
     accountTransactions: await open(new AccountTransactionsRepository()),
     creditCardsTransactions: await open(new CreditCardsRegistryRepository()),

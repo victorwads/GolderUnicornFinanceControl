@@ -3,12 +3,18 @@ import type { ReactNode } from 'react';
 import { MemoryRouter, Route, Routes } from 'react-router-dom';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { CreditCard, CreditCardRegistry } from '@models';
+import { InvoiceService } from '../../data/service/InvoiceService';
 import { useInvoicesListModel } from '@pages/transactions/InvoicesList.model';
 import { useAddCreditCardTransactionModel } from './AddCreditCardTransaction.model';
 import AddCreditCardTransactionPage from './AddCreditCardTransaction.page';
 
 const { repositories } = vi.hoisted(() => ({ repositories: {} as any }));
 vi.mock('@repositories', () => ({ default: () => repositories, waitUntilReady: async () => undefined }));
+// The invoice screen used below reads through the real invoice service, over the same fake repositories
+vi.mock('@services', async (importOriginal) => ({
+  ...await importOriginal<object>(),
+  getServices: () => ({ invoices: new InvoiceService(repositories.creditCardsInvoices, repositories.creditCardsTransactions) }),
+}));
 
 process.env.TZ = 'America/Sao_Paulo';
 
@@ -36,6 +42,9 @@ describe('credit card entries', () => {
     saveAll.mockClear();
     window.alert = vi.fn();
     (globalThis as any).CurrentLangInfo = { short: 'pt-BR' };
+    // jsdom has none, and the switch of the form needs it
+    vi.stubGlobal('ResizeObserver', class { observe() {} unobserve() {} disconnect() {} });
+    repositories.accounts = { getCacheWithBank: () => [], getLocalById: () => undefined, addUpdatedEventListenner: () => () => undefined };
     const card = new CreditCard('card', 'Cartão', 1000, 'Visa', 'acc', 10, 20);
     const listen = () => () => undefined;
     repositories.creditCards = {
@@ -121,11 +130,43 @@ describe('credit card entries', () => {
     fireEvent.change(screen.getByRole('spinbutton'), { target: { value: '3' } });
     fireEvent.change(screen.getByDisplayValue('0,00'), { target: { value: '10000' } });
 
-    const money = (value: string) => `R$\u00a0${value}`;
+    // The matcher reads the non-breaking space of the currency format as a plain one
+    const money = (value: string) => `R$ ${value}`;
     expect(screen.getByText(`1x ${money('33,34')} + 2x ${money('33,33')}`)).toBeInTheDocument();
     expect(screen.getAllByText('Cartão').length).toBeGreaterThan(3);
     expect(screen.queryByText('card')).toBeNull();
     expect(screen.getAllByText((_, node) => node?.textContent === 'Compra: 10/12/2026')).toHaveLength(3);
+  });
+
+  it('suggests the invoice from the card and the day until the person picks one', async () => {
+    const result = await open();
+    const set = (field: 'date' | 'invoiceMonth' | 'card', value: string) => act(() => result.current.setValue(field, value));
+    const month = () => result.current.watch('invoiceMonth');
+
+    set('date', '2026-12-09');
+    expect(month()).toBe('2026-12');
+    // On the closing day it already goes to the next one
+    set('date', '2026-12-10');
+    expect(month()).toBe('2027-01');
+    expect(result.current.invoicePeriod).toEqual({ closing: new Date(2027, 0, 10), due: new Date(2027, 0, 20) });
+
+    set('invoiceMonth', '2027-05');
+    set('date', '2026-03-01');
+    expect(month()).toBe('2027-05');
+    set('card', 'other');
+    expect(month()).toBe('2026-03');
+  });
+
+  it('keeps the saved invoice of an entry until its day changes', async () => {
+    // Saved in the invoice suggested for its day
+    saved = [new CreditCardRegistry('r1', 'card', 10, 2026, new Date(2026, 9, 5), 'Livro', 30)];
+    const result = await open('/entry/r1', '/entry/:id');
+    await waitFor(() => expect(result.current.watch('amount')).toBe(30));
+    expect(result.current.watch('invoiceMonth')).toBe('2026-10');
+    act(() => result.current.setValue('date', '2026-10-15'));
+    expect(result.current.watch('invoiceMonth')).toBe('2026-11');
+    act(() => result.current.setValue('date', '2026-10-05'));
+    expect(result.current.watch('invoiceMonth')).toBe('2026-10');
   });
 
   it('does not split an existing entry', async () => {

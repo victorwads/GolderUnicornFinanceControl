@@ -1,20 +1,24 @@
-import { type CreditCard, CreditCardInvoice, CreditCardRegistry } from "@models";
+import { addInvoiceMonths, type CreditCard, CreditCardInvoice, type CreditCardRegistry, suggestInvoice, type WithInvoiceTime } from "@models";
 
-export interface InvoiceMonth {
-  year: number;
-  month: number;
-}
+export type InvoiceMonth = WithInvoiceTime;
 
 export interface InvoiceSummary {
   cardId: string;
   month: InvoiceMonth;
   state: "open" | "closed" | "paid";
-  /** What the person owes: the sum of the entries while open, the informed total after closing. */
+  /**
+   * While open, what came from the previous invoice plus the entries. After closing, only the informed
+   * value: no change in the entries or in the previous invoice moves it.
+   */
   total: number;
+  /** Not paid in the previous invoice, or paid in excess when negative. Read from it, never saved here. */
+  carriedOver: number;
+  /** What left the account, 0 until it is paid. The rest goes to the next invoice. */
+  paidAmount: number;
   entriesTotal: number;
   /**
-   * Informed total less the entries: positive for what was not registered, negative when the entries
-   * are more than the total. Only shown, never saved nor counted in categories.
+   * Informed total less what was carried over and the entries: positive for what was not registered,
+   * negative when it is more than the total. Only shown, never saved nor counted in categories.
    */
   difference: number;
   /** The real entries of the invoice. */
@@ -27,6 +31,8 @@ export interface InvoiceSummary {
 export interface InvoicePayment {
   accountId: string;
   date: Date;
+  /** May be less or more than the total. */
+  amount: number;
 }
 
 /** What was asked does not fit the state of the invoice, which another device may have changed. */
@@ -37,13 +43,10 @@ const monthKey = ({ year, month }: InvoiceMonth) => `${year}-${String(month).pad
 
 /** The current invoice of a card is the one a purchase made today goes to. */
 export const getCurrentInvoiceMonth = (card: CreditCard, today: Date = new Date()): InvoiceMonth => (
-  CreditCardRegistry.calcInvoiceDate(card, today)
+  suggestInvoice(card, today)
 );
 
-/** Day of the invoice month. Shorter months use their last day. */
-export function getInvoiceDay({ year, month }: InvoiceMonth, day: number): Date {
-  return new Date(year, month - 1, Math.min(day, new Date(year, month, 0).getDate()));
-}
+export const getPreviousMonth = (month: InvoiceMonth) => addInvoiceMonths(month, -1);
 
 /** The same on every device, so that two of them do not create two invoices. */
 export const getInvoiceId = (cardId: string, month: InvoiceMonth) => `${cardId}_${monthKey(month)}`;
@@ -52,27 +55,39 @@ export const getInvoiceId = (cardId: string, month: InvoiceMonth) => `${cardId}_
 const isPaid = (invoice: CreditCardInvoice) => invoice.paid && !!invoice.paymentDate?.getTime();
 const isClosed = (invoice: CreditCardInvoice) => isPaid(invoice) || invoice.closed !== false;
 
-/** The only place that decides how much an invoice is, for every screen. */
+function findInvoices(cardId: string, { year, month }: InvoiceMonth, invoices: CreditCardInvoice[]): CreditCardInvoice[] {
+  const rank = (invoice: CreditCardInvoice) => (isPaid(invoice) ? 0 : isClosed(invoice) ? 1 : 2);
+  return invoices
+    .filter((invoice) => invoice.cardId === cardId && invoice.year === year && invoice.month === month)
+    .sort((a, b) => rank(a) - rank(b) || (a.id < b.id ? -1 : 1));
+}
+
+/**
+ * The only place that decides how much an invoice is, for every screen.
+ * @param invoices the ones of the month and, for what was carried over, of the previous month. The
+ * previous one is enough: its informed total already includes what came before it.
+ */
 export function summarizeInvoice(
   cardId: string, month: InvoiceMonth, invoices: CreditCardInvoice[], entries: CreditCardRegistry[]
 ): InvoiceSummary {
-  const isOfThis = (item: { cardId: string } & InvoiceMonth) => (
-    item.cardId === cardId && item.year === month.year && item.month === month.month
-  );
-  const rank = (invoice: CreditCardInvoice) => (isPaid(invoice) ? 0 : isClosed(invoice) ? 1 : 2);
-  const [invoice, ...duplicates] = invoices.filter(isOfThis)
-    .sort((a, b) => rank(a) - rank(b) || (a.id < b.id ? -1 : 1));
+  const [invoice, ...duplicates] = findInvoices(cardId, month, invoices);
+  const [previous] = findInvoices(cardId, getPreviousMonth(month), invoices);
+  // Without a payment nothing is carried over: that invoice is still to be paid
+  const carriedCents = previous && isPaid(previous) ? toCents(previous.value) - toCents(previous.paidAmount) : 0;
 
-  const ownEntries = entries.filter(isOfThis);
+  const ownEntries = entries.filter((entry) => entry.cardId === cardId && entry.year === month.year && entry.month === month.month);
   const entriesCents = ownEntries.reduce((sum, { value }) => sum + toCents(value), 0);
   const state = !invoice || !isClosed(invoice) ? "open" : isPaid(invoice) ? "paid" : "closed";
-  const totalCents = state === "open" ? entriesCents : toCents(invoice.value);
+  const knownCents = carriedCents + entriesCents;
+  const totalCents = state === "open" ? knownCents : toCents(invoice.value);
   return {
     cardId, month, state, invoice, duplicates,
     entries: ownEntries,
     total: totalCents / 100,
     entriesTotal: entriesCents / 100,
-    difference: (totalCents - entriesCents) / 100,
+    carriedOver: carriedCents / 100,
+    paidAmount: state === "paid" ? toCents(invoice.paidAmount) / 100 : 0,
+    difference: (totalCents - knownCents) / 100,
   };
 }
 
@@ -93,23 +108,29 @@ export function closeInvoice(
     );
   }
   if (isClosed(current) && toCents(current.value) === toCents(value)) return current;
-  // There is no partial payment: a paid invoice is always paid in full
-  if (isPaid(current)) {
-    if (value <= 0) throw new InvoiceStateError("A paid invoice needs a total");
-    return change(current, { value, paidValue: value });
-  }
+  // What left the account stays the same: only the payment itself changes it
+  if (isPaid(current)) return change(current, { value, paidValue: current.paidAmount, closed: true });
   return change(current, { value, closed: true });
 }
 
-export function payInvoice(current: CreditCardInvoice | undefined, { accountId, date }: InvoicePayment): CreditCardInvoice {
-  if (!accountId || !date.getTime()) throw new InvoiceStateError("Invalid payment");
+function withPayment(invoice: CreditCardInvoice, { accountId, date, amount }: InvoicePayment): CreditCardInvoice {
+  if (!accountId || !date.getTime() || !(toCents(amount) > 0)) throw new InvoiceStateError("Invalid payment");
+  const paidValue = toCents(amount) / 100;
+  const isSame = isPaid(invoice) && invoice.paymentAccountId === accountId
+    && invoice.paymentDate!.getTime() === date.getTime() && toCents(invoice.paidAmount) === toCents(paidValue);
+  return isSame ? invoice : change(invoice, { paymentAccountId: accountId, paymentDate: date, paidValue, closed: true });
+}
+
+export function payInvoice(current: CreditCardInvoice | undefined, payment: InvoicePayment): CreditCardInvoice {
   if (!current || !isClosed(current)) throw new InvoiceStateError("Only a closed invoice can be paid");
-  if (isPaid(current)) {
-    if (current.paymentAccountId === accountId && current.paymentDate!.getTime() === date.getTime()) return current;
-    throw new InvoiceStateError("Already paid");
-  }
-  if (toCents(current.value) <= 0) throw new InvoiceStateError("Nothing to pay");
-  return change(current, { paymentAccountId: accountId, paymentDate: date, paidValue: current.value, closed: true });
+  const paid = withPayment(current, payment);
+  if (isPaid(current) && paid !== current) throw new InvoiceStateError("Already paid");
+  return paid;
+}
+
+export function changeInvoicePayment(current: CreditCardInvoice, payment: InvoicePayment): CreditCardInvoice {
+  if (!isPaid(current)) throw new InvoiceStateError("Not paid");
+  return withPayment(current, payment);
 }
 
 export function undoInvoicePayment(current: CreditCardInvoice): CreditCardInvoice {

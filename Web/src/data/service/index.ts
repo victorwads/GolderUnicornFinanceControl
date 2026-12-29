@@ -66,5 +66,5 @@ export function getServices(): Services {
 
 export type * from "./TimelineService";
 export { sumBalances } from "./BalanceService";
-export { getCurrentInvoiceMonth, getInvoiceDay } from "./invoiceRules";
+export { getCurrentInvoiceMonth } from "./invoiceRules";
 export type { InvoiceMonth, InvoiceSummary } from "./invoiceRules";

@@ -12,7 +12,10 @@ import {
   ToPreviousRoute,
 } from "@layouts/credit-cards/AddCreditCardTransaction";
 import { useDeleteRecord } from "@features/record-deletion";
-import { CreditCardInstallment, CreditCardRegistry, toSignedValue, toStoredValue, WithInvoiceTime } from "@models";
+import {
+  addInvoiceMonths, CreditCardInstallment, CreditCardRegistry, getInvoiceDates, suggestChangedInvoice, suggestInvoice, toSignedValue,
+  toStoredValue, WithInvoiceTime,
+} from "@models";
 import { parseLocalDate, resolveEditedDate, toDateInputValue } from "@utils/LocalDate";
 import { buildHierarchicalCategoryOptions } from "@pages/categories/categorySelectOptions";
 import { useCategoryField } from "@pages/transactions/useCategoryField";
@@ -143,6 +146,26 @@ export function useAddCreditCardTransactionModel(): AddCreditCardTransactionView
   const invoiceMonth = watch("invoiceMonth");
 
   const purchaseDate = watch("date");
+  const cardId = watch("card");
+
+  /** A month the person picked stays until another card is chosen. */
+  const [isInvoiceChosen, setIsInvoiceChosen] = useState(false);
+  useEffect(() => {
+    const date = parseLocalDate(purchaseDate);
+    const card = cards.length ? getRepositories().creditCards.getLocalById(cardId) : undefined;
+    if (isInvoiceChosen || !card || !date) return;
+    const suggested = registry
+      // A saved entry keeps its invoice unless the card or the day changes
+      ? suggestChangedInvoice(registry, getRepositories().creditCards.getLocalById(registry.cardId), { card, date }) ?? registry
+      : suggestInvoice(card, date);
+    setValue("invoiceMonth", toInvoiceMonthValue(suggested.month, suggested.year));
+  }, [cardId, cards, isInvoiceChosen, purchaseDate, registry, setValue]);
+
+  const invoicePeriod = useMemo(() => {
+    const card = cards.length ? getRepositories().creditCards.getLocalById(cardId) : undefined;
+    const [year, month] = (invoiceMonth || "").split("-").map(Number);
+    return card && month ? getInvoiceDates(card, { month, year }) : undefined;
+  }, [cardId, cards, invoiceMonth]);
 
   const installmentPreviews = useMemo(() => {
     if (isEdit || kind === "refund" || !isInstallment || !Number.isInteger(installments) || installments < 2 || installments > MAX_INSTALLMENTS || !amount || !invoiceMonth) return [];
@@ -153,7 +176,7 @@ export function useAddCreditCardTransactionModel(): AddCreditCardTransactionView
     const values = splitInstallments(amount, installments);
 
     for (let index = 0; index < installments; index++) {
-      const invoice = CreditCardRegistry.addInvoiceMonths({ month, year }, index);
+      const invoice = addInvoiceMonths({ month, year }, index);
       const previewMonth = String(invoice.month).padStart(2, "0");
       const previewYear = invoice.year;
 
@@ -177,6 +200,12 @@ export function useAddCreditCardTransactionModel(): AddCreditCardTransactionView
     direction: "expense",
     transactionId: registry?.id,
   });
+
+  const setFormValue: typeof categoryField.setValue = (field, value, options) => {
+    if (field === "card" && value !== cardId) setIsInvoiceChosen(false);
+    if (field === "invoiceMonth") setIsInvoiceChosen(true);
+    categoryField.setValue(field, value, options);
+  };
 
   const navigateBack = () => {
     const returnTo = searchParams.get("returnTo");
@@ -247,7 +276,7 @@ export function useAddCreditCardTransactionModel(): AddCreditCardTransactionView
         splitInstallments(data.amount, installments).map((value, index) => createEntry(
           repository.newId(),
           value,
-          CreditCardRegistry.addInvoiceMonths({ month, year }, index),
+          addInvoiceMonths({ month, year }, index),
           { groupId, number: index + 1, total: installments }
         ))
       );
@@ -272,7 +301,8 @@ export function useAddCreditCardTransactionModel(): AddCreditCardTransactionView
     isEdit,
     register,
     handleSubmit,
-    setValue: categoryField.setValue,
+    setValue: setFormValue,
+    invoicePeriod,
     watch,
     onSubmit,
     cards,

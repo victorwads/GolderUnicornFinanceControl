@@ -1,5 +1,13 @@
 import { DocumentModel } from './DocumentModel';
 
+/**
+ * What left the account. Invoices saved before partial payments, which do not have `closed`, always
+ * counted their whole value: their paidValue may come from an import and was never used.
+ */
+export function getInvoicePaidAmount({ value, paidValue, closed }: Pick<CreditCardInvoice, "value" | "paidValue" | "closed">): number {
+  return closed === undefined ? value : paidValue ?? 0;
+}
+
 export class CreditCardInvoice extends DocumentModel {
   constructor(
     public id: string,
@@ -26,12 +34,8 @@ export class CreditCardInvoice extends DocumentModel {
     return this.paidValue !== undefined && !!this.paymentAccountId && !!this.paymentDate;
   }
 
-  /**
-   * What left the account. Invoices saved before partial payments, which do not have `closed`, always
-   * counted their whole value: their paidValue may come from an import and was never used.
-   */
   public get paidAmount(): number {
-    return this.closed === undefined ? this.value : this.paidValue ?? 0;
+    return getInvoicePaidAmount(this);
   }
 
   public static nowName(): string {

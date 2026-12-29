@@ -142,6 +142,14 @@ describe("monthly balances", () => {
     expect(changes()).toEqual({ "2026-03": 1 });
     await invoices.set({ id: "i", value: 6 }, true);
     expect(changes()).toEqual({ "2026-03": 2 });
+    // From here on only what left the account counts, not the total
+    await invoices.set({ id: "i", closed: true }, true);
+    expect(changes()).toEqual({ "2026-03": 3 });
+    await settle();
+    await invoices.saveAll([{ ...invoice, value: 9, paidValue: 5, closed: true, paymentAccountId: "a", paymentDate: new Date("2026-03-15T12:00:00") }]);
+    expect(changes()).toEqual({ "2026-03": 3 });
+    await invoices.set({ id: "i", paidValue: 9 }, true);
+    expect(changes()).toEqual({ "2026-03": 4 });
   });
 
   describe("changing an invoice", () => {

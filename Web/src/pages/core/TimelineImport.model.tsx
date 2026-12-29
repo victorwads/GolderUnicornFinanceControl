@@ -2,7 +2,7 @@ import { ChangeEvent, useCallback, useEffect, useMemo, useRef, useState } from "
 import { useNavigate, useSearchParams } from "react-router-dom";
 
 import getRepositories, { waitUntilReady } from "@repositories";
-import { AccountsRegistry, CreditCard, CreditCardRegistry, RegistryType } from "@models";
+import { AccountsRegistry, CreditCardRegistry, RegistryType, suggestInvoice } from "@models";
 import { parseOfx } from "@features/tabs/timeline/ofxParser";
 import { analyzeOfxDuplicates, DuplicateAnalysisItem } from "./TimelineImportDuplicates.helper";
 import { findImported, ImportEntry, toImportEntries } from "./timelineImportIdentity";
@@ -54,11 +54,6 @@ async function readExisting(
     ? await accountTransactions.walk({ range }, (items) => { found.push(...items.filter(({ accountId }) => accountId === targetId)); })
     : await creditCardsTransactions.walk({ range }, (items) => { found.push(...items.filter(({ cardId }) => cardId === targetId)); });
   return complete ? found : null;
-}
-
-function resolveInvoiceReference(purchaseDate: Date, card: CreditCard) {
-  const month = { month: purchaseDate.getMonth() + 1, year: purchaseDate.getFullYear() };
-  return CreditCardRegistry.addInvoiceMonths(month, purchaseDate.getDate() > card.closingDay ? 1 : 0);
 }
 
 function formatDateLabel(date: Date, hasTime: boolean, hasSeconds: boolean): string {
@@ -386,7 +381,7 @@ export function useTimelineImportModel(): TimelineImportViewModel {
 
     const card = repositories.creditCards.getLocalById(targetId);
     if (!card) throw new Error("Credit card not found");
-    const { month, year } = resolveInvoiceReference(date, card);
+    const { month, year } = suggestInvoice(card, date);
     return new CreditCardRegistry(
       id, targetId, month, year, date, description, Math.round(Math.abs(amount) * 100) / 100, [],
       undefined, undefined, info,

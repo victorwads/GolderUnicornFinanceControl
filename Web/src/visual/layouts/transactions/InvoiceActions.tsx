@@ -13,6 +13,7 @@ export interface InvoicePaymentForm {
   accountId: string;
   /** YYYY-MM-DD */
   date: string;
+  amount: number;
 }
 
 /** Every action resolves true when it was saved, and explains the failure otherwise. */
@@ -22,10 +23,12 @@ export interface InvoiceActionsViewModel {
   isSaving: boolean;
   /** Suggested when closing. */
   initialTotal: number;
+  /** The payment made, or the one suggested. */
   initialPayment: InvoicePaymentForm;
   accounts: SelectListOption[];
   close: (total: number, payment?: InvoicePaymentForm) => Promise<boolean>;
   pay: (payment: InvoicePaymentForm) => Promise<boolean>;
+  changePayment: (payment: InvoicePaymentForm) => Promise<boolean>;
   undoPayment: () => Promise<boolean>;
   reopen: () => Promise<boolean>;
 }
@@ -34,19 +37,20 @@ interface InvoiceActionsProps {
   model: InvoiceActionsViewModel;
   state: "open" | "closed" | "paid";
   total: number;
-  entriesTotal: number;
+  /** Entries and what came from the previous invoice. */
+  knownTotal: number;
   formatCurrency: (value: number) => string;
 }
 
-type Action = "close" | "changeTotal" | "pay" | "reopen" | "undoPayment";
+type Action = "close" | "changeTotal" | "pay" | "changePayment" | "reopen" | "undoPayment";
 
-export function InvoiceActions({ model, state, total, entriesTotal, formatCurrency }: InvoiceActionsProps) {
+export function InvoiceActions({ model, state, total, knownTotal, formatCurrency }: InvoiceActionsProps) {
   const [action, setAction] = useState<Action | null>(null);
   const texts = Lang.invoices;
   const actions: Action[] = {
     open: ["close"] as Action[],
-    closed: [...(total > 0 ? ["pay"] : []), "changeTotal", "reopen"] as Action[],
-    paid: ["changeTotal", "undoPayment"] as Action[],
+    closed: ["pay", "changeTotal", "reopen"] as Action[],
+    paid: ["changePayment", "changeTotal", "undoPayment"] as Action[],
   }[state];
 
   return (
@@ -75,7 +79,7 @@ export function InvoiceActions({ model, state, total, entriesTotal, formatCurren
               model={model}
               isPaid={state === "paid"}
               total={total}
-              entriesTotal={entriesTotal}
+              knownTotal={knownTotal}
               formatCurrency={formatCurrency}
               onClose={() => setAction(null)}
             />
@@ -86,7 +90,7 @@ export function InvoiceActions({ model, state, total, entriesTotal, formatCurren
   );
 }
 
-function InvoiceActionForm({ action, model, isPaid, total, entriesTotal, formatCurrency, onClose }: Omit<InvoiceActionsProps, "state"> & {
+function InvoiceActionForm({ action, model, isPaid, total, knownTotal, formatCurrency, onClose }: Omit<InvoiceActionsProps, "state"> & {
   action: Action;
   isPaid: boolean;
   onClose: () => void;
@@ -96,15 +100,16 @@ function InvoiceActionForm({ action, model, isPaid, total, entriesTotal, formatC
   const [newTotal, setNewTotal] = useState(action === "close" ? model.initialTotal : total);
   const [payNow, setPayNow] = useState(false);
   const [payment, setPayment] = useState(model.initialPayment);
-  const hasPayment = action === "pay" || (action === "close" && payNow);
-  const amount = hasTotal ? newTotal : total;
-  const difference = Math.round((newTotal - entriesTotal) * 100) / 100;
-  const isValid = (!hasPayment || (amount > 0 && !!payment.accountId && !!payment.date)) && (!isPaid || !hasTotal || newTotal > 0);
+  const hasPayment = action === "pay" || action === "changePayment" || (action === "close" && payNow);
+  const difference = Math.round((newTotal - knownTotal) * 100) / 100;
+  const remaining = Math.round(((hasTotal ? newTotal : total) - payment.amount) * 100) / 100;
+  const isValid = !hasPayment || (payment.amount > 0 && !!payment.accountId && !!payment.date);
 
   const hints: Record<Action, string> = {
     close: texts.closeHint,
     changeTotal: isPaid ? texts.paidTotalHint : texts.closeHint,
-    pay: texts.payHint(formatCurrency(total)),
+    pay: texts.payHint,
+    changePayment: texts.payHint,
     reopen: texts.reopenHint,
     undoPayment: texts.undoHint,
   };
@@ -114,6 +119,7 @@ function InvoiceActionForm({ action, model, isPaid, total, entriesTotal, formatC
       close: () => model.close(newTotal, hasPayment ? payment : undefined),
       changeTotal: () => model.close(newTotal),
       pay: () => model.pay(payment),
+      changePayment: () => model.changePayment(payment),
       reopen: model.reopen,
       undoPayment: model.undoPayment,
     }[action]();
@@ -137,7 +143,7 @@ function InvoiceActionForm({ action, model, isPaid, total, entriesTotal, formatC
         <DescriptionField label={texts.totalLabel}>
           <PriceInput aria-label={texts.totalLabel} value={newTotal} onChange={setNewTotal} />
           <p className="mt-2 text-sm text-muted-foreground" aria-live="polite">
-            {texts.registered(formatCurrency(entriesTotal))}
+            {texts.registered(formatCurrency(knownTotal))}
             {difference !== 0 && (
               <> • {difference > 0 ? texts.missingTitle : texts.excessTitle}: {formatCurrency(Math.abs(difference))}</>
             )}
@@ -148,12 +154,31 @@ function InvoiceActionForm({ action, model, isPaid, total, entriesTotal, formatC
       {action === "close" && (
         <div className="flex items-center justify-between gap-3">
           <Label htmlFor="invoice-pay-now">{texts.payNow}</Label>
-          <Switch id="invoice-pay-now" checked={payNow} disabled={newTotal <= 0} onCheckedChange={setPayNow} />
+          <Switch
+            id="invoice-pay-now"
+            checked={payNow}
+            onCheckedChange={(checked) => {
+              setPayNow(checked);
+              if (checked) setPayment({ ...payment, amount: Math.max(newTotal, 0) });
+            }}
+          />
         </div>
       )}
 
       {hasPayment && (
         <>
+          <DescriptionField label={texts.amountPaid}>
+            <PriceInput
+              aria-label={texts.amountPaid}
+              value={payment.amount}
+              onChange={(amount) => setPayment({ ...payment, amount })}
+            />
+            {remaining !== 0 && (
+              <p className="mt-2 text-sm text-muted-foreground" aria-live="polite">
+                {remaining > 0 ? texts.remaining(formatCurrency(remaining)) : texts.paidInExcess(formatCurrency(-remaining))}
+              </p>
+            )}
+          </DescriptionField>
           <DescriptionField label={texts.accountLabel}>
             <SelectList
               options={model.accounts}

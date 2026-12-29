@@ -1,11 +1,11 @@
 import { describe, expect, it } from 'vitest';
 import { CreditCardInvoice, CreditCardRegistry } from '@models';
 import {
-  closeInvoice, getInvoiceId, InvoiceStateError, payInvoice, reopenInvoice, summarizeInvoice, undoInvoicePayment,
+  changeInvoicePayment, closeInvoice, getInvoiceId, InvoiceStateError, payInvoice, reopenInvoice, summarizeInvoice, undoInvoicePayment,
 } from './invoiceRules';
 
 const MONTH = { year: 2026, month: 12 };
-const PAYMENT = { accountId: 'a', date: new Date(2026, 11, 20) };
+const PAYMENT = { accountId: 'a', date: new Date(2026, 11, 20), amount: 800 };
 const entry = (value: number, extra: object = {}) => Object.assign(
   new CreditCardRegistry('', 'c', MONTH.month, MONTH.year, new Date(2026, 10, 5), '', value), extra
 );
@@ -13,8 +13,8 @@ const saved = (value: number, extra: object = {}) => Object.assign(
   new CreditCardInvoice('old', 'c', new Date(2026, 11, 1), MONTH.year, MONTH.month, value), extra
 );
 const summary = (invoices: CreditCardInvoice[], entries: CreditCardRegistry[]) => {
-  const { state, total, entriesTotal, difference } = summarizeInvoice('c', MONTH, invoices, entries);
-  return { state, total, entriesTotal, difference };
+  const { state, total, entriesTotal, carriedOver, paidAmount, difference } = summarizeInvoice('c', MONTH, invoices, entries);
+  return { state, total, entriesTotal, carriedOver, paidAmount, difference };
 };
 
 describe('invoice total', () => {
@@ -23,7 +23,7 @@ describe('invoice total', () => {
       entry(0.1), entry(0.2), entry(-0.05), entry(33.33, { installment: { groupId: 'g', number: 2, total: 3 } }),
       entry(500, { cardId: 'other' }), entry(500, { month: 11 }), entry(500, { year: 2027 }),
     ];
-    expect(summary([], entries)).toEqual({ state: 'open', total: 33.58, entriesTotal: 33.58, difference: 0 });
+    expect(summary([], entries)).toEqual({ state: 'open', total: 33.58, entriesTotal: 33.58, carriedOver: 0, paidAmount: 0, difference: 0 });
   });
 
   it.each([
@@ -52,6 +52,57 @@ describe('invoice total', () => {
   });
 });
 
+describe('partial payment', () => {
+  const NEXT = { year: 2027, month: 1 };
+  const close = (total: number) => closeInvoice(undefined, 'c', MONTH, total);
+  const next = (previous: CreditCardInvoice, values: number[] = [], invoices: CreditCardInvoice[] = []) => summarizeInvoice(
+    'c', NEXT, [previous, ...invoices], values.map((value) => entry(value, { month: 1, year: 2027 }))
+  );
+
+  it.each([[500, 300], [600, 200], [800, 0], [900, -100], [799.99, 0.01]])('paying %d of 800 carries %d over to January', (amount, carriedOver) => {
+    const paid = payInvoice(close(800), { ...PAYMENT, amount });
+    expect(paid).toMatchObject({ value: 800, paidValue: amount, paidAmount: amount });
+    expect(next(paid)).toMatchObject({ state: 'open', carriedOver, entriesTotal: 0, total: carriedOver, difference: 0 });
+    expect(next(paid, [50.5])).toMatchObject({ carriedOver, total: Math.round((carriedOver + 50.5) * 100) / 100 });
+  });
+
+  it('follows the edited, undone and reopened payment, without a copy', () => {
+    const paid = payInvoice(close(800), { ...PAYMENT, amount: 500 });
+    const edited = changeInvoicePayment(paid, { ...PAYMENT, amount: 600 });
+    expect(next(edited).carriedOver).toBe(200);
+    const undone = undoInvoicePayment(edited);
+    expect(next(undone).carriedOver).toBe(0);
+    expect(next(reopenInvoice(undone)).carriedOver).toBe(0);
+    expect(next(closeInvoice(paid, 'c', MONTH, 1000)).carriedOver).toBe(500);
+  });
+
+  it('a closed invoice keeps its total, and what is not known absorbs the difference', () => {
+    const paid = payInvoice(close(800), { ...PAYMENT, amount: 500 });
+    const january = closeInvoice(undefined, 'c', NEXT, 1000);
+    expect(next(paid, [600], [january])).toMatchObject({ state: 'closed', total: 1000, carriedOver: 300, difference: 100 });
+    // Editing the previous one, or any entry, moves only the difference
+    const edited = changeInvoicePayment(paid, { ...PAYMENT, amount: 800 });
+    expect(next(edited, [600, 500], [january])).toMatchObject({ total: 1000, carriedOver: 0, difference: -100 });
+  });
+
+  it('does not chain: only the invoice right before counts, and only when it was paid', () => {
+    const paid = payInvoice(close(800), { ...PAYMENT, amount: 500 });
+    const february = { year: 2027, month: 2 };
+    expect(summarizeInvoice('c', february, [paid], []).carriedOver).toBe(0);
+    expect(next(close(800)).carriedOver).toBe(0);
+  });
+
+  it('never comes from invoices saved before, whose paid value is not reliable', () => {
+    const old = saved(800, { paymentDate: PAYMENT.date, paymentAccountId: 'a', paidValue: 500 });
+    expect(old.paidAmount).toBe(800);
+    expect(next(old).carriedOver).toBe(0);
+    expect(summary([old], [])).toMatchObject({ state: 'paid', total: 800, paidAmount: 800 });
+    // Until it is undone and paid here
+    const again = payInvoice(undoInvoicePayment(old), { ...PAYMENT, amount: 500 });
+    expect(next(again).carriedOver).toBe(300);
+  });
+});
+
 describe('invoice changes', () => {
   it('closes with a predictable id, keeps the cents and does nothing when repeated', () => {
     const closed = closeInvoice(undefined, 'c', MONTH, 0.1 + 0.2);
@@ -61,31 +112,35 @@ describe('invoice changes', () => {
     expect(() => closeInvoice(undefined, 'c', MONTH, NaN)).toThrow(InvoiceStateError);
   });
 
-  it('closes and pays the whole total, and undoing goes back to closed', () => {
+  it('pays once, even when repeated, and undoing goes back to closed', () => {
     const paid = payInvoice(closeInvoice(undefined, 'c', MONTH, 800), PAYMENT);
-    expect(paid).toMatchObject({ value: 800, paidValue: 800, paymentAccountId: 'a', paymentDate: PAYMENT.date });
     expect(payInvoice(paid, PAYMENT)).toBe(paid);
+    expect(changeInvoicePayment(paid, PAYMENT)).toBe(paid);
     expect(() => payInvoice(paid, { ...PAYMENT, accountId: 'b' })).toThrow(InvoiceStateError);
     const undone = undoInvoicePayment(paid);
     expect(undone).toMatchObject({ value: 800, paidValue: undefined, paymentAccountId: undefined, paymentDate: undefined });
-    expect(summary([undone], [])).toMatchObject({ state: 'closed', total: 800 });
+    expect(summary([undone], [])).toMatchObject({ state: 'closed', total: 800, paidAmount: 0 });
     expect(undoInvoicePayment(undone)).toBe(undone);
   });
 
-  it('changes the total of a paid invoice together with what was paid', () => {
-    const paid = payInvoice(saved(800), PAYMENT);
-    expect(closeInvoice(paid, 'c', MONTH, 750)).toMatchObject({ value: 750, paidValue: 750, paymentAccountId: 'a' });
-    expect(() => closeInvoice(paid, 'c', MONTH, 0)).toThrow(InvoiceStateError);
+  it.each([
+    ['here', () => payInvoice(saved(800), { ...PAYMENT, amount: 500 }), 500],
+    ['before this screen', () => saved(800, { paymentDate: PAYMENT.date, paymentAccountId: 'a', paidValue: 500 }), 800],
+  ])('changing the total of an invoice paid %s does not change what left the account', (_, create, left) => {
+    const paid = create();
+    const changed = closeInvoice(paid, 'c', MONTH, 750);
+    expect([paid.paidAmount, changed.paidAmount, changed.value]).toEqual([left, left, 750]);
+    expect(changed.paymentDate).toEqual(paid.paymentDate);
   });
 
-  it('only pays what is closed and has a total, and only reopens what is not paid', () => {
+  it('only pays what is closed, and only reopens what is not paid', () => {
     const open = reopenInvoice(saved(800));
     expect(summary([open], [entry(700)])).toMatchObject({ state: 'open', total: 700, difference: 0 });
     expect(reopenInvoice(open)).toBe(open);
     expect(() => payInvoice(open, PAYMENT)).toThrow(InvoiceStateError);
     expect(() => payInvoice(undefined, PAYMENT)).toThrow(InvoiceStateError);
-    expect(() => payInvoice(saved(0), PAYMENT)).toThrow(InvoiceStateError);
-    expect(() => payInvoice(saved(-5), PAYMENT)).toThrow(InvoiceStateError);
+    expect(() => changeInvoicePayment(saved(5), PAYMENT)).toThrow(InvoiceStateError);
+    [0, -5, 0.001, NaN].forEach((amount) => expect(() => payInvoice(saved(5), { ...PAYMENT, amount })).toThrow(InvoiceStateError));
     expect(() => payInvoice(saved(5), { ...PAYMENT, date: new Date(NaN) })).toThrow(InvoiceStateError);
     expect(() => reopenInvoice(payInvoice(saved(800), PAYMENT))).toThrow(InvoiceStateError);
     expect(closeInvoice(open, 'c', MONTH, 800)).toMatchObject({ id: 'old', closed: true, value: 800 });

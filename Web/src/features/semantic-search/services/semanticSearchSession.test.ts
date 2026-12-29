@@ -35,8 +35,8 @@ import {
 } from './semanticSearchSession';
 
 const repository = (items: object[], isReady = true) => ({ isReady, getCache: () => items });
-const history = (stored: object[], held: object[] = [], complete = true) => ({
-  getCache: () => held,
+const history = (stored: object[], changes: { items?: object[]; deletedIds?: string[] } = {}, complete = true) => ({
+  getChangesSince: vi.fn(async (_since: Date) => ({ items: [], deletedIds: [], ...changes })),
   walkLocal: vi.fn(async (_options: object, visit: (items: object[]) => void) => {
     stored.forEach((item) => visit([item]));
     return { complete, confirmed: false, missing: [] };
@@ -77,18 +77,24 @@ describe('semantic search session', () => {
     expect(embedders[0].embedded.sort()).toEqual(['ENEL | Moradia | luz, energia, energia eletrica, eletricidade', 'Moradia']);
   });
 
-  it('walks the history once and then follows the periods held in memory', async () => {
-    const entries = history([{ id: 'old', description: 'ENEL' }], [{ id: 'new', description: 'Uber' }]);
+  it('walks the history once and then follows only the changes', async () => {
+    const entries = history(
+      [{ id: 'old', description: 'ENEL' }, { id: 'gone', description: 'Cinema' }],
+      { items: [{ id: 'new', description: 'Uber' }], deletedIds: ['gone'] },
+    );
     app.repositories.accountTransactions = entries;
     await acceptSemanticSearch();
-    await vi.waitFor(() => expect(getSemanticSearchState()).toMatchObject({ indexed: 2, total: 2, isPartial: false }));
+    await vi.waitFor(() => expect(getSemanticSearchState()).toMatchObject({ indexed: 3, total: 3, isPartial: false }));
+    const before = Date.now();
     await startSemanticSearch();
+    await vi.waitFor(() => expect(embedders[0].embedded.some((text) => text.startsWith('Uber'))).toBe(true));
     await vi.waitFor(() => expect(getSemanticSearchState()).toMatchObject({ indexed: 3, total: 3, isPartial: false }));
     expect(entries.walkLocal).toHaveBeenCalledOnce();
+    expect(entries.getChangesSince.mock.calls[0][0].getTime()).toBeLessThan(before);
   });
 
   it('says that the search is partial when the device lacks part of the history', async () => {
-    app.repositories.accountTransactions = history([{ id: 'recent', description: 'ENEL' }], [], false);
+    app.repositories.accountTransactions = history([{ id: 'recent', description: 'ENEL' }], {}, false);
     await acceptSemanticSearch();
     await vi.waitFor(() => expect(getSemanticSearchState()).toMatchObject({ indexed: 2, isPartial: true }));
   });

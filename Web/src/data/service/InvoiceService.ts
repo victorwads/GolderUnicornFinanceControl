@@ -1,6 +1,6 @@
-import type { CreditCard, CreditCardInvoice, CreditCardRegistry } from "@models";
+import { addInvoiceMonths, type CreditCard, type CreditCardInvoice, type CreditCardRegistry } from "@models";
 import {
-  closeInvoice, getCurrentInvoiceMonth, getInvoiceId, InvoiceMonth, InvoicePayment, InvoiceStateError, InvoiceSummary, payInvoice, reopenInvoice,
+  changeInvoicePayment, closeInvoice, getCurrentInvoiceMonth, getInvoiceId, getPreviousMonth, InvoiceMonth, InvoicePayment, InvoiceStateError, InvoiceSummary, payInvoice, reopenInvoice,
   summarizeInvoice, undoInvoicePayment,
 } from "./invoiceRules";
 
@@ -20,6 +20,10 @@ export interface InvoiceRepository extends InvoiceMonthRepository<CreditCardInvo
   changeInvoice(id: string, change: (current: CreditCardInvoice | undefined) => CreditCardInvoice): Promise<unknown>;
 }
 
+export interface CardEntryRepository extends InvoiceMonthRepository<CreditCardRegistry> {
+  saveAll(models: CreditCardRegistry[], options?: { merge?: boolean }): Promise<unknown>;
+}
+
 export interface MonthInvoices {
   /** False when part of the month is missing on this device: the totals are not reliable. */
   complete: boolean;
@@ -28,21 +32,23 @@ export interface MonthInvoices {
 
 const UPDATE_DELAY_MS = 50;
 
-/** Totals and changes of the credit card invoices. Never reads other months than the ones asked. */
+/** Totals and changes of the credit card invoices. Of other months, only the invoice before the one asked. */
 export class InvoiceService {
   constructor(
     private invoices: InvoiceRepository,
-    private entries: InvoiceMonthRepository<CreditCardRegistry>
+    private entries: CardEntryRepository
   ) {}
 
   async loadMonth(month: InvoiceMonth): Promise<MonthInvoices> {
-    const [invoices, entries] = await Promise.all([
+    const previous = getPreviousMonth(month);
+    const [previousInvoices, invoices, entries] = await Promise.all([
+      this.invoices.loadInvoiceMonth(previous.year, previous.month),
       this.invoices.loadInvoiceMonth(month.year, month.month),
       this.entries.loadInvoiceMonth(month.year, month.month),
     ]);
     return {
-      complete: invoices.complete && entries.complete,
-      get: (cardId) => summarizeInvoice(cardId, month, invoices.items, entries.items),
+      complete: previousInvoices.complete && invoices.complete && entries.complete,
+      get: (cardId) => summarizeInvoice(cardId, month, [...previousInvoices.items, ...invoices.items], entries.items),
     };
   }
 
@@ -117,12 +123,54 @@ export class InvoiceService {
     return this.change(cardId, month, (current) => payInvoice(current, payment));
   }
 
+  changePayment(cardId: string, month: InvoiceMonth, payment: InvoicePayment): Promise<void> {
+    return this.change(cardId, month, (current) => changeInvoicePayment(requireInvoice(current), payment));
+  }
+
   undoPayment(cardId: string, month: InvoiceMonth): Promise<void> {
     return this.change(cardId, month, (current) => undoInvoicePayment(requireInvoice(current)));
   }
 
   reopen(cardId: string, month: InvoiceMonth): Promise<void> {
     return this.change(cardId, month, (current) => reopenInvoice(requireInvoice(current)));
+  }
+
+  /**
+   * Moves purchases to another invoice, keeping their dates. Closed invoices keep their totals.
+   * @param months -1 for the previous invoice and 1 for the next one.
+   * @param withFollowing also moves the installments after each one, wherever they are.
+   */
+  async moveEntries(entries: CreditCardRegistry[], months: number, withFollowing: boolean): Promise<void> {
+    const moving = new Map(entries.map((entry) => [entry.id, entry]));
+    if (withFollowing) (await this.loadFollowing(entries)).forEach((entry) => moving.set(entry.id, entry));
+    const changes = [...moving.values()].map(({ id, month, year }) => ({ id, ...addInvoiceMonths({ month, year }, months) }));
+    // Only the fields that change: another device may be editing the rest
+    await this.entries.saveAll(changes as CreditCardRegistry[], { merge: true });
+  }
+
+  private async loadFollowing(entries: CreditCardRegistry[]): Promise<CreditCardRegistry[]> {
+    const found: CreditCardRegistry[] = [];
+    const months = new Map<string, Promise<InvoiceMonthResult<CreditCardRegistry>>>();
+    for (const { installment, cardId, month, year } of entries) {
+      if (!installment) continue;
+      const following = new Set<string>();
+      const missing = installment.total - installment.number;
+      // One invoice each, with some room for the ones already moved by hand
+      for (let offset = 0; offset <= missing + 2 && following.size < missing; offset++) {
+        const invoice = addInvoiceMonths({ month, year }, offset);
+        const key = `${invoice.year}-${invoice.month}`;
+        if (!months.has(key)) months.set(key, this.entries.loadInvoiceMonth(invoice.year, invoice.month));
+        const { complete, items } = await months.get(key)!;
+        if (!complete) throw new InvoiceStateError("The installments are not on this device");
+        for (const item of items) {
+          if (item.cardId !== cardId || item.installment?.groupId !== installment.groupId) continue;
+          if (item.installment.number <= installment.number || following.has(item.id)) continue;
+          following.add(item.id);
+          found.push(item);
+        }
+      }
+    }
+    return found;
   }
 
   private async change(

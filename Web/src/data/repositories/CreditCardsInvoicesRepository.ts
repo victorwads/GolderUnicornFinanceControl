@@ -1,4 +1,4 @@
-import { WithInvoiceTime, CreditCardInvoice } from "@models";
+import { WithInvoiceTime, CreditCardInvoice, getInvoicePaidAmount } from "@models";
 
 import getRepositories from ".";
 import type { WriteState } from "./BaseRepository";
@@ -22,12 +22,13 @@ export default class CreditCardInvoicesRepository extends BalanceAffectingReposi
   }
 
   protected override readonly dateField = 'paymentDate';
-  protected override readonly balanceFields = ['paymentAccountId', 'paymentDate', 'paidValue', 'value', '_deletedAt'];
+  protected override readonly balanceFields = ['paymentAccountId', 'paymentDate', 'paidValue', 'value', 'closed', '_deletedAt'];
 
   protected override getBalanceEffect(invoice: CreditCardInvoice): BalanceEffect {
-    // The balance uses the value of the invoice; paidValue only tells that it was paid
-    const { paymentAccountId, paymentDate, paidValue, value } = invoice;
-    return { accountId: paymentAccountId, date: paymentDate, value, paid: paidValue !== undefined };
+    const { paymentAccountId, paymentDate, paidValue } = invoice;
+    return {
+      accountId: paymentAccountId, date: paymentDate, value: getInvoicePaidAmount(invoice), paid: paidValue !== undefined,
+    };
   }
 
   /**

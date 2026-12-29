@@ -1,5 +1,9 @@
+import { useState } from "react";
 import { Button } from "@components/ui/button";
 import { Card } from "@components/ui/card";
+import { Label } from "@components/ui/label";
+import { Switch } from "@components/ui/switch";
+import { Checkbox } from "@components/ui/checkbox";
 import { Badge } from "@components/ui/badge";
 import { TimelineMonthNavigator } from "@components/TimelineMonthNavigator";
 import { HistoryNotice, HistoryState } from "@components/HistoryNotice";
@@ -29,6 +33,7 @@ export default function InvoicesList({
     history,
     retry,
     actions,
+    selection,
   },
   embedded = false,
 }: {
@@ -46,6 +51,14 @@ export default function InvoicesList({
 
   const content = (
     <div className="p-4 space-y-6 animate-fade-in pb-24">
+      {selection.isActive && <SelectionBar selection={selection} />}
+      {filterView === "all" && currentInvoice.carriedOver !== 0 && (
+        <UnregisteredAmount
+          title={currentInvoice.carriedOver > 0 ? texts.carriedOverTitle : texts.creditTitle}
+          hint={texts.carriedOverHint}
+          amount={formatCurrency(Math.abs(currentInvoice.carriedOver))}
+        />
+      )}
       {filterView === "all" && groupedTransactions ? (
         <>
           {groupedTransactions.recurring.length > 0 && (
@@ -55,7 +68,7 @@ export default function InvoicesList({
               </h3>
               <div className="space-y-2">
                 {groupedTransactions.recurring.map((transaction) => (
-                  <TransactionItem key={transaction.id} {...transaction} />
+                  <InvoiceEntry key={transaction.id} transaction={transaction} selection={selection} />
                 ))}
               </div>
             </section>
@@ -67,7 +80,7 @@ export default function InvoicesList({
               </h3>
               <div className="space-y-2">
                 {groupedTransactions.installments.map((transaction) => (
-                  <TransactionItem key={transaction.id} {...transaction} />
+                  <InvoiceEntry key={transaction.id} transaction={transaction} selection={selection} />
                 ))}
               </div>
             </section>
@@ -79,7 +92,7 @@ export default function InvoicesList({
               </h3>
               <div className="space-y-2">
                 {groupedTransactions.single.map((transaction) => (
-                  <TransactionItem key={transaction.id} {...transaction} />
+                  <InvoiceEntry key={transaction.id} transaction={transaction} selection={selection} />
                 ))}
               </div>
             </section>
@@ -88,24 +101,16 @@ export default function InvoicesList({
       ) : (
         <div className="space-y-2">
           {filteredTransactions.map((transaction) => (
-            <TransactionItem key={transaction.id} {...transaction} />
+            <InvoiceEntry key={transaction.id} transaction={transaction} selection={selection} />
           ))}
         </div>
       )}
       {filterView === "all" && currentInvoice.difference !== 0 && (
-        <Card className="flex items-center justify-between gap-4 border-dashed p-4">
-          <div>
-            <h4 className="font-semibold text-foreground">
-              {currentInvoice.difference > 0 ? texts.missingTitle : texts.excessTitle}
-            </h4>
-            <p className="text-sm text-muted-foreground">
-              {currentInvoice.difference > 0 ? texts.missingHint : texts.excessHint}
-            </p>
-          </div>
-          <p className="whitespace-nowrap font-bold text-muted-foreground">
-            {formatCurrency(Math.abs(currentInvoice.difference))}
-          </p>
-        </Card>
+        <UnregisteredAmount
+          title={currentInvoice.difference > 0 ? texts.missingTitle : texts.excessTitle}
+          hint={currentInvoice.difference > 0 ? texts.missingHint : texts.excessHint}
+          amount={formatCurrency(Math.abs(currentInvoice.difference))}
+        />
       )}
       {currentInvoice.duplicates.length > 0 && (
         <Card className="space-y-2 border-warning/50 p-4">
@@ -183,12 +188,16 @@ export default function InvoicesList({
                   <Badge variant="outline" className="border-primary text-primary">{currentInvoice.suggestClose ? texts.toClose : texts.open}</Badge>
                 )}
                 {currentInvoice.state === "closed" && <Badge variant="secondary">{texts.closed}</Badge>}
-                {currentInvoice.state === "paid" && <Badge variant="default" className="bg-success">{texts.paid}</Badge>}
+                {currentInvoice.state === "paid" && <Badge variant="default" className="bg-success">{currentInvoice.remaining > 0 ? texts.paidPartially : texts.paid}</Badge>}
               </div>
               <div className="text-sm text-muted-foreground space-y-1">
                 <p>{texts.closesOn}: <span className="text-foreground font-medium">{currentInvoice.closeDate}</span></p>
                 <p>{texts.dueOn}: <span className="text-foreground font-medium">{currentInvoice.dueDate}</span></p>
-                {currentInvoice.payment && <p>{texts.paidOn(currentInvoice.payment.account, currentInvoice.payment.date)}</p>}
+                {currentInvoice.payment && (
+                  <p>{texts.paidOn(currentInvoice.payment.account, currentInvoice.payment.date, formatCurrency(currentInvoice.payment.amount))}</p>
+                )}
+                {currentInvoice.remaining > 0 && <p>{texts.remaining(formatCurrency(currentInvoice.remaining))}</p>}
+                {currentInvoice.remaining < 0 && <p>{texts.paidInExcess(formatCurrency(-currentInvoice.remaining))}</p>}
               </div>
             </div>
             <div className="text-right">
@@ -205,9 +214,14 @@ export default function InvoicesList({
               model={actions}
               state={currentInvoice.state}
               total={currentInvoice.totalAmount}
-              entriesTotal={currentInvoice.entriesTotal}
+              knownTotal={currentInvoice.knownTotal}
               formatCurrency={formatCurrency}
             />
+            {!selection.isActive && currentInvoice.transactions.length > 0 && (
+              <Button type="button" size="sm" variant="ghost" disabled={!actions.canChange} onClick={selection.start}>
+                {texts.selectPurchases}
+              </Button>
+            )}
           </div>
         </Card>
       </header>
@@ -221,13 +235,67 @@ export default function InvoicesList({
   );
 }
 
+/** Part of the invoice that is not an entry. */
+function UnregisteredAmount({ title, hint, amount }: { title: string; hint: string; amount: string }) {
+  return (
+    <Card className="flex items-center justify-between gap-4 border-dashed p-4">
+      <div>
+        <h4 className="font-semibold text-foreground">{title}</h4>
+        <p className="text-sm text-muted-foreground">{hint}</p>
+      </div>
+      <p className="whitespace-nowrap font-bold text-muted-foreground">{amount}</p>
+    </Card>
+  );
+}
+
+function InvoiceEntry({ transaction, selection }: { transaction: Transaction; selection: EntrySelection }) {
+  if (!selection.isActive) return <TransactionItem {...transaction} />;
+  const isSelected = selection.selected.has(transaction.id);
+  return (
+    <div className="flex items-center gap-3">
+      <Checkbox
+        checked={isSelected}
+        aria-label={transaction.title}
+        onCheckedChange={() => selection.toggle(transaction.id)}
+      />
+      <div className={cn("min-w-0 flex-1 rounded-lg", isSelected && "ring-2 ring-primary")}>
+        <TransactionItem {...transaction} onClick={() => selection.toggle(transaction.id)} />
+      </div>
+    </div>
+  );
+}
+
+function SelectionBar({ selection }: { selection: EntrySelection }) {
+  const texts = Lang.invoices;
+  const [withFollowing, setWithFollowing] = useState(true);
+  const isDisabled = selection.selected.size === 0 || selection.isSaving;
+  const move = (months: -1 | 1) => selection.move(months, selection.hasFollowing && withFollowing);
+  return (
+    <Card className="space-y-3 border-primary/40 p-4">
+      <p className="text-sm text-muted-foreground">{texts.selectHint}</p>
+      {selection.hasFollowing && (
+        <div className="flex items-center gap-3">
+          <Switch id="move-following" checked={withFollowing} onCheckedChange={setWithFollowing} />
+          <Label htmlFor="move-following">{texts.withFollowing}</Label>
+        </div>
+      )}
+      <div className="flex flex-wrap items-center gap-2">
+        <span className="mr-auto text-sm font-medium" aria-live="polite">{texts.selectedCount(selection.selected.size)}</span>
+        <Button type="button" size="sm" variant="ghost" onClick={selection.cancel}>{Lang.commons.cancel}</Button>
+        <Button type="button" size="sm" disabled={isDisabled} onClick={() => move(-1)}>{texts.moveToPrevious}</Button>
+        <Button type="button" size="sm" disabled={isDisabled} onClick={() => move(1)}>{texts.moveToNext}</Button>
+      </div>
+    </Card>
+  );
+}
+
 // Navigation Routes
 export class InvoicesListRoute {}
 
 export class ToMoreRoute extends InvoicesListRoute {}
 
 export interface Transaction {
-  id: number;
+  id: string;
   title: string;
   category: string;
   amount: number;
@@ -250,14 +318,33 @@ export interface Invoice {
   state: "open" | "closed" | "paid";
   /** The closing day passed and it is still open. */
   suggestClose: boolean;
-  payment?: { account: string; date: string };
+  payment?: { account: string; date: string; amount: number };
+  /** Not paid of a paid invoice, or paid in excess when negative: it goes to the next one. */
+  remaining: number;
   totalAmount: number;
-  entriesTotal: number;
-  /** Total less the entries: positive for what was not registered. It is not an entry. */
+  /** From the previous invoice: a debt when positive and a credit when negative. It is not an entry. */
+  carriedOver: number;
+  /** Entries and what was carried over. */
+  knownTotal: number;
+  /** Total less what is known: positive for what was not registered. It is not an entry. */
   difference: number;
   /** Other invoices saved for the same month, out of the total. */
   duplicates: { id: string; total: number; isPaid: boolean }[];
   transactions: Transaction[];
+}
+
+/** Purchases being moved to another invoice. */
+export interface EntrySelection {
+  isActive: boolean;
+  isSaving: boolean;
+  selected: Set<string>;
+  /** Some of the selected ones have installments after them. */
+  hasFollowing: boolean;
+  start: () => void;
+  cancel: () => void;
+  toggle: (id: string) => void;
+  /** -1 for the previous invoice and 1 for the next one. */
+  move: (months: -1 | 1, withFollowing: boolean) => void;
 }
 
 export interface InvoicesListViewModel {
@@ -281,4 +368,5 @@ export interface InvoicesListViewModel {
   history: HistoryState;
   retry: () => void;
   actions: InvoiceActionsViewModel;
+  selection: EntrySelection;
 }

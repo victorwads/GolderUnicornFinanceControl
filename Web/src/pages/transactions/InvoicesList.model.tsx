@@ -2,9 +2,9 @@ import { useEffect, useMemo, useState } from "react";
 import { useNavigate, useParams } from "react-router-dom";
 
 import getRepositories, { waitUntilReady } from "@repositories";
-import { CreditCard, CreditCardRegistry, RegistryType, toSignedValue } from "@models";
+import { CreditCard, CreditCardRegistry, getInvoiceDates, RegistryType, toSignedValue } from "@models";
 import { buildTimelineReturnPath, isTimelineDetailPath } from "@pages/core/timelineDetailNavigation";
-import { getCurrentInvoiceMonth, getInvoiceDay, getServices, type InvoiceSummary } from "@services";
+import { getCurrentInvoiceMonth, getServices, sumBalances, type InvoiceSummary } from "@services";
 import { Month } from "@utils/FinancialMonthPeriod";
 import {
   Invoice,
@@ -15,6 +15,7 @@ import {
 } from "@layouts/transactions/InvoicesList";
 import type { HistoryState } from "@components/HistoryNotice";
 
+import { useEntrySelection } from "./useEntrySelection";
 import { useInvoiceActions } from "./useInvoiceActions";
 
 type FilterView = "all" | "recurring" | "installments" | "single";
@@ -49,26 +50,29 @@ function formatDate(date: Date) {
 
 const EMPTY_INVOICE = {
   closeDate: "", dueDate: "", isCurrent: false, state: "open" as const, suggestClose: false,
-  totalAmount: 0, entriesTotal: 0, difference: 0, duplicates: [], transactions: [],
+  totalAmount: 0, remaining: 0, carriedOver: 0, knownTotal: 0, difference: 0, duplicates: [], transactions: [],
 };
 
 function toVisualInvoice(summary: InvoiceSummary, card: CreditCard, transactions: Transaction[]): Invoice {
-  const { month, state, total, entriesTotal, difference, invoice, duplicates } = summary;
+  const { month, state, total, entriesTotal, carriedOver, paidAmount, difference, invoice, duplicates } = summary;
   const current = getCurrentInvoiceMonth(card);
-  const closeDate = getInvoiceDay(month, card.closingDay);
+  const { closing: closeDate, due } = getInvoiceDates(card, month);
   return {
     monthYear: toMonthValue(month.year, month.month),
     closeDate: formatDate(closeDate),
-    dueDate: formatDate(getInvoiceDay(month, card.dueDay)),
+    dueDate: formatDate(due),
     isCurrent: current.year === month.year && current.month === month.month,
     state,
     suggestClose: state === "open" && closeDate <= new Date(),
     payment: state !== "paid" ? undefined : {
       account: getRepositories().accounts.getLocalById(invoice?.paymentAccountId)?.name ?? "",
       date: formatDate(invoice!.paymentDate!),
+      amount: paidAmount,
     },
+    remaining: state === "paid" ? sumBalances([total, -paidAmount]) : 0,
     totalAmount: total,
-    entriesTotal,
+    carriedOver,
+    knownTotal: sumBalances([entriesTotal, carriedOver]),
     difference,
     duplicates: duplicates.map(({ id, value, paid }) => ({ id, total: value, isPaid: paid })),
     transactions,
@@ -81,7 +85,7 @@ function mapRegistryToTransaction(registry: CreditCardRegistry, onClick?: () => 
   const accountName = repositories.creditCards.getLocalById(registry.cardId)?.name || "";
 
   return {
-    id: Number(registry.id.replace(/\D/g, "").slice(-10) || Date.now()),
+    id: registry.id,
     title: registry.description,
     category: category?.name || "Sem categoria",
     amount: Math.abs(registry.value),
@@ -111,6 +115,7 @@ export function useInvoicesListModel(): InvoicesListViewModel {
   /** The invoice on the screen, null while it is not completely known. */
   const [summary, setSummary] = useState<InvoiceSummary | null>(null);
   const actions = useInvoiceActions(summary);
+  const selection = useEntrySelection(summary);
 
   // The invoice on the screen stays there until the new one is ready
   useEffect(() => {
@@ -248,5 +253,6 @@ export function useInvoicesListModel(): InvoicesListViewModel {
     history,
     retry: () => setAttempt((value) => value + 1),
     actions,
+    selection,
   };
 }

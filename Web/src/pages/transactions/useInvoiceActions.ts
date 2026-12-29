@@ -4,13 +4,14 @@ import type { InvoiceActionsViewModel, InvoicePaymentForm } from "@layouts/trans
 import { toast } from "@hooks/use-toast";
 import { buildAccountOptions } from "@pages/accounts/accountOptions";
 import getRepositories from "@repositories";
-import { getServices, type InvoiceSummary } from "@services";
-import { parseLocalDate, toDateInputValue } from "@utils/LocalDate";
+import { getServices, sumBalances, type InvoiceSummary } from "@services";
+import { resolveEditedDate, toDateInputValue } from "@utils/LocalDate";
 
-function parsePayment({ accountId, date: text }: InvoicePaymentForm) {
-  const date = parseLocalDate(text);
+/** Keeps the time of the payment while its day is the same, so that saving without changes writes nothing. */
+function parsePayment({ accountId, date: text, amount }: InvoicePaymentForm, current?: Date) {
+  const date = resolveEditedDate(text, current);
   if (!accountId || !date) throw new Error("Invalid payment");
-  return { accountId, date };
+  return { accountId, date, amount };
 }
 
 /** Changes of the invoice on the screen. The rules are in InvoiceService. */
@@ -37,17 +38,26 @@ export function useInvoiceActions(summary: InvoiceSummary | null): InvoiceAction
 
   const card = summary ? getRepositories().creditCards.getLocalById(summary.cardId) : undefined;
   const { invoices } = getServices();
+  const knownTotal = summary ? sumBalances([summary.entriesTotal, summary.carriedOver]) : 0;
+  const paid = summary?.state === "paid" ? summary.invoice : undefined;
   return {
     canChange: !!summary,
     isSaving,
     // A reopened invoice remembers the total informed before
-    initialTotal: summary?.invoice?.value || summary?.entriesTotal || 0,
-    initialPayment: { accountId: card?.accountId ?? "", date: toDateInputValue(new Date()) },
-    accounts: summary ? buildAccountOptions() : [],
+    initialTotal: summary?.invoice?.value || knownTotal,
+    initialPayment: {
+      accountId: paid?.paymentAccountId ?? card?.accountId ?? "",
+      date: toDateInputValue(paid?.paymentDate ?? new Date()),
+      amount: paid ? summary!.paidAmount : Math.max(summary?.total ?? 0, 0),
+    },
+    accounts: summary ? buildAccountOptions([paid?.paymentAccountId]) : [],
     close: (total, payment) => run(async ({ cardId, month }) => (
       invoices.close(cardId, month, total, payment && parsePayment(payment))
     )),
     pay: (payment) => run(async ({ cardId, month }) => invoices.pay(cardId, month, parsePayment(payment))),
+    changePayment: (payment) => run(async ({ cardId, month, invoice }) => (
+      invoices.changePayment(cardId, month, parsePayment(payment, invoice?.paymentDate))
+    )),
     undoPayment: () => run(({ cardId, month }) => invoices.undoPayment(cardId, month)),
     reopen: () => run(({ cardId, month }) => invoices.reopen(cardId, month)),
   };

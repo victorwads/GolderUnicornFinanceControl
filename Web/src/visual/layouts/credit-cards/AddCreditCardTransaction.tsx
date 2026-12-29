@@ -39,6 +39,7 @@ export default function AddCreditCardTransaction({ model }: AddCreditCardTransac
     categories,
     categorySuggestion,
     installmentPreviews,
+    invoicePeriod,
   } = model;
 
   const amount = watch("amount");
@@ -100,9 +101,18 @@ export default function AddCreditCardTransaction({ model }: AddCreditCardTransac
 
         <DescriptionField label={Lang.creditcards.invoiceMonth}>
           <MonthYearPicker
-            value={watch("invoiceMonth")}
+            // Opens on the year of the value, which may change by itself
+            key={invoiceMonth?.slice(0, 4)}
+            value={invoiceMonth}
             onChange={(value) => setValue("invoiceMonth", value)}
           />
+          {invoicePeriod && (
+            <p className="text-sm text-muted-foreground" aria-live="polite">
+              {Lang.invoices.closesOn}: {invoicePeriod.closing.toLocaleDateString(CurrentLangInfo.short)}
+              {" • "}
+              {Lang.invoices.dueOn}: {invoicePeriod.due.toLocaleDateString(CurrentLangInfo.short)}
+            </p>
+          )}
         </DescriptionField>
 
         <DescriptionField label={Lang.registry.value}>
@@ -287,4 +297,6 @@ export interface AddCreditCardTransactionViewModel {
   canChooseKind: boolean;
   setKind: (kind: CardEntryKind) => void;
   installmentPreviews: InstallmentPreview[];
+  /** When the chosen invoice closes and is due; absent while there is no card. */
+  invoicePeriod?: { closing: Date; due: Date };
 }
