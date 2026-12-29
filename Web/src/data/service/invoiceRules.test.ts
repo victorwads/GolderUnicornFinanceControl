@@ -92,6 +92,22 @@ describe('partial payment', () => {
     expect(next(close(800)).carriedOver).toBe(0);
   });
 
+  it('takes the credit of an invoice closed with a negative total, once', () => {
+    const credit = close(-50);
+    expect(next(credit)).toMatchObject({ state: 'open', carriedOver: -50, total: -50, difference: 0 });
+    expect(next(credit, [80])).toMatchObject({ carriedOver: -50, total: 30 });
+    // Closing January takes the credit in its total, and February only has what January left
+    const january = closeInvoice(undefined, 'c', NEXT, -20);
+    expect(next(credit, [30], [january])).toMatchObject({ total: -20, carriedOver: -50, difference: 0 });
+    const february = { year: 2027, month: 2 };
+    expect(summarizeInvoice('c', february, [credit, january], []).carriedOver).toBe(-20);
+    expect(summarizeInvoice('c', february, [credit, closeInvoice(undefined, 'c', NEXT, 30)], []).carriedOver).toBe(0);
+    // Not while it is open, nor from the ones saved before
+    expect(next(reopenInvoice(credit)).carriedOver).toBe(0);
+    expect(next(saved(-50)).carriedOver).toBe(0);
+    expect(next(close(0)).carriedOver).toBe(0);
+  });
+
   it('never comes from invoices saved before, whose paid value is not reliable', () => {
     const old = saved(800, { paymentDate: PAYMENT.date, paymentAccountId: 'a', paidValue: 500 });
     expect(old.paidAmount).toBe(800);

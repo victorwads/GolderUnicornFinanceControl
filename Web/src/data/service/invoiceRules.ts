@@ -11,7 +11,7 @@ export interface InvoiceSummary {
    * value: no change in the entries or in the previous invoice moves it.
    */
   total: number;
-  /** Not paid in the previous invoice, or paid in excess when negative. Read from it, never saved here. */
+  /** Not paid in the previous invoice or, when negative, the credit it left. Read from it, never saved here. */
   carriedOver: number;
   /** What left the account, 0 until it is paid. The rest goes to the next invoice. */
   paidAmount: number;
@@ -62,6 +62,14 @@ function findInvoices(cardId: string, { year, month }: InvoiceMonth, invoices: C
     .sort((a, b) => rank(a) - rank(b) || (a.id < b.id ? -1 : 1));
 }
 
+/** What an invoice leaves for the next one. */
+function getCarriedCents(invoice: CreditCardInvoice): number {
+  if (isPaid(invoice)) return toCents(invoice.value) - toCents(invoice.paidAmount);
+  // A credit has nothing to be paid. Only when closed here: the ones saved before stay as they were.
+  // Anything else without a payment is still to be paid in that invoice
+  return invoice.closed === true ? Math.min(toCents(invoice.value), 0) : 0;
+}
+
 /**
  * The only place that decides how much an invoice is, for every screen.
  * @param invoices the ones of the month and, for what was carried over, of the previous month. The
@@ -72,8 +80,7 @@ export function summarizeInvoice(
 ): InvoiceSummary {
   const [invoice, ...duplicates] = findInvoices(cardId, month, invoices);
   const [previous] = findInvoices(cardId, getPreviousMonth(month), invoices);
-  // Without a payment nothing is carried over: that invoice is still to be paid
-  const carriedCents = previous && isPaid(previous) ? toCents(previous.value) - toCents(previous.paidAmount) : 0;
+  const carriedCents = previous ? getCarriedCents(previous) : 0;
 
   const ownEntries = entries.filter((entry) => entry.cardId === cardId && entry.year === month.year && entry.month === month.month);
   const entriesCents = ownEntries.reduce((sum, { value }) => sum + toCents(value), 0);

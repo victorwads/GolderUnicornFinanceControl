@@ -176,6 +176,20 @@ describe("loading by period", () => {
     });
   });
 
+  it("records nothing about a period that arrives after the account was left", async () => {
+    const repo = await open();
+    const getDocs = fake.api.getDocs;
+    fake.api.getDocs = async (ref) => {
+      const result = await getDocs(ref);
+      repo.close();
+      localStorage.clear();
+      return result;
+    };
+    await repo.loadPeriod(month("2020-01"));
+    await repo.getAll().catch(() => {});
+    expect(Object.keys(localStorage)).toEqual([]);
+  });
+
   it("downloads again when the browser erased the Firestore cache", async () => {
     await (await open()).loadPeriod(month("2026-06"));
     fake.local.clear();

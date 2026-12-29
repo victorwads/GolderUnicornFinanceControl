@@ -272,6 +272,15 @@ describe('invoices and account balances', () => {
     expect((await summary(AUGUST_2025)).entries[0].date).toEqual(new Date(2025, 5, 20));
   }, 30_000);
 
+  it('a credit goes to the next invoice without moving any account', async () => {
+    await balances();
+    const saved = savedBalances();
+    await getServices().invoices.close('c', JULY_2025, -50);
+    expect(await summary(AUGUST_2025)).toMatchObject({ carriedOver: -50, total: -50 });
+    expect(await balances()).toEqual([1010.1, 1010.1]);
+    expect(savedBalances()).toBe(saved);
+  }, 30_000);
+
   it('tells which following installments stay because they are in an earlier invoice', async () => {
     const inMonth = (month: number, number: number) => purchase(10 + number, { year: 2025, month }, { groupId: 'g', number, total: 3 });
     await getRepositories().creditCardsTransactions.saveAll([inMonth(12, 1), inMonth(11, 2), inMonth(12, 3)]);
@@ -280,6 +289,18 @@ describe('invoices and account balances', () => {
     expect(left.map(({ installment, month }) => [installment!.number, month])).toEqual([[2, 11]]);
     expect((await summary({ year: 2026, month: 1 })).entries.map(({ value }) => value).sort()).toEqual([11, 13]);
     expect((await summary({ year: 2025, month: 11 })).entries.map(({ value }) => value)).toEqual([12]);
+  }, 30_000);
+
+  it('does not move again an installment that another device moved meanwhile', async () => {
+    const inMonth = (month: number, number: number) => purchase(10 + number, { year: 2025, month }, { groupId: 'g', number, total: 2 });
+    await getRepositories().creditCardsTransactions.saveAll([inMonth(7, 1), inMonth(8, 2)]);
+    const first = (await summary()).entries;
+    expect(first).toHaveLength(1);
+    // The screen still has it in July
+    await getRepositories().creditCardsTransactions.set({ id: first[0].id, month: 10 } as any, true);
+    const values = async (month: number) => (await summary({ year: 2025, month })).entries.map(({ value }) => value);
+    await getServices().invoices.moveEntries([Object.assign(inMonth(7, 1), { id: first[0].id })], 1, true);
+    expect([await values(7), await values(8), await values(9), await values(10)]).toEqual([[], [12], [], [11]]);
   }, 30_000);
 
   it('keeps the timeline equal to what left the account', async () => {

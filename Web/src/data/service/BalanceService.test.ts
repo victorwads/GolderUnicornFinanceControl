@@ -194,6 +194,52 @@ describe('BalanceService', () => {
     expectDirect(context, (await context.load()).accounts);
   });
 
+  it.each([['the last months', false], ['the whole history', true]])('does not keep a balance opened just before a change arrives (sums %s)', async (_, isWhole) => {
+    const context = setup({ entries: history() });
+    await context.load();
+    // Another device, that still has to sum the last two closed months, or everything
+    for (const months of Object.values(context.store.balances)) {
+      Object.keys(months).filter((month) => isWhole || month >= '2026-04').forEach((month) => delete months[month]);
+    }
+    const other = setup({ entries: context.entries, store: context.store });
+    const past = entry('a', 500, new Date(2025, 2, 3));
+    const { open } = context.store;
+    // Without any saved month they are opened again, now of every account
+    let openings = isWhole ? 2 : 1;
+    context.store.open = async (ids) => {
+      const opened = await open(ids);
+      if (--openings === 0) context.store.change([past]);
+      return opened;
+    };
+    await other.load();
+    expect(openings).toBe(0);
+    context.store.open = open;
+    // The change was told before its entry arrived
+    context.entries.push(past);
+    for (let read = 0; read < 3; read++) expectDirect(other, (await other.load()).accounts);
+    // Nor was it saved for the other devices
+    const third = setup({ entries: context.entries, store: context.store });
+    expectDirect(third, (await third.load()).accounts);
+  });
+
+  it('saves on the first opening, when the counters only arrive while it waits for them', async () => {
+    const before = setup({ entries: history() });
+    const { store } = before;
+    store.change(before.entries);
+    await before.load();
+    const { changes, open } = store;
+    for (const months of Object.values(store.balances)) delete months['2026-05'];
+
+    const context = setup({ entries: before.entries, store });
+    store.changes = {};
+    store.open = async (ids) => {
+      store.changes = changes;
+      return open(ids);
+    };
+    expectDirect(context, (await context.load()).accounts);
+    ACCOUNTS.forEach((id) => expect(Object.keys(store.balances[id])).toContain('2026-05'));
+  });
+
   it('restarts when the financial month changes', async () => {
     const period = new FinancialMonthPeriod(1);
     const context = setup({ entries: history(), period });

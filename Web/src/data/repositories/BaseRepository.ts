@@ -54,6 +54,7 @@ export default abstract class BaseRepository<Model extends DocumentModel> {
   protected userId?: string;
   private waitRef: Promise<any> | null = null;
   private inited: boolean = false;
+  protected isClosed = false;
   private listenners: ((repository: BaseRepository<Model>) => void)[] = [];
   protected waitFinished: boolean = false;
   private unsubscribeSnapshot?: () => void;
@@ -191,7 +192,13 @@ export default abstract class BaseRepository<Model extends DocumentModel> {
     console.warn(`Repository ${this.collectionName} initialized with ${Object.keys(this.cache).length} items`);
   }
 
+  /** The account was left: answers still on their way must not record anything on this device. */
+  public close(): void {
+    this.isClosed = true;
+  }
+
   public async reset(userId?: string) {
+    this.isClosed = false;
     const userChanged = this.userId !== undefined && this.userId !== userId;
     this.userId = userId;
     this.waitFinished = false;
@@ -800,7 +807,7 @@ export default abstract class BaseRepository<Model extends DocumentModel> {
 
     let pruned = false;
     // Offline, Firestore answers from its cache: that proves nothing about the server
-    if (!snap.metadata.fromCache && ref === this.ref) {
+    if (!snap.metadata.fromCache && ref === this.ref && !this.isClosed) {
       const next: SyncState = {
         ...state,
         syncedAt: startedAt,

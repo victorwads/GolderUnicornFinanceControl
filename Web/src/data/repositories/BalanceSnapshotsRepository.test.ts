@@ -405,6 +405,62 @@ describe("monthly balances", () => {
     expect(Object.keys(stored()!.balances)).toEqual([JANUARY]);
   });
 
+  it("does not go back to older counters when a read ends after the listener", async () => {
+    await saveBoth();
+    await settle();
+    const before = fake.server.get("Users/u/BalanceSnapshots/a")!;
+    let release = () => {};
+    const getDoc = fake.api.getDoc;
+    fake.api.getDoc = async (ref) => {
+      const old = await getDoc(ref);
+      await new Promise<void>((resolve) => { release = resolve; });
+      return old;
+    };
+    const refreshing = balances.refresh(new Set(["a/2026-03"]));
+    await vi.waitFor(() => expect(release).not.toBeUndefined());
+    await new Promise((resolve) => setTimeout(resolve, 5));
+    // Another device changes March meanwhile, and the listener tells it first
+    fake.remoteSet("Users/u/BalanceSnapshots/a", { ...before, changes: { "1start": { "2026-03": 1 } } });
+    await settle();
+    release();
+    await refreshing;
+    expect(Object.keys((await balances.open(["a"])).get("a")!.months)).toEqual([JANUARY]);
+  });
+
+  it("does not return a balance erased while it was being decrypted", async () => {
+    await saveBoth();
+    await settle();
+    const decrypt = encryptor.decryptText.bind(encryptor);
+    vi.spyOn(encryptor, "decryptText").mockImplementationOnce(async (text) => {
+      // Everything is deleted, and the counters with it
+      fake.remoteDelete("Users/u/BalanceSnapshots/a");
+      await settle();
+      return decrypt(text);
+    });
+    expect((await balances.open(["a"])).get("a")!.months).toEqual({});
+  });
+
+  it("does not write the opening of an account that was left meanwhile", async () => {
+    const encrypt = encryptor.encrypt.bind(encryptor);
+    vi.spyOn(encryptor, "encrypt").mockImplementationOnce(async (data: any) => {
+      balances.stop();
+      return encrypt(data);
+    });
+    await balances.saveOpening("a");
+    expect(fake.server.has("Users/u/BalanceSnapshots/a")).toBe(false);
+  });
+
+  it("returns the revision of when it was opened", async () => {
+    const opened = await open();
+    expect(opened.getRevision(MAY)).toBe(balances.getRevision("a", MAY));
+    const [january, may] = [opened.getRevision(JANUARY), opened.getRevision(MAY)];
+    await entries.saveAll([{ ...entry("", "2026-03-10"), id: entries.newId() }]);
+    await settle();
+    expect(opened.getRevision(MAY)).toBe(may);
+    expect(balances.getRevision("a", MAY)).not.toBe(may);
+    expect(balances.getRevision("a", JANUARY)).toBe(january);
+  });
+
   it("stops following its changes when the account is left", async () => {
     const listener = vi.fn();
     balances.addCountListener(listener);

@@ -96,10 +96,14 @@ export class FakeSnapshotStore implements BalanceSnapshotStore {
     if (this.denied) throw new Error('permission-denied');
     return new Map(accountIds.map((accountId) => {
       const counters = { ...this.changes[accountId] };
+      const config = this.getConfig();
       const valid = Object.entries(this.balances[accountId] ?? {})
         .filter(([month, { counted }]) => counted === this.count(counters, month))
         .map(([month, { units }]) => [month, units]);
-      const result: SavedBalances = { accountId, months: Object.fromEntries(valid), canSave: this.online };
+      const result: SavedBalances = {
+        accountId, months: Object.fromEntries(valid), canSave: this.online,
+        getRevision: (month) => this.toRevision(counters, month, config),
+      };
       this.opened.set(result, counters);
       return [accountId, result] as const;
     }));
@@ -118,8 +122,10 @@ export class FakeSnapshotStore implements BalanceSnapshotStore {
     this.invalidated.push(accountId);
     this.touch([{ accountId, month: '0000-00' }]);
   };
-  getRevision = (accountId: string, month: string) => (
-    `${this.period.getCutOffDay?.()}${this.period.getDisplayType?.()}|${this.count(this.changes[accountId], month)}`
+  getRevision = (accountId: string, month: string) => this.toRevision(this.changes[accountId], month);
+  private getConfig = () => `${this.period.getCutOffDay?.()}${this.period.getDisplayType?.()}`;
+  private toRevision = (counters: Record<string, number> | undefined, month: string, config = this.getConfig()) => (
+    `${config}|${this.count(counters, month)}`
   );
   addUpdatedEventListenner = (listener: () => void) => {
     this.updated.add(listener);

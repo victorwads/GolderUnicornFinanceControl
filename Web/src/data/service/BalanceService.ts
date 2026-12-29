@@ -30,6 +30,8 @@ export interface SavedBalances {
   accountId: string;
   months: MonthUnits;
   canSave: boolean;
+  /** The one of the store when these balances were checked. Later changes do not alter it. */
+  getRevision(month: MonthKey): string;
 }
 
 /**
@@ -230,9 +232,7 @@ export class BalanceService {
   private async compute(accountIds: string[], date: Date, now: Date): Promise<Balances> {
     const month = this.period.getMonthForDate(date);
     const lastClosed = this.period.getMonthForDate(now).minusOneMonth();
-    const saved = await this.open(accountIds);
-    // Read before the entries: what changes in between refuses the save and is not kept here
-    const revisions = this.getRevisions(accountIds, lastClosed.key);
+    const { saved, revisions } = await this.open(accountIds, lastClosed.key);
     const openings = new Map(accountIds.map((id) => [id, this.findOpening(id, saved, month.key)]));
 
     if ([...openings.values()].some((opening) => !opening)) {
@@ -275,8 +275,7 @@ export class BalanceService {
   /** Reads everything once, and leaves every closed month of every account ready. */
   private async computeFromHistory(accountIds: string[], month: Month, lastClosed: Month): Promise<Balances> {
     const allIds = [...new Set([...accountIds, ...this.accounts.getCache(true).map(({ id }) => id)])];
-    const saved = await this.open(allIds);
-    const revisions = this.getRevisions(allIds, lastClosed.key);
+    const { saved, revisions } = await this.open(allIds, lastClosed.key);
     const totals = new MonthTotals(this.period);
     const loaded = join(await Promise.all([
       this.entries.walk({ everything: true }, (items) => items.forEach((entry) => totals.add(entryEffect(entry)))),
@@ -342,13 +341,22 @@ export class BalanceService {
     return new Map(accountIds.map((id) => [id, this.store.getRevision(id, month)]));
   }
 
-  private async open(accountIds: string[]): Promise<Map<string, SavedBalances>> {
+  /**
+   * `revisions` are of the same instant as the balances: what changes after it refuses the save and
+   * is not kept here. Read later they would hide a change that the balances do not have; read before,
+   * the first opening, which waits for the counters, would never save.
+   */
+  private async open(accountIds: string[], lastClosed: MonthKey) {
+    // Only for when the balances cannot be read, and everything is summed after this
+    const before = this.getRevisions(accountIds, lastClosed);
+    let saved = new Map<string, SavedBalances>();
     try {
-      return await this.store.open(accountIds);
+      saved = await this.store.open(accountIds);
     } catch (error) {
       console.warn("Could not read the saved balances", error);
-      return new Map();
     }
+    const revisions = new Map(accountIds.map((id) => [id, saved.get(id)?.getRevision(lastClosed) ?? before.get(id)!]));
+    return { saved, revisions };
   }
 
   private findOpening(accountId: string, saved: Map<string, SavedBalances>, until: MonthKey) {

@@ -607,10 +607,12 @@ export default abstract class PeriodRepository<Model extends DocumentModel> exte
   }
 
   private writeCoverage(coverage: Coverage): void {
+    if (this.isClosed) return;
     ProjectStorage.set(this.coverageKey, JSON.stringify(coverage));
   }
 
   private writeState(state: SyncState): void {
+    if (this.isClosed) return;
     ProjectStorage.set(syncStateKey(this.collectionName), JSON.stringify(state));
     ProjectStorage.remove(this.coverageKey);
   }

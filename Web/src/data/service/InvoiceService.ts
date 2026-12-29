@@ -142,8 +142,8 @@ export class InvoiceService {
    * @returns the following installments that stayed, because they already were in an earlier invoice.
    */
   async moveEntries(entries: CreditCardRegistry[], months: number, withFollowing: boolean): Promise<CreditCardRegistry[]> {
-    const moving = new Map(entries.map((entry) => [entry.id, entry]));
-    const following = withFollowing ? await this.loadFollowing(entries) : { later: [], earlier: [] };
+    const { current, ...following } = withFollowing ? await this.loadFollowing(entries) : { current: entries, later: [], earlier: [] };
+    const moving = new Map(current.map((entry) => [entry.id, entry]));
     following.later.forEach((entry) => moving.set(entry.id, entry));
     const changes = [...moving.values()].map(({ id, month, year }) => ({ id, ...addInvoiceMonths({ month, year }, months) }));
     // Only the fields that change: another device may be editing the rest
@@ -155,7 +155,8 @@ export class InvoiceService {
     const later = new Map<string, CreditCardRegistry>();
     const earlier = new Map<string, CreditCardRegistry>();
     const months = new Map<string, Promise<InvoiceMonthResult<CreditCardRegistry>>>();
-    for (const { installment, cardId, month, year } of entries) {
+    const gone = new Set<string>();
+    for (const { id, installment, cardId, month, year } of entries) {
       if (!installment) continue;
       const following = new Set<string>();
       const missing = installment.total - installment.number;
@@ -168,6 +169,11 @@ export class InvoiceService {
         if (!months.has(key)) months.set(key, this.entries.loadInvoiceMonth(invoice.year, invoice.month));
         const { complete, items } = await months.get(key)!;
         if (!complete) throw new InvoiceStateError("The installments are not on this device");
+        // Moved or deleted meanwhile, by another device: it is not moved from where it no longer is
+        if (offset === 0 && !items.some((item) => item.id === id)) {
+          gone.add(id);
+          break;
+        }
         for (const item of items) {
           if (item.cardId !== cardId || item.installment?.groupId !== installment.groupId) continue;
           if (item.installment.number <= installment.number || following.has(item.id)) continue;
@@ -176,7 +182,7 @@ export class InvoiceService {
         }
       }
     }
-    return { later: [...later.values()], earlier: [...earlier.values()] };
+    return { current: entries.filter(({ id }) => !gone.has(id)), later: [...later.values()], earlier: [...earlier.values()] };
   }
 
   private async change(

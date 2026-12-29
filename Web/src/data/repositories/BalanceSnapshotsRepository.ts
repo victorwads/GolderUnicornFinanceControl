@@ -44,6 +44,11 @@ export interface AccountBalances {
   months: Record<string, number>;
   /** False when new balances cannot be saved now. */
   canSave: boolean;
+  /**
+   * What getRevision() was at the moment these balances were checked. Asking for it after
+   * open() could already include a change that these balances do not have.
+   */
+  getRevision(month: string): string;
 }
 
 export type BalanceChange = { accountId: string; month: string };
@@ -116,12 +121,21 @@ export default class BalanceSnapshotsRepository {
    * that month or before, from here or from another device, even without access to the server.
    */
   public getRevision(accountId: string, month: string): string {
-    const here = [...this.localChanges].filter(([key]) => {
-      const [changedAccount, changedMonth] = key.split("/");
-      return (changedAccount === accountId || changedAccount === ALL_ACCOUNTS) && changedMonth <= month;
-    });
-    const counted = countUntil(month, this.getDocument(accountId), this.getDocument(ALL_ACCOUNTS), readLocalFinancialMonth());
-    return `${JSON.stringify(readLocalFinancialMonth())} ${counted} ${sum(here.map(([, count]) => count))}`;
+    return this.takeRevision(accountId)(month);
+  }
+
+  /** The revision of any month, as of now. */
+  private takeRevision(accountId: string): (month: string) => string {
+    const config = readLocalFinancialMonth();
+    const document = this.getDocument(accountId);
+    const all = this.getDocument(ALL_ACCOUNTS);
+    const changes = [...this.localChanges]
+      .map(([key, count]) => ({ account: key.split("/")[0], month: key.split("/")[1], count }))
+      .filter(({ account }) => account === accountId || account === ALL_ACCOUNTS);
+    return (until) => {
+      const here = sum(changes.filter(({ month }) => month <= until).map(({ count }) => count));
+      return `${JSON.stringify(config)} ${countUntil(until, document, all, config)} ${here}`;
+    };
   }
 
   /** The server took an entry without its counter: the balances cannot be trusted until they are all discarded. */
@@ -149,7 +163,7 @@ export default class BalanceSnapshotsRepository {
     while (isWaiting()) await sleep(POLL_MS);
 
     const decoded = await Promise.all(accountIds.map(async (accountId) => (
-      Promise.all(Object.values(this.getDocument(accountId).balances ?? {}).map((text) => this.decode(text)))
+      Promise.all(Object.values(this.getDocument(accountId).balances ?? {}).map(async (text) => ({ text, balance: await this.decode(text) })))
     )));
 
     // Decrypting takes a while: from here on nothing may wait, or a counter that arrives in the
@@ -163,11 +177,13 @@ export default class BalanceSnapshotsRepository {
     return new Map(accountIds.map((accountId, index) => {
       const document = this.getDocument(accountId);
       const months: Record<string, number> = {};
-      for (const balance of canUse ? decoded[index] : []) {
-        if (balance && this.isValid(balance, document, all, config) && !this.hasUnseen(accountId, balance.month))
+      // Deleting everything also deletes the counters that would refuse what was decrypted
+      const present = new Set(Object.values(document.balances ?? {}));
+      for (const { text, balance } of canUse ? decoded[index] : []) {
+        if (balance && present.has(text) && this.isValid(balance, document, all, config) && !this.hasUnseen(accountId, balance.month))
           months[balance.month] = balance.units;
       }
-      const result: AccountBalances = { accountId, months, canSave };
+      const result: AccountBalances = { accountId, months, canSave, getRevision: this.takeRevision(accountId) };
       this.opened.set(result, { document, all, config });
       return [accountId, result] as const;
     }));
@@ -217,7 +233,10 @@ export default class BalanceSnapshotsRepository {
     const [year, month] = toFinancialMonth(new Date(), config).split("-").map(Number);
     const last = new Date(Date.UTC(year, month - 2, 1)).toISOString().slice(0, 7);
     const counted = countUntil(last, {}, this.getDocument(ALL_ACCOUNTS), config);
-    await setDoc(doc(this.ref, accountId), { balances: { [last]: await this.encode(last, 0, counted, config) } }, { merge: true });
+    const text = await this.encode(last, 0, counted, config);
+    // The person may have left while it was encrypted
+    if (!this.unsubscribe) return;
+    await setDoc(doc(this.ref, accountId), { balances: { [last]: text } }, { merge: true });
   }
 
   /** Discards every balance of the account, for example when one differs from the direct sum. */
@@ -322,7 +341,9 @@ export default class BalanceSnapshotsRepository {
     const ids = new Set([...keys].map((key) => key.split("/")[0]));
     await Promise.all([...ids].map(async (id) => {
       const snap = await getDoc(doc(this.ref, id)).catch(() => null);
-      if (snap?.exists() && !snap.metadata.fromCache) this.documents!.set(id, snap.data());
+      if (!snap?.exists() || snap.metadata.fromCache || !this.documents) return;
+      // The listener may have told something newer while this was on its way
+      if (!hasLowerCounter(snap.data(), this.getDocument(id))) this.documents.set(id, snap.data());
     }));
   }
 
@@ -453,6 +474,13 @@ export default class BalanceSnapshotsRepository {
       return null;
     }
   }
+}
+
+/** Counters only go up, except when they are all erased, which only the listener tells. */
+function hasLowerCounter(read: DocumentData, known: DocumentData): boolean {
+  if ((read.cleared ?? 0) < (known.cleared ?? 0)) return true;
+  return Object.entries(known.changes ?? {}).some(([config, counters]) => isCounters(counters)
+    && Object.entries(counters).some(([month, count]) => (read.changes?.[config]?.[month] ?? 0) < count));
 }
 
 const countAll = (changes: Record<string, unknown>) => sum(Object.values(changes)

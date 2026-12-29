@@ -132,6 +132,7 @@ export function getBalanceSnapshots(): BalanceSnapshotsRepository {
 export function clearRepositories(): void {
   resetWaiter.reset();
   repositorieInstances?.balanceSnapshots.stop();
+  Object.values(repositorieInstances?.instances ?? {}).forEach((repo: Repositories[RepoName]) => repo.close());
   repositorieInstances = null;
 }
 
