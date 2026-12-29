@@ -478,8 +478,8 @@ export default class AssistantController {
       context.warnings.push("model_return_plain_text");
     }
 
-    const { id, history, warnings, sharedDomains, tokens, model } = context;
-    Promise.resolve(this.repositories.aiCalls.set({ id, history, warnings, sharedDomains, tokens, model }, true))
+    // The instance itself, so that saving does not read the conversation back
+    Promise.resolve(this.repositories.aiCalls.set(context, true))
       .catch(error => logger.error("saveHistory:error", { error }));
     this.notifyContext(context);
     return message.tool_calls || [];

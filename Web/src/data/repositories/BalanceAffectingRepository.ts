@@ -87,6 +87,7 @@ export default abstract class BalanceAffectingRepository<Model extends DocumentM
         after = next;
       });
     } catch (error) {
+      this.onRelatedFailed(keys);
       const isRefused = (error as { code?: string })?.code === "permission-denied";
       if (!isRefused || !withBalances || keys.size === 0 || !this.canWriteRelated()) throw error;
       const state = await this.changeOnServer(id, change, false);
@@ -151,6 +152,10 @@ export default abstract class BalanceAffectingRepository<Model extends DocumentM
    */
   protected override onPending(ids: string[]): void {
     if (ids.some((id) => this.trusted.has(id))) this.balances?.discardAll();
+  }
+
+  protected override onRelatedFailed(keys: Set<string>): void {
+    this.balances?.forgetInvalidation(keys);
   }
 
   protected override onRelatedRefused(): void {

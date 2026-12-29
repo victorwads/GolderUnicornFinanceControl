@@ -48,6 +48,8 @@ export default defineConfig({
         globPatterns: ['**/*.{js,css,html,ico,png,svg,json,webp,woff,woff2}'],
         cleanupOutdatedCaches: true,
         navigateFallback: 'index.html',
+        // Firebase answers these paths on this same domain, including the sign-in popup.
+        navigateFallbackDenylist: [/^\/__\//, /^\/emulator\//],
         maximumFileSizeToCacheInBytes: 10 * 1024 * 1024, // Example: increase to 10 MiB
         globIgnores: [`${ANTHROPIC_FILES_DIR}/**`, `${EMBEDDING_FILES_DIR}/**`],
         // So that the search by meaning still opens offline. The names have hashes, and the

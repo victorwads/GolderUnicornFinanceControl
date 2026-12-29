@@ -6,7 +6,7 @@ const holder = vi.hoisted(() => ({ fake: null as any }));
 vi.mock("firebase/firestore", async (original) => {
   const api = new Proxy({} as any, { get: (_, name) => holder.fake.api[name] });
   const names = ["getFirestore", "collection", "doc", "where", "or", "query", "getDocs", "getDocsFromCache", "getDoc",
-    "getDocFromCache", "getCountFromServer", "setDoc", "deleteDoc", "writeBatch", "onSnapshot", "runTransaction", "and", "limit"];
+    "getDocFromCache", "getCountFromServer", "setDoc", "deleteDoc", "writeBatch", "onSnapshot", "runTransaction", "and", "limit", "orderBy"];
   return {
     ...(await original<object>()),
     ...Object.fromEntries(names.map((name) => [name, (...args: any[]) => api[name](...args)])),
@@ -196,6 +196,29 @@ describe("loading by period", () => {
     expect(repo.getCache()).toEqual([]);
   });
 
+  it("does not lose what is being read when another screen releases the same period", async () => {
+    const repo = await open();
+    await repo.loadPeriod(month("2026-06"));
+    const release = repo.hold(month("2026-06"));
+    await repo.loadPeriod(month("2026-06"));
+    repo.hold(month("2026-05"));
+    // Holds only a part, so the release takes the rest out while it is being decrypted
+    const waiting: (() => void)[] = [];
+    const decrypt = current.decrypt.bind(current);
+    vi.spyOn(current, "decrypt").mockImplementation(async (data: any) => {
+      await new Promise<void>((resolve) => waiting.push(resolve));
+      return decrypt(data);
+    });
+    const loading = repo.loadPeriod(month("2026-06"));
+    await vi.waitFor(() => expect(waiting.length).toBeGreaterThan(0));
+    release();
+    repo.hold(month("2026-06"));
+    vi.mocked(current.decrypt).mockImplementation(decrypt as any);
+    waiting.forEach((resolve) => resolve());
+    await loading;
+    expect(ids(repo.getCache())).toEqual(["june-1", "june-2"]);
+  });
+
   it("still keeps everything for the screens that wait for the whole collection", async () => {
     const repo = await open();
     await repo.waitUntilReady();
@@ -340,6 +363,76 @@ describe("walking the history", () => {
     fake.serverReads = [];
     expect((await walked(await open(), "walk")).visited).toEqual(ALL);
     expect(fake.serverReads.reduce((a, b) => a + b)).toBeLessThan(15);
+  });
+
+  describe("when everything is needed", () => {
+    /** The server counters, without the balances. */
+    const counts: Record<string, number> = {};
+    const start = async () => {
+      const repo = await open();
+      (repo as any).getChangeCount = (key: string) =>
+        `${key === "*" ? Object.values(counts).reduce((a, b) => a + b, 0) : counts[key] ?? 0}+0+0+0`;
+      return repo;
+    };
+    beforeEach(() => {
+      Object.keys(counts).forEach((key) => delete counts[key]);
+      Object.assign(counts, { "2024-02": 1, "2026-05": 3, "2026-07": 1 });
+    });
+
+    it("downloads from the oldest month and visits from the newest entry", async () => {
+      fake.remoteSet(path("legacy"), await legacy.encrypt(content("2023-11-05")));
+      const downloaded: string[] = [];
+      const getDocs = fake.api.getDocs;
+      fake.api.getDocs = async (ref: any) => {
+        const result = await getDocs(ref);
+        if (ref.conditions.length === 1) result.docs.forEach(({ id }: any) => { if (!downloaded.includes(id)) downloaded.push(id); });
+        return result;
+      };
+      const repo = await start();
+      const { result, visited } = await walked(repo, "walk", { everything: true });
+      expect(visited).toEqual(["july", "may-2", "may-1", "first", "legacy", "undated"]);
+      expect(result).toEqual({ complete: true, confirmed: true, missing: [] });
+      expect(downloaded.slice(0, 2)).toEqual(["legacy", "first"]);
+      expect(downloaded.at(-1)).toBe("july");
+
+      // Everything is here: nothing is asked again but the recent changes
+      fake.serverReads = [];
+      const again = await walked(await start(), "walk");
+      expect(again).toMatchObject({ visited, result: { complete: true, confirmed: true } });
+      expect(fake.serverReads).toEqual([0]);
+    });
+
+    it("reads again only the month another device changed", async () => {
+      await (await start()).walk({ everything: true }, () => {});
+      await put("may-1", "2026-05-10", { value: 9 });
+      counts["2026-05"]++;
+      fake.serverReads = [];
+      let value = 0;
+      const result = await (await start()).walk({}, (items) => { value += items.find(({ id }) => id === "may-1")?.value ?? 0; });
+      expect(value).toBe(9);
+      expect(result.confirmed).toBe(true);
+      expect(fake.serverReads).toEqual([0, 3]);
+      fake.serverReads = [];
+      await (await start()).walk({}, () => {});
+      expect(fake.serverReads).toEqual([0]);
+    });
+
+    it("does not confirm when a month that was never counted changed", async () => {
+      await (await start()).walk({ everything: true }, () => {});
+      counts["2019-01"] = 1;
+      await expect((await start()).walk({}, () => {})).resolves.toMatchObject({ complete: true, confirmed: false });
+    });
+
+    it("goes on from where it stopped", async () => {
+      const getDocs = fake.api.getDocs;
+      let calls = 0;
+      fake.api.getDocs = async (ref: any) => { if (++calls === 8) throw new Error("closed"); return getDocs(ref); };
+      await (await start()).walk({ everything: true }, () => {});
+      fake.api.getDocs = getDocs;
+      const { result, visited } = await walked(await start(), "walk", { everything: true });
+      expect(result.complete).toBe(true);
+      expect(visited).toEqual(ALL);
+    });
   });
 
   it("can be aborted", async () => {

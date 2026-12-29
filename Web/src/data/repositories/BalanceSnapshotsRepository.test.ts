@@ -6,7 +6,7 @@ const holder = vi.hoisted(() => ({ fake: null as any }));
 vi.mock("firebase/firestore", async (original) => {
   const api = new Proxy({} as any, { get: (_, name) => holder.fake.api[name] });
   const names = ["getFirestore", "collection", "doc", "where", "or", "query", "getDocs", "getDocsFromCache", "getDoc",
-    "getDocFromCache", "getCountFromServer", "setDoc", "deleteDoc", "writeBatch", "onSnapshot", "runTransaction", "and", "limit"];
+    "getDocFromCache", "getCountFromServer", "setDoc", "deleteDoc", "writeBatch", "onSnapshot", "runTransaction", "and", "limit", "orderBy"];
   return {
     ...(await original<object>()),
     ...Object.fromEntries(names.map((name) => [name, (...args: any[]) => api[name](...args)])),
@@ -358,6 +358,20 @@ describe("monthly balances", () => {
     await settle();
     await entries.loadPeriod(july);
     expect(entries.getCache()).toHaveLength(3);
+  });
+
+  it.each([true, false])("refuses the affected balances before the listener tells the counters (online: %s)", async (isOnline) => {
+    await entries.saveAll([entry("x", "2026-03-10")]);
+    await saveBoth();
+    await settle();
+    fake.online = isOnline;
+    Object.defineProperty(navigator, "onLine", { value: isOnline, configurable: true });
+    await entries.saveAll([{ ...entry("", "2026-04-10"), id: entries.newId() }]);
+    expect((await balances.open(["a"])).get("a")!.months).toEqual({ [JANUARY]: 1 });
+    if (!isOnline) return;
+    fake.writeError = new Error("unavailable");
+    await expect(entries.saveAll([{ ...entry("", "2026-01-10"), id: entries.newId() }])).rejects.toThrow();
+    expect((await balances.open(["a"])).get("a")!.months).toEqual({ [JANUARY]: 1 });
   });
 
   it("stops following its changes when the account is left", async () => {

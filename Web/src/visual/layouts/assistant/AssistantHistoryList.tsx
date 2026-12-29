@@ -19,6 +19,9 @@ export default function AssistantHistoryList({
   model: {
     navigate,
     conversations,
+    hasMoreConversations,
+    isLoadingMore,
+    onLoadMore,
     selectedConversationId,
     monthlyUsage,
     isDeveloperMode,
@@ -43,7 +46,7 @@ export default function AssistantHistoryList({
           <div className="min-w-0 flex-1">
             <div className="flex flex-wrap items-center gap-2">
               <h1 className="text-2xl font-bold text-foreground">{LocalLang.aiCallsTitle}</h1>
-              <Badge variant="secondary">{conversations.length}</Badge>
+              <Badge variant="secondary">{conversations.length}{hasMoreConversations && "+"}</Badge>
             </div>
             <p className="text-sm text-muted-foreground">{LocalLang.aiCallsSubtitle}</p>
           </div>
@@ -142,6 +145,11 @@ export default function AssistantHistoryList({
               </Card>
             );
           })}
+          {hasMoreConversations && (
+            <Button variant="outline" className="w-full" disabled={isLoadingMore} onClick={onLoadMore}>
+              {LocalLang.loadMoreLabel}
+            </Button>
+          )}
         </div>
       </div>
     </div>
@@ -151,6 +159,10 @@ export default function AssistantHistoryList({
 export interface AssistantHistoryListViewModel {
   navigate: (route: AssistantHistoryRoute) => void;
   conversations: AssistantHistoryConversation[];
+  /** Older conversations that were not read yet. */
+  hasMoreConversations: boolean;
+  isLoadingMore: boolean;
+  onLoadMore: () => void;
   selectedConversationId?: string;
   monthlyUsage: {
     currentCostBRL: number;

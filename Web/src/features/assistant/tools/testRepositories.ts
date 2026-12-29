@@ -115,6 +115,10 @@ export class FakePeriodRepository<M extends Dated> extends FakeRepository<M> {
   }
 }
 
+export class FakeAiCallsRepository extends FakeRepository<any> {
+  loadSince = vi.fn(async (_from: Date) => this.getCache());
+}
+
 export function createRepositories() {
   const transferLeg = (id: string, accountId: string, value: number) => Object.assign(
     new AccountsRegistry(id, RegistryType.TRANSFER, accountId, value, "Reserva", new Date(2026, 4, 2), true, [], "transfer"),
@@ -149,7 +153,7 @@ export function createRepositories() {
     creditCardsInvoices: new FakePeriodRepository("creditCardsInvoices", CreditCardInvoice, [
       new CreditCardInvoice("inv1", "card1", new Date(2026, 5, 1), 2026, 6, 80),
     ]),
-    aiCalls: new FakeRepository<any>("aiCalls", Object),
+    aiCalls: new FakeAiCallsRepository("aiCalls", Object),
     user: {
       getUserData: vi.fn(async () => ({ onboardingDone: true })),
       updateUserData: vi.fn(async () => {}),

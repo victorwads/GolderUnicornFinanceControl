@@ -392,6 +392,12 @@ export default abstract class BaseRepository<Model extends DocumentModel> {
     return true;
   }
 
+  /** Frees the memory. The document did not change, so a read already in progress may bring it back. */
+  protected evictFromCache(id: string): void {
+    this.storedIds.delete(id);
+    delete this.cache[id];
+  }
+
   /** Makes the memory cache match the persistent one, pending writes included. */
   private async refreshFromLocal(id: string): Promise<void> {
     const at = ++this.clock;
@@ -576,6 +582,9 @@ export default abstract class BaseRepository<Model extends DocumentModel> {
   /** The server did not confirm these documents: the change may only get there much later. */
   protected onPending(_ids: string[]): void { }
 
+  /** The batch with these related documents was not accepted. */
+  protected onRelatedFailed(_keys: Set<string>): void { }
+
   /** The server took the change but refused the related documents. */
   protected onRelatedRefused(): void { }
 
@@ -599,6 +608,7 @@ export default abstract class BaseRepository<Model extends DocumentModel> {
       await batch.commit();
       addResourceUse({ db: { remote: { writes: countDocuments(related) } } });
     } catch (error) {
+      this.onRelatedFailed(related);
       if ((error as { code?: string })?.code !== "permission-denied") throw error;
       // The related collection may have left the published rules: the data of the person
       // comes first. If the denial is about the data, this one fails as well.

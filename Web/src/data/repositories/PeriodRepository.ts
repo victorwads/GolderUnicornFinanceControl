@@ -1,12 +1,12 @@
 import {
   and, DocumentData, getCountFromServer, getDocFromCache, getDocs, getDocsFromCache, doc,
-  limit, or, Query, query, QuerySnapshot, Timestamp, where,
+  limit, or, orderBy, Query, query, QuerySnapshot, Timestamp, where,
 } from "firebase/firestore";
 
 import type { DocumentModel } from "@models";
 import { ProjectStorage } from "@utils/ProjectStorage";
 import type Encryptor from "../crypt/Encryptor";
-import { addRange, ALL_TIME, contains, CoveredRange, DateRange, findMissing, FIRST_DATE, LAST_DATE } from "./coverage";
+import { addRange, ALL_TIME, contains, CoveredRange, DateRange, EVERY_MONTH, findMissing, FIRST_DATE, LAST_DATE } from "./coverage";
 import { readLocalFinancialMonth, toFinancialMonth } from "./financialMonth";
 import { addResourceUse } from "./ResourcesUseRepositoryShared";
 import RepositoryWithCrypt from "./RepositoryWithCrypt";
@@ -26,6 +26,11 @@ export interface LoadResult {
 export interface WalkOptions {
   range?: DateRange;
   signal?: AbortSignal;
+  /**
+   * For who needs every entry: downloads all that is missing before the first visit, from the
+   * oldest to the newest. Without it, a visitor that ends early avoids downloading the rest.
+   */
+  everything?: boolean;
 }
 
 /** Returning false ends the walk. */
@@ -132,9 +137,8 @@ export default abstract class PeriodRepository<Model extends DocumentModel> exte
     this.held.add(entry);
     return () => {
       if (!this.held.delete(entry) || this.keepsAll) return;
-      const at = ++this.clock;
       for (const model of this.getCache(true)) {
-        if (this.storedIds.has(model.id) && !this.shouldKeep(model)) this.removeFromCache(model.id, at);
+        if (this.storedIds.has(model.id) && !this.shouldKeep(model)) this.evictFromCache(model.id);
       }
     };
   }
@@ -203,10 +207,12 @@ export default abstract class PeriodRepository<Model extends DocumentModel> exte
    * for what the person asked or to create the first balances. If interrupted, the next one
    * does not download again what this one did.
    */
-  public async walk({ range = ALL_TIME, signal }: WalkOptions, visit: WalkVisitor<Model>): Promise<LoadResult> {
+  public async walk({ range = ALL_TIME, signal, everything = false }: WalkOptions, visit: WalkVisitor<Model>): Promise<LoadResult> {
     if (isOffline()) return this.walkLocal({ range, signal }, visit);
     await this.checkProbe();
     const isRecent = await this.syncRecent();
+    if (everything) await this.downloadHistory(range, signal);
+    if (this.isCovered(range)) return this.walkCovered(range, isRecent, signal, visit);
 
     let confirmed = true;
     let months = 1;
@@ -239,6 +245,81 @@ export default abstract class PeriodRepository<Model extends DocumentModel> exte
     if (undated === null) return { complete: false, confirmed: false, missing: [] };
     await this.visitDocs(undated, null, visit);
     return { complete: true, confirmed, missing: [] };
+  }
+
+  private isCovered(range: DateRange): boolean {
+    const { ranges, undated } = this.readCoverage();
+    return findMissing(ranges, range).length === 0 && (undated || range.start > FIRST_DATE);
+  }
+
+  /** One read of the device is much faster than one for each month. */
+  private async walkCovered(range: DateRange, isRecent: boolean, signal: AbortSignal | undefined, visit: WalkVisitor<Model>): Promise<LoadResult> {
+    const isCurrent = await this.refreshOutdated();
+    const result = await this.walkLocal({ range, signal }, visit);
+    return { ...result, confirmed: result.complete && isRecent && isCurrent && await this.countPendingWrites() === 0 };
+  }
+
+  /**
+   * Reads again the months another device changed since they were read.
+   * @returns whether the counters prove that everything here is what the server has.
+   */
+  private async refreshOutdated(): Promise<boolean> {
+    const total = this.getChangeCount(EVERY_MONTH);
+    if (total === null) return false;
+    const { counts } = this.readCoverage();
+    if (counts[EVERY_MONTH] === total) return true;
+
+    const months = Object.keys(counts).filter((month) => month !== EVERY_MONTH);
+    const current = new Map(months.map((month) => [month, this.getChangeCount(month)]));
+    // A month that was never counted may have changed without anything here telling it
+    const known = [...current.values()].reduce((sum, count) => sum + Number(count?.split("+")[0]), 0);
+    if (known !== Number(total.split("+")[0])) return false;
+    for (const [month, count] of current) {
+      if (count === counts[month]) continue;
+      const { result } = await this.download(getMonthRange(month), true, true);
+      if (!result.confirmed) return false;
+    }
+    this.setCount(EVERY_MONTH, total);
+    return true;
+  }
+
+  /**
+   * From the oldest month to the newest. To read a month, Firestore also goes through what the
+   * device received after it, so the most used months have to be the last ones: with 10,000
+   * entries, reading one takes 40 ms instead of 350.
+   */
+  private async downloadHistory(range: DateRange, signal?: AbortSignal): Promise<void> {
+    if (this.isCovered(range)) return;
+    // Read before the entries, as in download()
+    const total = this.getChangeCount(EVERY_MONTH);
+    const oldest = await this.findOldest(range).catch(this.toNull);
+    if (oldest === null) return;
+
+    const now = new Date();
+    let start = maxDate(range.start, startOfMonth(minDate(oldest ?? now, now)));
+    if (start > range.start) this.cover({ start: range.start, end: new Date(start.getTime() - 1) });
+    while (start <= range.end && !signal?.aborted) {
+      const isFuture = start > now;
+      const end = isFuture ? range.end : minDate(range.end, endOfMonth(start));
+      if (findMissing(this.readCoverage().ranges, { start, end }).length > 0) {
+        const { result } = await this.download({ start, end }, false, true);
+        if (!result.complete) return;
+      }
+      start = new Date(end.getTime() + 1);
+    }
+    if (signal?.aborted || range.start > FIRST_DATE || await this.downloadUndated() === null) return;
+    if (total !== null) this.setCount(EVERY_MONTH, total);
+  }
+
+  /** Undefined without entries. Each form of storing a date has its own order. */
+  private async findOldest(range: DateRange): Promise<Date | undefined> {
+    const dates = await Promise.all(this.createRangeConditions(range).map(async (condition) => {
+      const snap = await this.fetch(query(this.ref, condition, orderBy(this.dateField), limit(1)));
+      if (snap.metadata.fromCache) throw new Error("The server did not answer");
+      return snap.docs[0] && this.readDate(snap.docs[0].data());
+    }));
+    const found = dates.filter((date) => date !== undefined);
+    return found.length > 0 ? new Date(Math.min(...found.map(Number))) : undefined;
   }
 
   /** As walk(), with only what is on the device. `missing` tells the periods never downloaded. */
@@ -448,14 +529,18 @@ export default abstract class PeriodRepository<Model extends DocumentModel> exte
   // ---- Queries
 
   /** Dates are stored encrypted, under one of two keys, or in plain text in old documents. */
-  private createRangeQuery({ start, end }: DateRange): Query<any, DocumentData> {
+  private createRangeQuery(range: DateRange): Query<any, DocumentData> {
+    return query(this.ref, or(...this.createRangeConditions(range)));
+  }
+
+  private createRangeConditions({ start, end }: DateRange) {
     const field = this.dateField;
     const starts = this.queryEncryptor?.encodeForQuery(start) ?? [];
     const ends = this.queryEncryptor?.encodeForQuery(end) ?? [];
-    return query(this.ref, or(
+    return [
       and(where(field, ">=", Timestamp.fromDate(start)), where(field, "<=", Timestamp.fromDate(end))),
       ...starts.map((from, index) => and(where(field, ">=", from), where(field, "<=", ends[index]))),
-    ));
+    ];
   }
 
   private createInvoiceMonthQuery(year: number, month: number): Query<any, DocumentData> {
@@ -572,9 +657,12 @@ export default abstract class PeriodRepository<Model extends DocumentModel> exte
 
   /** The count changed only by what is already on this device. */
   protected replaceCount(month: string, before: string, after: string): void {
+    if (this.readCoverage().counts[month] === before) this.setCount(month, after);
+  }
+
+  private setCount(month: string, count: string): void {
     const coverage = this.readCoverage();
-    if (coverage.counts[month] !== before) return;
-    this.writeCoverage({ ...coverage, counts: { ...coverage.counts, [month]: after } });
+    this.writeCoverage({ ...coverage, counts: { ...coverage.counts, [month]: count } });
   }
 
   /** Change count of each financial month of the range. Null when not known or when it cuts a month. */
@@ -607,4 +695,17 @@ function startOfMonth(date: Date, months = 1): Date {
   const { day } = readLocalFinancialMonth();
   const isBefore = date < new Date(date.getFullYear(), date.getMonth(), day);
   return new Date(date.getFullYear(), date.getMonth() - (isBefore ? months : months - 1), day);
+}
+
+/** Last instant of the financial month of the date. */
+function endOfMonth(date: Date): Date {
+  const start = startOfMonth(date);
+  return new Date(new Date(start.getFullYear(), start.getMonth() + 1, start.getDate()).getTime() - 1);
+}
+
+function getMonthRange(key: string): DateRange {
+  const { day, mode } = readLocalFinancialMonth();
+  const [year, month] = key.split("-").map(Number);
+  const start = new Date(year, month - (mode === "next" ? 2 : 1), day);
+  return { start, end: endOfMonth(start) };
 }

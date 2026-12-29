@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useState } from "react";
 import { useNavigate, useParams } from "react-router-dom";
 
 import { AiCallContext } from "@models";
@@ -12,30 +12,36 @@ import {
   AssistantHistoryDetailViewModel,
   ToAssistantListRoute,
 } from "@layouts/assistant/AssistantHistoryDetail";
-import { buildAssistantHistoryConversation, buildAssistantHistoryConversations } from "./assistantHistoryAdapter";
+import { buildAssistantHistoryConversation } from "./assistantHistoryAdapter";
 
 export function useAssistantConversationModel(): AssistantHistoryDetailViewModel {
   const router = useNavigate();
   const { conversationId } = useParams<{ conversationId?: string }>();
   const repositories = useRepositories();
   const { openWithConversation } = useAssistantContext();
-  const [contexts, setContexts] = useState<AiCallContext[]>([]);
+  // A new array on each change, as the instance of the conversation may be the same
+  const [[context], setContext] = useState<AiCallContext[]>([]);
   const isDeveloperMode = isDeveloperOptionsEnabled();
 
   useEffect(() => {
-    if (!repositories) return;
+    if (!repositories || !conversationId) return;
 
-    const sync = () => setContexts(repositories.aiCalls.getCache().slice());
+    let cancelled = false;
+    const show = (found?: AiCallContext) => { if (!cancelled) setContext(found ? [found] : []); };
+    const sync = () => show(repositories.aiCalls.getLocalById(conversationId));
     sync();
-    repositories.aiCalls.getAll().then((items) => setContexts(items)).catch(sync);
-    return repositories.aiCalls.addUpdatedEventListenner(sync);
-  }, [repositories]);
+    repositories.aiCalls.loadById(conversationId).then(show).catch(sync);
+    const unsubscribe = repositories.aiCalls.addUpdatedEventListenner(sync);
+    return () => {
+      cancelled = true;
+      unsubscribe();
+    };
+  }, [repositories, conversationId]);
 
-  const conversations = useMemo(() => buildAssistantHistoryConversations(contexts), [contexts]);
-  const selectedConversation = useMemo(() => {
-    const selected = conversations.find((conversation) => conversation.id === conversationId);
-    return selected ?? (contexts[0] ? buildAssistantHistoryConversation(contexts[0]) : undefined);
-  }, [conversationId, contexts, conversations]);
+  // The instance may be the same after a change, so it is built again on every render
+  const selectedConversation = context?.id === conversationId && context?.version === 2
+    ? buildAssistantHistoryConversation(context)
+    : undefined;
 
   function navigate(route: AssistantHistoryDetailRoute) {
     switch (true) {
@@ -72,10 +78,9 @@ function createEmptyConversation() {
     [],
     [],
     [],
-    "not_found",
     null,
-    { input: 0, output: 0 },
-    2
+    null,
+    "not_found"
   );
   return buildAssistantHistoryConversation(context);
 }

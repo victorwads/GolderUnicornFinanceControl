@@ -257,6 +257,7 @@ export default interface VisualModuleTranslation extends Translation {
       developerModeLabel: string;
       developerModeShort: string;
       developerModeDescription: string;
+      loadMoreLabel: string;
       monthlyBudgetLabel: string;
       monthlyBudgetDescription: string;
       monthlyBudgetExceeded: (amount: string) => string;

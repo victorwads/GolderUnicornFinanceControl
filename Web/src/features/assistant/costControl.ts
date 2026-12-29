@@ -23,7 +23,8 @@ export async function getCurrentMonthAiCostBRL(
   const monthStart = new Date(now.getFullYear(), now.getMonth(), 1);
   const monthEnd = new Date(now.getFullYear(), now.getMonth() + 1, 1);
 
-  const calls = await repositories.aiCalls.getAll();
+  // Only the month is read: what counts in it was changed in it
+  const calls = await repositories.aiCalls.loadSince(monthStart);
 
   return calls.reduce((total, call) => {
     const timestamp = getRelevantTimestamp(call);

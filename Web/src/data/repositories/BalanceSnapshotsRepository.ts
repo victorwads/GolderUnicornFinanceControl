@@ -6,6 +6,7 @@ import {
 import { ProjectStorage } from "@utils/ProjectStorage";
 import { Collections } from "../firebase/Collections";
 import type Encryptor from "../crypt/Encryptor";
+import { EVERY_MONTH } from "./coverage";
 import {
   configKey, deviceTimeZone, FinancialMonthConfig, readLocalFinancialMonth, toFinancialMonth,
 } from "./financialMonth";
@@ -74,6 +75,8 @@ export default class BalanceSnapshotsRepository {
   private denied = false;
   private unsubscribe?: () => void;
   private listeners = new Set<() => void>();
+  /** Counters changed here, by "account/month/config", with the value the listener has not told yet. */
+  private unseen = new Map<string, number>();
   /** Changes of this session, seen or made here, by "account/month". */
   private localChanges = new Map<string, number>();
   private countListeners = new Set<(month: string, before: string, after: string) => void>();
@@ -157,7 +160,8 @@ export default class BalanceSnapshotsRepository {
       if (isSameZone && !ProjectStorage.get(this.missedKey)) {
         const saved = await Promise.all(Object.values(document.balances ?? {}).map((text) => this.decode(text)));
         for (const balance of saved) {
-          if (balance && this.isValid(balance, document, all, config)) months[balance.month] = balance.units;
+          if (balance && this.isValid(balance, document, all, config) && !this.hasUnseen(accountId, balance.month))
+            months[balance.month] = balance.units;
         }
       }
       const result: AccountBalances = { accountId, months, canSave };
@@ -221,7 +225,10 @@ export default class BalanceSnapshotsRepository {
     if (!this.canInvalidate()) return;
     const batch = writeBatch(this.db);
     this.addInvalidation(batch, new Set([UNKNOWN_CHANGE]));
-    batch.commit().catch((error) => console.error("Could not discard the monthly balances", error));
+    batch.commit().catch((error) => {
+      this.forgetInvalidation(new Set([UNKNOWN_CHANGE]));
+      console.error("Could not discard the monthly balances", error);
+    });
   }
 
   /**
@@ -243,6 +250,8 @@ export default class BalanceSnapshotsRepository {
     for (const key of keys) {
       const [accountId, month] = key.split("/");
       changes.set(accountId, [...(changes.get(accountId) ?? []), month]);
+      const counter = `${key}/${config}`;
+      this.unseen.set(counter, Math.max(this.unseen.get(counter) ?? 0, this.getCounter(counter)) + 1);
     }
     changes.forEach((months, accountId) => {
       const first = months.reduce((a, b) => (a < b ? a : b));
@@ -272,6 +281,29 @@ export default class BalanceSnapshotsRepository {
       }, { merge: true });
     }
     await batch.commit();
+    this.unseen.clear();
+  }
+
+  /** The write failed: its counters will never be told. */
+  public forgetInvalidation(keys: Set<string>): void {
+    const config = configKey(readLocalFinancialMonth());
+    keys.forEach((key) => this.unseen.delete(`${key}/${config}`));
+  }
+
+  private getCounter(counter: string): number {
+    const [accountId, month, config] = counter.split("/");
+    return this.getDocument(accountId).changes?.[config]?.[month] ?? 0;
+  }
+
+  /** Until the listener tells a change made here, the saved balances still look valid. */
+  private hasUnseen(accountId: string, until: string): boolean {
+    for (const [key, count] of this.unseen) {
+      if (this.getCounter(key) >= count) this.unseen.delete(key);
+    }
+    return [...this.unseen.keys()].some((key) => {
+      const [changedAccount, month] = key.split("/");
+      return (changedAccount === accountId || changedAccount === ALL_ACCOUNTS) && month <= until;
+    });
   }
 
   /** Reads the counters a transaction changed: the listener would tell them a little later. */
@@ -292,10 +324,11 @@ export default class BalanceSnapshotsRepository {
     const batch = writeBatch(this.db);
     docs.forEach((document) => batch.delete(doc(this.ref, document.id)));
     await batch.commit();
+    this.unseen.clear();
   }
 
   /**
-   * How many times entries of the month changed, in any account. Null when not confirmed by
+   * How many times entries of the month, or of EVERY_MONTH, changed, in any account. Null when not confirmed by
    * the server now. While it is the same, entries of that month read before are still right.
    */
   public getChangeCount(month: string): string | null {
@@ -303,7 +336,8 @@ export default class BalanceSnapshotsRepository {
     const config = readLocalFinancialMonth();
     const counts = [...this.documents.values()].map((document) => {
       const { [configKey(config)]: own = {}, ...others } = document.changes ?? {};
-      return [own[month] ?? 0, own[ANY_MONTH] ?? 0, countAll(others), document.cleared ?? 0];
+      const count = month === EVERY_MONTH ? countAll({ ...own, [ANY_MONTH]: 0 }) : own[month] ?? 0;
+      return [count, own[ANY_MONTH] ?? 0, countAll(others), document.cleared ?? 0];
     });
     return [0, 1, 2, 3].map((index) => sum(counts.map((count) => count[index]))).join("+");
   }
@@ -315,7 +349,7 @@ export default class BalanceSnapshotsRepository {
   /** Runs a write of this device and tells how it changed the counts, if nothing else did meanwhile. */
   public async followOwnChanges<T>(keys: Set<string>, write: () => Promise<T>): Promise<T> {
     const months = [...keys].map((key) => key.split("/")[1]);
-    const before = new Map([...new Set(months)].map((month) => [month, this.getChangeCount(month)]));
+    const before = new Map([...new Set(months), EVERY_MONTH].map((month) => [month, this.getChangeCount(month)]));
     const result = await write();
     if (!months.includes(ANY_MONTH)) void this.tellOwnChanges(months, before);
     return result;
@@ -328,7 +362,7 @@ export default class BalanceSnapshotsRepository {
     for (const [month, previous] of before) {
       if (previous === null) continue;
       const [count, ...others] = previous.split("+");
-      const expected = [Number(count) + months.filter((item) => item === month).length, ...others].join("+");
+      const expected = [Number(count) + months.filter((item) => month === EVERY_MONTH || item === month).length, ...others].join("+");
       // The listener tells the new counters a little after the write is confirmed
       while (isRunning() && this.getChangeCount(month) !== expected && Date.now() < deadline && !isOffline()) await sleep(POLL_MS);
       if (!isRunning()) return;
@@ -371,6 +405,7 @@ export default class BalanceSnapshotsRepository {
     const batch = writeBatch(this.db);
     this.addInvalidation(batch, new Set([UNKNOWN_CHANGE]));
     batch.commit().catch((error) => {
+      this.forgetInvalidation(new Set([UNKNOWN_CHANGE]));
       ProjectStorage.set(this.missedKey, "true");
       console.error("Could not discard the monthly balances", error);
     });

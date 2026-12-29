@@ -4,16 +4,16 @@ import { Timestamp } from "firebase/firestore";
  * Small in-memory Firestore for the repository tests: one server, one local cache and
  * writes that can be held (offline) or refused. Use with vi.mock("firebase/firestore").
  */
-type Data = Record<string, any>;
-type Condition = { match: (data: Data) => boolean; order?: string; limit?: number };
-type Ref = { kind: "collection" | "query"; path: string; conditions: Condition[] };
-type DocRef = { kind: "doc"; id: string; path: string };
+export type Data = Record<string, any>;
+type Condition = { match: (data: Data) => boolean; order?: string; descending?: boolean; limit?: number; after?: Data };
+export type Ref = { kind: "collection" | "query"; path: string; conditions: Condition[] };
+export type DocRef = { kind: "doc"; id: string; path: string };
 
 const parentOf = (path: string) => path.slice(0, path.lastIndexOf("/"));
 const idOf = (path: string) => path.slice(path.lastIndexOf("/") + 1);
 
 /** Same as Firestore: Dates become Timestamps, undefined is refused. */
-function store(value: any): any {
+export function store(value: any): any {
   if (value === undefined) throw new Error("Unsupported field value: undefined");
   if (value instanceof Date) return Timestamp.fromDate(value);
   if (Array.isArray(value)) return value.map(store);
@@ -35,7 +35,7 @@ function compare(actual: any, expected: any): number | null {
 const sentinelOf = (value: any): string | undefined => value?._methodName;
 
 /** Merge of setDoc(): maps field by field, everything else replaced. */
-function mergeData(base: Data | undefined, data: Data): Data {
+export function mergeData(base: Data | undefined, data: Data): Data {
   const result: Data = { ...base };
   for (const [key, value] of Object.entries(data)) {
     if (sentinelOf(value) === "deleteField") delete result[key];
@@ -62,7 +62,7 @@ export class FakeFirestore {
   /** Number of operations of each committed batch. */
   batches: number[] = [];
   private pending: { ops: [string, Data | null][]; undo: Map<string, Data | undefined>; resolve: () => void; reject: (e: Error) => void }[] = [];
-  private listeners = new Set<{ ref: Ref; next: (snap: any) => void; known: Map<string, Data> }>();
+  protected listeners = new Set<{ ref: Ref; next: (snap: any) => void; known: Map<string, Data> }>();
   private nextId = 0;
 
   /** A change made by another device. */
@@ -96,11 +96,11 @@ export class FakeFirestore {
     }
   }
 
-  private isPending(path: string) {
+  protected isPending(path: string) {
     return this.pending.some((write) => write.ops.some(([p]) => p === path));
   }
 
-  private docSnap(path: string, data: Data | undefined, fromCache = false) {
+  protected docSnap(path: string, data: Data | undefined, fromCache = false) {
     return {
       id: idOf(path), ref: { kind: "doc", id: idOf(path), path },
       exists: () => data !== undefined,
@@ -109,26 +109,31 @@ export class FakeFirestore {
     };
   }
 
-  private select(source: Map<string, Data>, ref: Ref) {
+  protected select(source: Map<string, Data>, ref: Ref) {
     const found = [...source].filter(([path, data]) =>
       parentOf(path) === ref.path && ref.conditions.every((c) => c.match(data)));
-    const order = ref.conditions.find((c) => c.order)?.order;
+    const { order, descending } = ref.conditions.find((c) => c.order) ?? {};
     // Between types, Firestore puts numbers before timestamps
     const rank = (value: any) => [value instanceof Timestamp ? 1 : 0, Number(value instanceof Timestamp ? value.toMillis() : value)];
     if (order) found.sort(([, a], [, b]) => {
       const [x, y] = [rank(a[order]), rank(b[order])];
-      return y[0] - x[0] || y[1] - x[1];
+      return (x[0] - y[0] || x[1] - y[1]) * (descending ? -1 : 1);
     });
-    return found.slice(0, ref.conditions.find((c) => c.limit)?.limit);
+    const cursor = ref.conditions.find((c) => c.after)?.after;
+    const rest = !cursor || !order ? found : found.filter(([, data]) => {
+      const [x, y] = [rank(data[order]), rank(cursor[order])];
+      return (x[0] - y[0] || x[1] - y[1]) * (descending ? -1 : 1) > 0;
+    });
+    return rest.slice(0, ref.conditions.find((c) => c.limit)?.limit);
   }
 
-  private snapshot(ref: Ref, fromCache: boolean) {
+  protected snapshot(ref: Ref, fromCache: boolean) {
     const docs = this.select(this.local, ref).map(([path, data]) => this.docSnap(path, data, fromCache));
     return { docs, size: docs.length, empty: docs.length === 0, metadata: { fromCache } };
   }
 
   /** Server result into the local cache, keeping pending writes. */
-  private pull(ref: Ref): number {
+  protected pull(ref: Ref): number {
     const found = this.select(this.server, ref);
     const paths = new Set(found.map(([path]) => path));
     found.forEach(([path, data]) => { if (!this.isPending(path)) this.local.set(path, data); });
@@ -152,7 +157,7 @@ export class FakeFirestore {
     write.resolve();
   }
 
-  private write(ops: [string, Data | null, boolean][]): Promise<void> {
+  protected write(ops: [string, Data | null, boolean][]): Promise<void> {
     const undo = new Map<string, Data | undefined>();
     const applied: [string, Data | null][] = ops.map(([path, data, merge]) => {
       if (!undo.has(path)) undo.set(path, this.local.get(path));
@@ -195,9 +200,10 @@ export class FakeFirestore {
     }),
     and: (...conditions: Condition[]): Condition => ({ match: (data) => conditions.every((c) => c.match(data)) }),
     or: (...conditions: Condition[]): Condition => ({ match: (data) => conditions.some((c) => c.match(data)) }),
-    /** Always descending. */
-    orderBy: (field: string): Condition => ({ match: (data) => data[field] !== undefined, order: field }),
+    orderBy: (field: string, direction: "asc" | "desc" = "asc"): Condition =>
+      ({ match: (data) => data[field] !== undefined, order: field, descending: direction === "desc" }),
     limit: (limit: number): Condition => ({ match: () => true, limit }),
+    startAfter: (snapshot: { data: () => Data }): Condition => ({ match: () => true, after: snapshot.data() }),
     addDoc: async (ref: Ref, data: Data) => {
       const created = this.api.doc(ref);
       await this.write([[created.path, data, false]]);

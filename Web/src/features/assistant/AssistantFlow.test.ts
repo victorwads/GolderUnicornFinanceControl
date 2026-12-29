@@ -176,7 +176,7 @@ describe("failures", () => {
     const expensive = new AiCallContext("big", "gpt-5.4");
     expensive.tokens = { input: 1e7, cachedInput: 0, output: 0 };
     expensive.finishedAt = new Date();
-    repos.aiCalls.getAll.mockResolvedValue([expensive]);
+    repos.aiCalls.put(expensive);
     const { controller, sent } = create([[finish]]);
     await controller.run("oi", "pt-BR");
     expect(sent).toHaveLength(0);

@@ -13,6 +13,8 @@ export interface CoveredRange {
 /** Limits of what can be asked: beyond them the encrypted dates do not fit in a number. */
 export const FIRST_DATE = new Date(-60_000_000_000_000);
 export const LAST_DATE = new Date(120_000_000_000_000);
+/** Key of the change count of all the months together, among the ones of each month. */
+export const EVERY_MONTH = "*";
 export const ALL_TIME: DateRange = { start: FIRST_DATE, end: LAST_DATE };
 
 export const contains = ({ start, end }: DateRange, date: unknown): boolean =>

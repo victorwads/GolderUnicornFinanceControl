@@ -19,7 +19,7 @@ export interface PeriodRepository<Model> {
   addUpdatedEventListenner(listener: () => void): () => void;
   hold(range: DateRange): () => void;
   loadPeriod(range: DateRange, options?: { onLocal?: () => void; fresh?: boolean }): Promise<LoadResult>;
-  walk(options: { signal?: AbortSignal }, visit: (items: Model[]) => void | false): Promise<LoadResult>;
+  walk(options: { signal?: AbortSignal; everything?: boolean }, visit: (items: Model[]) => void | false): Promise<LoadResult>;
 }
 
 /** Accumulated at the end of each financial month, in thousandths and without the initial balance. */
@@ -250,8 +250,8 @@ export class BalanceService {
     const revisions = this.getRevisions(allIds, lastClosed.key);
     const totals = new MonthTotals(this.period);
     const loaded = join(await Promise.all([
-      this.entries.walk({}, (items) => items.forEach((entry) => totals.add(entryEffect(entry)))),
-      this.invoices.walk({}, (items) => items.forEach((invoice) => totals.add(invoiceEffect(invoice)))),
+      this.entries.walk({ everything: true }, (items) => items.forEach((entry) => totals.add(entryEffect(entry)))),
+      this.invoices.walk({ everything: true }, (items) => items.forEach((invoice) => totals.add(invoiceEffect(invoice)))),
     ]));
 
     const result = new Map<string, number>();
@@ -293,6 +293,8 @@ export class BalanceService {
     for (const [accountId, months] of updates) {
       // The same at the last month means that no month before it changed during the sum
       if (revisions.get(accountId) !== this.store.getRevision(accountId, lastClosed)) continue;
+      // A counter may have arrived before its entry. Offline or without access there is nothing newer to wait for
+      if (saved.get(accountId)?.canSave && !loaded.confirmed) continue;
       const kept = this.session.get(accountId) ?? {};
       this.session.set(accountId, kept);
       for (const [key, units] of Object.entries(months) as [MonthKey, number][]) {
@@ -300,7 +302,7 @@ export class BalanceService {
       }
 
       const balances = saved.get(accountId);
-      if (!balances?.canSave || !loaded.confirmed) continue;
+      if (!balances?.canSave) continue;
       const missing = Object.fromEntries(Object.entries(months).filter(([key]) => !(key in balances.months)));
       if (Object.keys(missing).length === 0) continue;
       this.store.save(balances, missing).catch((error) => console.warn("Could not save the balances", error));
