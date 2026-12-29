@@ -126,20 +126,20 @@ export async function exportUserData(
         if (unreadableIds.size > 0) {
           if (key === "user") throw new Error("Os dados da conta não puderam ser lidos.");
           const original = (await repo.getAllRaw()).filter(({ id }) => unreadableIds.has(id));
-          if (original.length !== unreadableIds.size) {
-            throw new Error(`${unreadableIds.size} registro(s) não puderam ser lidos nem copiados.`);
+          // The others were already deleted: with the wrong key, that mark may be read as not deleted.
+          if (original.length > 0) {
+            const fileName = `${UNREADABLE_FOLDER}${key}.json`;
+            await zipWriter.add(
+              fileName,
+              new TextReader(JSON.stringify({ collection: key, documents: original }, null, 2)),
+              password ? { password } : undefined,
+            );
+            failedDomains.push({
+              domain: key,
+              message: `${original.length} registro(s) não puderam ser lidos. O ZIP guarda a cópia cifrada em "${fileName}".`,
+              preserved: true,
+            });
           }
-          const fileName = `${UNREADABLE_FOLDER}${key}.json`;
-          await zipWriter.add(
-            fileName,
-            new TextReader(JSON.stringify({ collection: key, documents: original }, null, 2)),
-            password ? { password } : undefined,
-          );
-          failedDomains.push({
-            domain: key,
-            message: `${original.length} registro(s) não puderam ser lidos. O ZIP guarda a cópia cifrada em "${fileName}".`,
-            preserved: true,
-          });
         }
         exportedDomains.push(key);
       } catch (error) {

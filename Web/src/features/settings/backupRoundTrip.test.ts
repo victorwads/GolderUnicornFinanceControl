@@ -360,6 +360,27 @@ describe("alternar criptografia", () => {
     expect(getRepositories().accountTransactions.getCache().map(({ id }) => id).sort()).toEqual(["boa-1", "boa-2"]);
   });
 
+  it("não bloqueia a exclusão por registros ilegíveis que já estavam excluídos", async () => {
+    await login("ana");
+    await getRepositories().accountTransactions.saveAll([expense("boa-1")]);
+    const path = [...fake.docs.keys()].find((key) => key.endsWith("/boa-1"))!;
+    for (let index = 0; index < 40; index++) {
+      const lostKey = new Encryptor(1);
+      await lostKey.initWithPass(`senha-perdida-${index}`, 1);
+      fake.docs.set(path.replace("boa-1", `excluido-${index}`), await lostKey.encrypt({
+        accountId: "account-1", description: "Perdida", value: -10, _deletedAt: new Date(2026, 0, index + 1),
+      }));
+    }
+    clearRepositories();
+    await resetRepositories("ana", await Encryptor.createHash("senha-ana"));
+    // Some of them look active when decrypted with the wrong key: that is the case under test.
+    expect((await getRepositories().accountTransactions.getAll()).length).toBeGreaterThan(1);
+
+    exported = null;
+    expect((await exportUserData("json")).failedDomains).toEqual([]);
+    await expect(deleteAllUserData()).resolves.toBeUndefined();
+  });
+
   it("restaura os registros bons de um backup antigo misturado com ilegíveis", async () => {
     await login("ana");
     const documents = [JSON.parse(JSON.stringify(expense("boa-1"))), { id: "ruim", encrypted: 1, description: "$Oabc:def" }];
