@@ -29,6 +29,7 @@ beforeEach(() => {
     getCacheWithBank: () => all.map((card) => ({ ...card, bank: {} })),
     getLocalById: (id: string) => all.find((card) => card.id === id),
     addUpdatedEventListenner: () => () => undefined,
+    hasSyncedOnce: true,
     set,
   };
   store.accounts = { getCacheWithBank: () => [{ id: "acc", name: "Conta", bank: {} }] };

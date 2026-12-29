@@ -35,6 +35,7 @@ import { TimelineParam } from "@features/tabs/timeline/TimelineScreen.model";
 
 import type { BalanceStatus } from "@components/BalanceValue";
 import type { HistoryState } from "@components/HistoryNotice";
+import { retryWhileMissing } from "./retryWhileMissing";
 import { summarizeTransactions } from "./transactionSummary";
 
 const FILTER_ACCOUNT_PARAM = "account";
@@ -355,6 +356,7 @@ export function useTimelineModel(): TimelineViewModel {
     const fitsInMemory = !!filters.period
       && filters.period.end.getTime() - filters.period.start.getTime() <= MAX_PERIOD_IN_MEMORY_MS;
 
+    let isHeld = false;
     const showPeriod = async () => {
       const { timeline } = getServices();
       const showFromMemory = (evenIfEmpty: boolean) => {
@@ -362,7 +364,8 @@ export function useTimelineModel(): TimelineViewModel {
         const items = timeline.getAccountItems(filters);
         if (items.length > 0 || evenIfEmpty) showItems(items);
       };
-      dispose.push(timeline.holdPeriod(filters.period!));
+      if (!isHeld) dispose.push(timeline.holdPeriod(filters.period!));
+      isHeld = true;
       const complete = await timeline.loadPeriod(filters.period!, () => showFromMemory(false));
       showFromMemory(true);
       return complete;
@@ -379,22 +382,32 @@ export function useTimelineModel(): TimelineViewModel {
       if (!signal.aborted) showItems(items);
       return complete;
     };
+    let isRunning = false;
+    // Brings what was missing, and with it the notice goes away
+    const retry = retryWhileMissing(() => { if (!isRunning) load(); });
     const load = async () => {
+      isRunning = true;
+      let isComplete = false;
       setIsLoading(true);
       try {
         await waitUntilReady("accounts", "banks", "categories", "creditCards");
         if (signal.aborted) return;
         syncReferenceData();
-        const complete = await (fitsInMemory ? showPeriod() : showFound());
+        isComplete = await (fitsInMemory ? showPeriod() : showFound());
         if (signal.aborted) return;
-        if (complete) setHistory({ status: "complete" });
+        if (isComplete) setHistory({ status: "complete" });
         else if (navigator.onLine === false) setHistory({ status: "offline" });
         else setHistory({ status: fitsInMemory || useServer ? "failed" : "partial" });
       } catch (error) {
         console.error("Could not load the timeline", error);
         if (!signal.aborted) setHistory({ status: navigator.onLine === false ? "offline" : "failed" });
       } finally {
-        if (!signal.aborted) setIsLoading(false);
+        isRunning = false;
+        if (!signal.aborted) {
+          setIsLoading(false);
+          // Online, a search only goes on when the person asks
+          retry.setMissing(!isComplete && (fitsInMemory || navigator.onLine === false));
+        }
       }
     };
     const update = () => {
@@ -418,6 +431,7 @@ export function useTimelineModel(): TimelineViewModel {
     return () => {
       controller.abort();
       clearTimeout(timer);
+      retry.stop();
       dispose.forEach((stop) => stop());
     };
   }, [attempt, locale, routeState, searchQuery, showItems, syncReferenceData, useServer]);
@@ -625,6 +639,9 @@ export function useTimelineModel(): TimelineViewModel {
     toggleSearch: () => setIsSearchOpen((value) => !value),
     timelineData,
     summary: totals && { ...totals, balance },
+    // Of a period with entries missing the sums are wrong, and zero most of all. A search shows what it found
+    areTotalsMissing: history.status === "offline" || history.status === "failed"
+      || (history.status === "partial" && !!totals && totals.income === 0 && totals.expense === 0),
     balanceStatus,
     isLoading,
     history,

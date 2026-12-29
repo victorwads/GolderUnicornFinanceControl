@@ -9,6 +9,7 @@ import {
 import type { Category } from "@models";
 import getRepositories, { waitUntilReady } from "@repositories";
 import { getServices } from "@services";
+import { retryWhileMissing } from "@pages/core/retryWhileMissing";
 import FinancialMonthPeriod, { Month, type MonthKey } from "@utils/FinancialMonthPeriod";
 import { toDateInputValue } from "@utils/LocalDate";
 
@@ -62,39 +63,62 @@ export function useSpendingModel(): SpendingViewModel {
 
   const [result, setResult] = useState<(MonthResult & { key: string; categories: Category[] }) | null>(null);
   const [status, setStatus] = useState<SpendingViewModel["status"]>("loading");
+  const [isOffline, setIsOffline] = useState(navigator.onLine === false);
+  useEffect(() => {
+    const update = () => setIsOffline(navigator.onLine === false);
+    window.addEventListener("online", update);
+    window.addEventListener("offline", update);
+    return () => {
+      window.removeEventListener("online", update);
+      window.removeEventListener("offline", update);
+    };
+  }, []);
   /** Answers for a period that is no longer on the screen are dropped. */
   const request = useRef(0);
   const key = view === "month" ? month.key : String(year);
 
-  const load = useCallback(async () => {
+  /**
+   * @param isRetry leaves on the screen what is already there.
+   * @returns whether part of the period could not be read.
+   */
+  const load = useCallback(async (isRetry = false): Promise<boolean> => {
     const current = ++request.current;
-    setStatus("loading");
+    if (!isRetry) setStatus("loading");
     try {
       // Never the whole collections of entries: each month reads its own
       await waitUntilReady("categories");
       const source = entriesMonthSource(getRepositories(), getPeriod());
       const months = view === "month" ? [key as MonthKey] : monthsOfYear(Number(key), getPeriod().getMonthForDate(new Date()));
-      let total: MonthResult = { spending: emptySpending(), complete: true };
+      let total: MonthResult = { spending: emptySpending(), complete: true, missing: false };
       // One month at a time: later each one comes from its saved consolidation
       for (const monthKey of months) {
         const next = await source.getMonth(monthKey);
-        if (request.current !== current) return;
-        total = { spending: addSpending(total.spending, next.spending), complete: total.complete && next.complete };
+        if (request.current !== current) return false;
+        total = {
+          spending: addSpending(total.spending, next.spending),
+          complete: total.complete && next.complete,
+          missing: total.missing || next.missing,
+        };
       }
+      if (request.current !== current) return false;
       setResult({ ...total, key, categories: getRepositories().categories.getCache() });
       setStatus("ready");
+      return total.missing;
     } catch (error) {
       console.error("Could not add up the spending", error);
       if (request.current === current) setStatus("error");
+      return request.current === current;
     }
   }, [key, view]);
 
   useEffect(() => {
     if (view === "month") {
-      load();
-      return;
+      const read = (isRetry: boolean) => load(isRetry).then((missing) => retry.setMissing(missing));
+      const retry = retryWhileMissing(() => { read(true); });
+      read(false);
+      return retry.stop;
     }
-    // A year means reading many months: only when the person asks
+    // A year means reading many months: only when the person asks, and never again by itself
     request.current++;
     setStatus("askYear");
   }, [key, load, view]);
@@ -153,9 +177,10 @@ export function useSpendingModel(): SpendingViewModel {
       unpaidIncome: shown.spending.unpaidIncome / 100,
     },
     items,
-    isOffline: navigator.onLine === false,
+    isOffline,
     isIncomplete: !!shown && !shown.complete,
-    calculateYear: load,
-    retry: load,
+    areTotalsMissing: !!shown?.missing,
+    calculateYear: () => { load(); },
+    retry: () => { load(); },
   };
 }

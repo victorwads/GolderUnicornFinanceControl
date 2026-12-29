@@ -57,6 +57,8 @@ export default interface FinanceModuleTranslation extends Translation {
     loadingEntries: string;
     balanceUnavailable: string;
     balanceOutdated: string;
+    notOnDevice: string;
+    notOnDeviceHint: string;
     historyOffline: string;
     historyPartial: string;
     historyFailed: string;

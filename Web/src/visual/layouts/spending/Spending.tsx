@@ -2,6 +2,7 @@ import { useState } from "react";
 import { ArrowLeft, ChevronDown, ChevronRight } from "lucide-react";
 
 import Icon, { getIconByCaseInsensitiveName } from "@components/Icons";
+import { MissingValue } from "@components/CollectionStatus";
 import { TimelineMonthNavigator } from "@components/TimelineMonthNavigator";
 import { Button } from "@components/ui/button";
 import { Card } from "@components/ui/card";
@@ -68,13 +69,13 @@ export default function Spending({ model }: { model: SpendingViewModel }) {
             <Card className="space-y-3 p-5">
               <div>
                 <p className="text-xs text-muted-foreground">{texts.total}</p>
-                <p className="text-3xl font-bold text-foreground">{formatCurrency(summary.spent)}</p>
+                {model.areTotalsMissing ? <MissingValue /> : <p className="text-3xl font-bold text-foreground">{formatCurrency(summary.spent)}</p>}
               </div>
-              <dl className="flex flex-wrap gap-x-6 gap-y-2 text-sm">
+              {!model.areTotalsMissing && <dl className="flex flex-wrap gap-x-6 gap-y-2 text-sm">
                 <Amount label={texts.income} value={summary.income} />
                 {summary.unpaidExpense > 0 && <Amount label={texts.unpaidExpense} value={summary.unpaidExpense} />}
                 {summary.unpaidIncome > 0 && <Amount label={texts.unpaidIncome} value={summary.unpaidIncome} />}
-              </dl>
+              </dl>}
             </Card>
 
             {items.length === 0 ? (
@@ -194,6 +195,8 @@ export interface SpendingViewModel {
   isOffline: boolean;
   /** Part of the period could not be read, so the totals may be low. */
   isIncomplete: boolean;
+  /** Entries of the period are not on this device, so the totals cannot be shown. */
+  areTotalsMissing: boolean;
   calculateYear: () => void;
   retry: () => void;
 }

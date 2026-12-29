@@ -1,5 +1,6 @@
 import { BalanceCard } from "@components/BalanceCard";
 import { BalanceStatus, BalanceValue } from "@components/BalanceValue";
+import { CollectionStatus, describeCollection, MissingValue } from "@components/CollectionStatus";
 import { QuickActions } from "@components/QuickActions";
 import { Card } from "@components/ui/card";
 import { CreditCard, Wallet } from "lucide-react";
@@ -22,6 +23,9 @@ export default function Home({ model }: HomeProps) {
     totalInvoices,
     totalBalance,
     balanceStatus,
+    accountsStatus,
+    cardsStatus,
+    invoicesStatus,
     openAccordions,
     handleAccordionChange,
     userName,
@@ -44,7 +48,7 @@ export default function Home({ model }: HomeProps) {
       </header>
 
       <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
-        <BalanceCard accountsCount={accounts.length} totalBalance={totalBalance} status={balanceStatus} />
+        <BalanceCard accountsText={describeCollection(accountsStatus, Lang.visual.home.accountsActive(accounts.length))} totalBalance={totalBalance} status={balanceStatus} />
 
         <section>
           <h2 className="text-lg font-semibold text-foreground mb-3">{Lang.visual.home.quickActions}</h2>
@@ -68,7 +72,7 @@ export default function Home({ model }: HomeProps) {
                   </div>
                   <div className="text-left flex-1">
                     <p className="text-sm font-semibold text-foreground">{Lang.accounts.title}</p>
-                    <p className="text-xs text-muted-foreground">{Lang.visual.home.accountsActive(accounts.length)}</p>
+                    <p className="text-xs text-muted-foreground">{describeCollection(accountsStatus, Lang.visual.home.accountsActive(accounts.length))}</p>
                   </div>
                 </div>
               </AccordionTrigger>
@@ -117,7 +121,7 @@ export default function Home({ model }: HomeProps) {
                   </div>
                   <div className="text-left flex-1">
                     <p className="text-sm font-semibold text-foreground">{Lang.creditcards.title}</p>
-                    <p className="text-xs text-muted-foreground">{Lang.visual.home.creditCardsCount(creditCards.length)}</p>
+                    <p className="text-xs text-muted-foreground">{describeCollection(cardsStatus, Lang.visual.home.creditCardsCount(creditCards.length))}</p>
                   </div>
                 </div>
               </AccordionTrigger>
@@ -138,7 +142,9 @@ export default function Home({ model }: HomeProps) {
                         <p className="text-sm font-medium text-foreground truncate">{card.name}</p>
                         <p className="text-xs text-muted-foreground">{card.brand}</p>
                       </div>
-                      {!card.invoice && card.invoice !== 0 ? (
+                      {card.isInvoiceMissing ? (
+                        <MissingValue />
+                      ) : !card.invoice && card.invoice !== 0 ? (
                         <Skeleton className="h-5 w-20" />
                       ) : (
                         <p className="text-sm font-bold text-foreground">{formatCurrency(card.invoice || 0)}</p>
@@ -150,7 +156,9 @@ export default function Home({ model }: HomeProps) {
               <div className="px-4 py-3 border-t border-border bg-accent/20">
                 <div className="flex items-center justify-between">
                   <p className="text-xs font-semibold text-muted-foreground">{Lang.visual.home.totalInvoices}</p>
-                  {totalInvoices === null ? (
+                  {invoicesStatus === "missing" ? (
+                    <MissingValue />
+                  ) : totalInvoices === null ? (
                     <Skeleton className="h-6 w-28" />
                   ) : (
                     <p className="text-base font-bold text-primary">{formatCurrency(totalInvoices)}</p>
@@ -171,6 +179,8 @@ export interface CreditCard {
   brand: string;
   invoice?: number | null;
   invoiceName?: string;
+  /** The invoice is not on this device. */
+  isInvoiceMissing?: boolean;
   color?: string;
 }
 
@@ -192,6 +202,9 @@ export interface HomeViewModel {
   totalInvoices: number | null;
   totalBalance: number | null;
   balanceStatus: BalanceStatus;
+  accountsStatus: CollectionStatus;
+  cardsStatus: CollectionStatus;
+  invoicesStatus: CollectionStatus;
   openAccordions: string[];
   handleAccordionChange: (accordionId: string) => (value: string) => void;
 }

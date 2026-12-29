@@ -4,6 +4,7 @@ import { Badge } from "@components/ui/badge";
 import { Checkbox } from "@components/ui/checkbox";
 import { Label } from "@components/ui/label";
 import { Skeleton } from "@components/ui/skeleton";
+import { CollectionStatus, describeCollection, MissingCollectionNotice } from "@components/CollectionStatus";
 import { ArrowLeft, Plus, CreditCard, ChevronRight } from "lucide-react";
 import { resolveBankResourceUrl } from "@lib/assetUrls";
 import { cn } from "@lib/utils";
@@ -25,6 +26,7 @@ function getColorProps(color: string) {
 export default function CreditCardsList({
   model: {
     navigate,
+    status,
     creditCards,
     selectedCreditCardId,
     hasArchived,
@@ -58,7 +60,7 @@ export default function CreditCardsList({
             </Button>
             <div>
               <h1 className="text-2xl font-bold text-foreground">{Lang.creditcards.title}</h1>
-              <p className="text-sm text-muted-foreground">{Lang.creditcards.cardsListCount(creditCards.length)}</p>
+              <p className="text-sm text-muted-foreground">{describeCollection(status, Lang.creditcards.cardsListCount(creditCards.length))}</p>
             </div>
           </div>
           <Button
@@ -71,6 +73,7 @@ export default function CreditCardsList({
       </header>
 
       <div className="p-4 space-y-3 animate-fade-in">
+        <MissingCollectionNotice status={status} />
         {hasArchived && (
           <div className="flex items-center gap-2">
             <Checkbox id="show-archived-cards" checked={showArchived} onCheckedChange={(checked) => setShowArchived(!!checked)} />
@@ -117,7 +120,9 @@ export default function CreditCardsList({
               <p className="text-sm text-muted-foreground">{card.brand}</p>
               <div className="mt-1 flex flex-wrap items-center gap-x-1 text-sm text-muted-foreground">
                 {Lang.invoices.cardTotal}:
-                {card.invoice === null
+                {card.isInvoiceMissing
+                  ? Lang.timeline.notOnDevice
+                  : card.invoice === null
                   ? <Skeleton className="inline-block h-4 w-16" />
                   : <span className="font-medium text-foreground">{formatCurrency(card.invoice)}</span>}
               </div>
@@ -161,12 +166,15 @@ export interface CreditCard {
   limit: number;
   /** Total of the invoice of this month. Null until it is known. */
   invoice: number | null;
+  /** The invoice is not on this device. */
+  isInvoiceMissing?: boolean;
   color: string;
   archived: boolean;
 }
 
 export interface CreditCardsListViewModel {
   navigate: (route: CreditCardsRoute) => void;
+  status: CollectionStatus;
   creditCards: CreditCard[];
   selectedCreditCardId?: string;
   hasArchived: boolean;

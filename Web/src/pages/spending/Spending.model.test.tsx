@@ -2,14 +2,14 @@
  * The spending screen over the real repositories and a fake Firestore: a month reads only its own
  * entries and the year is only read when asked.
  */
-import { act, renderHook, waitFor } from "@testing-library/react";
+import { act, render, renderHook, waitFor } from "@testing-library/react";
 import { webcrypto } from "crypto";
 import type { ReactNode } from "react";
 import { MemoryRouter, useLocation } from "react-router-dom";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 
 import { Category } from "@models";
-import { ToCategoryRoute } from "@layouts/spending/Spending";
+import Spending, { ToCategoryRoute } from "@layouts/spending/Spending";
 import AccountTransactionsRepository from "../../data/repositories/AccountTransactionsRepository";
 import CreditCardsRegistryRepository from "../../data/repositories/CreditCardsRegistryRepository";
 import { FakeFirestore } from "../../data/repositories/testing/fakeFirestore";
@@ -92,6 +92,75 @@ function open() {
   const wrapper = ({ children }: { children: ReactNode }) => <MemoryRouter initialEntries={["/spending"]}><Spy />{children}</MemoryRouter>;
   return renderHook(useSpendingModel, { wrapper }).result;
 }
+
+const setOnline = (online: boolean) => {
+  Object.defineProperty(navigator, "onLine", { value: online, configurable: true });
+  if (online) holder.fake.goOnline();
+  else holder.fake.online = false;
+  window.dispatchEvent(new Event(online ? "online" : "offline"));
+};
+const textOf = (model: ReturnType<typeof useSpendingModel>) => {
+  const { container, unmount } = render(<Spending model={model} />);
+  const text = container.textContent!;
+  unmount();
+  return text;
+};
+
+it("shows no total of a month or a year with entries missing, and brings the month when the internet is back", async () => {
+  setOnline(false);
+  const result = open();
+  await waitFor(() => expect(result.current.status).toBe("ready"));
+  expect(result.current.areTotalsMissing).toBe(true);
+  expect(textOf(result.current)).toContain(Lang.timeline.notOnDevice);
+  expect(textOf(result.current)).not.toContain("0,00");
+
+  await act(async () => setOnline(true));
+  await waitFor(() => expect(result.current.areTotalsMissing).toBe(false));
+  expect(result.current.summary?.spent).toBe(15);
+
+  // The other months of the year are still missing, and are never read without being asked
+  setOnline(false);
+  act(() => result.current.setView("year"));
+  await waitFor(() => expect(result.current.status).toBe("askYear"));
+  await act(async () => result.current.calculateYear());
+  await waitFor(() => expect(result.current.status).toBe("ready"));
+  expect(result.current.areTotalsMissing).toBe(true);
+  expect(textOf(result.current)).not.toMatch(/Total[^R]*R\$/);
+  holder.sent.length = 0;
+  await act(async () => setOnline(true));
+  await act(async () => { await new Promise((resolve) => setTimeout(resolve, 50)); });
+  expect(holder.sent).toEqual([]);
+  expect(textOf(result.current)).toContain(Lang.spending.incomplete);
+  await act(async () => result.current.retry());
+  await waitFor(() => expect(result.current.summary?.spent).toBe(75));
+  expect(result.current.areTotalsMissing).toBe(false);
+});
+
+it("a new attempt reads only what is missing of the month", async () => {
+  const api = holder.fake.api;
+  const { getDocs } = api;
+  let isRefused = true;
+  let queries = 0;
+  api.getDocs = async (ref: any) => {
+    queries++;
+    if (isRefused && ref.path.includes("AccountsRegistries")) throw new Error("refused");
+    return getDocs(ref);
+  };
+  const result = open();
+  await waitFor(() => expect(result.current.status).toBe("ready"));
+  expect(result.current.areTotalsMissing).toBe(true);
+  expect(sent()).toEqual(["purchase"]);
+  for (const [refused, expected] of [[true, []], [false, ["july"]]] as const) {
+    isRefused = refused;
+    holder.sent.length = queries = 0;
+    await act(async () => result.current.retry());
+    await waitFor(() => expect(result.current.status).toBe("ready"));
+    expect(sent()).toEqual(expected);
+    // The missing part, and in each collection what changed recently
+    expect(queries).toBeLessThanOrEqual(3);
+  }
+  expect(result.current.summary?.spent).toBe(15);
+});
 
 it("reads only the month on the screen, and the year when the person asks", async () => {
   const result = open();

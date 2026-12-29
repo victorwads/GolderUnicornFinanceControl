@@ -51,6 +51,26 @@ describe('BalanceService', () => {
     ACCOUNTS.forEach((id) => expect(accounts.get(id)).toBe(context.direct(id, date)));
   };
 
+  it('asks a server that keeps refusing less and less often, and at once after reconnecting', async () => {
+    vi.useFakeTimers({ now: NOW });
+    try {
+      const { balances } = setup({});
+      const load = vi.spyOn(balances, 'load').mockResolvedValue({ accounts: new Map(), complete: false });
+      const stop = balances.watch(() => ACCOUNTS, NOW, () => undefined);
+      await vi.advanceTimersByTimeAsync(60 * 60_000);
+      // 0, 15 s, 45 s, 1:45, 3:45, 7:45 and then every 5 minutes; every 15 s it would be 241
+      expect(load).toHaveBeenCalledTimes(16);
+      window.dispatchEvent(new Event('online'));
+      await vi.advanceTimersByTimeAsync(20_000);
+      expect(load).toHaveBeenCalledTimes(18);
+      stop();
+      await vi.advanceTimersByTimeAsync(60 * 60_000);
+      expect(load).toHaveBeenCalledTimes(18);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it('reads the whole history only once, and saves every closed month', async () => {
     const current = entry('a', 7, new Date(2026, 5, 3));
     const context = setup({ entries: [...history(), current] });

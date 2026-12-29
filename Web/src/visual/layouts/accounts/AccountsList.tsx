@@ -4,6 +4,7 @@ import { Badge } from "@components/ui/badge";
 import { Checkbox } from "@components/ui/checkbox";
 import { Label } from "@components/ui/label";
 import { BalanceStatus, BalanceValue } from "@components/BalanceValue";
+import { CollectionStatus, describeCollection, MissingCollectionNotice } from "@components/CollectionStatus";
 import { ArrowLeft, Plus, Wallet, ChevronRight } from "lucide-react";
 import { resolveBankResourceUrl } from "@lib/assetUrls";
 import { cn } from "@lib/utils";
@@ -25,6 +26,7 @@ function getColorProps(color: string) {
 export default function AccountsList({
   model: {
     navigate,
+    status,
     accounts,
     balanceStatus,
     selectedAccountId,
@@ -52,7 +54,7 @@ export default function AccountsList({
             </Button>
             <div>
               <h1 className="text-2xl font-bold text-foreground">{Lang.accounts.title}</h1>
-              <p className="text-sm text-muted-foreground">{Lang.accounts.accountListCount(accounts.length)}</p>
+              <p className="text-sm text-muted-foreground">{describeCollection(status, Lang.accounts.accountListCount(accounts.length))}</p>
             </div>
           </div>
           <Button
@@ -65,6 +67,7 @@ export default function AccountsList({
       </header>
 
       <div className="p-4 space-y-3 animate-fade-in">
+        <MissingCollectionNotice status={status} />
         {hasArchived && (
           <div className="flex items-center gap-2">
             <Checkbox id="show-archived" checked={showArchived} onCheckedChange={(checked) => setShowArchived(!!checked)} />
@@ -157,6 +160,7 @@ export interface Account {
 
 export interface AccountsListViewModel {
   navigate: (route: AccountsRoute) => void;
+  status: CollectionStatus;
   accounts: Account[];
   balanceStatus: BalanceStatus;
   selectedAccountId?: string;

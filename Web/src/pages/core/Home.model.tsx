@@ -6,6 +6,9 @@ import { WithInfoAccount } from "@models";
 import { getCurrentUser } from "@configs";
 import { getBalanceStatus, getServices, sumBalances } from "@services";
 import type { BalanceStatus } from "@components/BalanceValue";
+import type { CollectionStatus } from "@components/CollectionStatus";
+import { watchCurrentInvoices } from "@pages/credit-cards/watchCurrentInvoices";
+import { useCollectionStatus } from "./useCollectionStatus";
 import routes from "@features/navigate";
 
 export function useHomeModel(): HomeViewModel {
@@ -13,10 +16,12 @@ export function useHomeModel(): HomeViewModel {
   const [accounts, setAccounts] = useState<Account[]>([])
   const [creditCards, setCreditCards] = useState<(CreditCard & { archived: boolean })[]>([])
   const [accountBalances, setAccountBalances] = useState<Record<string, number | undefined>>({});
-  const [cardInvoices, setCardInvoices] = useState<Record<string, { name: string; value: number | null }>>({});
+  /** Null for the ones that are not on this device. */
+  const [cardInvoices, setCardInvoices] = useState<Record<string, { name: string; value: number } | null>>({});
   const [totalBalance, setTotalBalance] = useState<number | null>(null);
   const [balanceStatus, setBalanceStatus] = useState<BalanceStatus>("loading");
-  const [totalInvoices, setTotalInvoices] = useState<number | null>(null);
+  const accountsStatus = useCollectionStatus("accounts");
+  const cardsStatus = useCollectionStatus("creditCards");
 
   useEffect(() => {
     let active = true;
@@ -69,21 +74,13 @@ export function useHomeModel(): HomeViewModel {
     };
     waitUntilReady('creditCards').then(() => {
       if (!active) return;
-      const { creditCards: cards } = getRepositories();
-      const watch = () => getServices().invoices.watchCurrent(() => cards.getCache(), (invoices) => {
-        setCardInvoices(Object.fromEntries([...invoices].map(([id, { month: { year, month }, total }]) => (
-          [id, { name: `${year}${String(month).padStart(2, "0")}`, value: total }]
-        ))));
-      }, (error) => console.error("Could not load the invoices", error));
-
       syncCards();
-      let stop = watch();
       dispose = [
-        () => stop(),
-        cards.addUpdatedEventListenner(() => {
-          syncCards();
-          stop();
-          stop = watch();
+        getRepositories().creditCards.addUpdatedEventListenner(syncCards),
+        watchCurrentInvoices((invoices) => {
+          setCardInvoices(Object.fromEntries([...invoices].map(([id, invoice]) => (
+            [id, invoice && { name: `${invoice.month.year}${String(invoice.month.month).padStart(2, "0")}`, value: invoice.total }]
+          ))));
         }),
       ];
     });
@@ -93,15 +90,6 @@ export function useHomeModel(): HomeViewModel {
     };
   }, [])
 
-  useEffect(() => {
-    const loadedInvoices = Object.values(cardInvoices)
-      .map((invoice) => invoice.value)
-      .filter(i => i !== null) as number[];
-    if (loadedInvoices.length === creditCards.length) {
-      setTotalInvoices(sumBalances(loadedInvoices));
-    }
-  }, [cardInvoices, creditCards.length]);
-  
   const [openAccordions, setOpenAccordions] = useState<string[]>(() => {
     const saved = localStorage.getItem('home-accordion-state');
     return saved ? JSON.parse(saved) : [];
@@ -127,9 +115,21 @@ export function useHomeModel(): HomeViewModel {
     archived,
     invoice: cardInvoices[card.id]?.value ?? null,
     invoiceName: cardInvoices[card.id]?.name,
+    isInvoiceMissing: cardInvoices[card.id] === null,
   }))
     // An archived card only matters while there is something to pay
     .filter(({ archived, invoice }) => !archived || !!invoice);
+
+  // Without knowing the cards, or the invoice of one of them, the total would be wrong
+  const invoices = creditCards.map(({ id }) => cardInvoices[id]);
+  const invoicesStatus: CollectionStatus = cardsStatus !== "known" ? cardsStatus
+    : invoices.includes(null) ? "missing" : invoices.includes(undefined as never) ? "loading" : "known";
+  const totalInvoices = invoicesStatus === "known" ? sumBalances(invoices.map((invoice) => invoice!.value)) : null;
+
+  // Of accounts that are not known there is no balance, not even zero, and the ones that just arrived are not in the total yet
+  const isSummed = accounts.every(({ id }) => id in accountBalances);
+  const shownBalanceStatus: BalanceStatus = accountsStatus === "missing" ? "unavailable"
+    : accountsStatus === "loading" || (balanceStatus === "current" && !isSummed) ? "loading" : balanceStatus;
 
   const accountsWithBalances: Account[] = accounts.map(account => ({
     ...account,
@@ -144,8 +144,11 @@ export function useHomeModel(): HomeViewModel {
     creditCards: creditCardsWithValues,
     accounts: accountsWithBalances,
     totalInvoices,
-    totalBalance,
-    balanceStatus,
+    totalBalance: shownBalanceStatus === "loading" || shownBalanceStatus === "unavailable" ? null : totalBalance,
+    balanceStatus: shownBalanceStatus,
+    accountsStatus,
+    cardsStatus,
+    invoicesStatus,
     openAccordions,
     handleAccordionChange,
   };

@@ -3,7 +3,8 @@ import { useNavigate, useParams } from "react-router-dom";
 
 import { toast } from "@hooks/use-toast";
 import getRepositories, { waitUntilReady } from "@repositories";
-import { getServices } from "@services";
+import { useCollectionStatus } from "@pages/core/useCollectionStatus";
+import { watchCurrentInvoices } from "./watchCurrentInvoices";
 import {
   CreditCard,
   CreditCardsListViewModel,
@@ -64,8 +65,9 @@ export function useCreditCardsListModel(): CreditCardsListViewModel {
   const router = useNavigate();
   const { id } = useParams<{ id?: string }>();
   const [creditCards, setCreditCards] = useState<Omit<CreditCard, "invoice">[]>([]);
-  const [invoices, setInvoices] = useState<Map<string, number>>(new Map());
+  const [invoices, setInvoices] = useState<Map<string, number | null>>(new Map());
   const [showArchived, setShowArchived] = useState(false);
+  const status = useCollectionStatus("creditCards");
 
   useEffect(() => {
     let active = true;
@@ -81,20 +83,9 @@ export function useCreditCardsListModel(): CreditCardsListViewModel {
       if (!active) return;
 
       sync();
-      const cards = getRepositories().creditCards;
-      const watch = () => getServices().invoices.watchCurrent(
-        () => cards.getCache(),
-        (current) => setInvoices(new Map([...current].map(([id, { total }]) => [id, total]))),
-        (error) => console.error("Could not load the invoices", error),
-      );
-      let stop = watch();
       dispose = [
-        () => stop(),
-        cards.addUpdatedEventListenner(() => {
-          sync();
-          stop();
-          stop = watch();
-        }),
+        getRepositories().creditCards.addUpdatedEventListenner(sync),
+        watchCurrentInvoices((current) => setInvoices(new Map([...current].map(([id, invoice]) => [id, invoice && invoice.total])))),
       ];
     };
 
@@ -137,9 +128,10 @@ export function useCreditCardsListModel(): CreditCardsListViewModel {
 
   return {
     navigate,
+    status,
     creditCards: creditCards
       .filter((card) => showArchived || !card.archived)
-      .map((card) => ({ ...card, invoice: invoices.get(card.id) ?? null })),
+      .map((card) => ({ ...card, invoice: invoices.get(card.id) ?? null, isInvoiceMissing: invoices.get(card.id) === null })),
     selectedCreditCardId: id,
     hasArchived: creditCards.some((card) => card.archived),
     showArchived,

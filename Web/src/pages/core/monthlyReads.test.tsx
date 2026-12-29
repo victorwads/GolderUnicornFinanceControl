@@ -21,6 +21,9 @@ import getRepositories, { clearRepositories, getBalanceSnapshots, resetRepositor
 import { clearServices, getServices, resetServices } from '@services';
 import Encryptor from '../../data/crypt/Encryptor';
 import { BalanceValue } from '@components/BalanceValue';
+import Home from '@layouts/core/Home';
+import { useCategoriesListModel } from '../categories/CategoriesList.model';
+import { useCreditCardsListModel } from '../credit-cards/CreditCardsList.model';
 import { useAccountsListModel } from '../accounts/AccountsList.model';
 import { useHomeModel } from './Home.model';
 import { useTimelineModel } from './Timeline.model';
@@ -62,6 +65,19 @@ describe('reads of the screens, with the real repositories', () => {
     resetServices('u', await resetRepositories('u', hash));
   };
 
+  const goOffline = async () => {
+    // The simulated listener would go on bringing what is on the server
+    clearInterval(push);
+    Object.defineProperty(navigator, 'onLine', { value: false, configurable: true });
+    fake.online = false;
+  };
+  const goOnline = () => act(async () => {
+    Object.defineProperty(navigator, 'onLine', { value: true, configurable: true });
+    fake.goOnline();
+    clearInterval(push);
+    push = setInterval(() => fake.push(), 5);
+    window.dispatchEvent(new Event('online'));
+  });
   /** The app opened on a device with nothing saved. */
   async function openNewDevice() {
     clearServices();
@@ -324,5 +340,122 @@ describe('reads of the screens, with the real repositories', () => {
     await waitFor(() => expect(result.current.history.status).toBe('offline'));
     expect(result.current.isLoading).toBe(false);
     expect(titles()).toEqual([]);
+
+    // Back online, the month arrives and the notice goes away without touching the screen
+    await goOnline();
+    await waitFor(() => expect(result.current.history.status).toBe('complete'));
+    expect(titles()).toEqual(['a2', 'b2']);
+  }, 20_000);
+
+  it.each(['with data', 'new account'])('on a device that never had the data and is offline, does not show zeros (%s)', async (kind) => {
+    if (kind === 'new account') fake.server.clear();
+    await openNewDevice();
+    await goOffline();
+    const home = renderHook(useHomeModel, { wrapper: wrapper() });
+    const accounts = renderHook(useAccountsListModel, { wrapper: wrapper('/accounts') });
+    const cards = renderHook(useCreditCardsListModel, { wrapper: wrapper('/creditcards') });
+    const categories = renderHook(useCategoriesListModel, { wrapper: wrapper('/categories') });
+    const statuses = () => [home.result.current.accountsStatus, home.result.current.cardsStatus, home.result.current.invoicesStatus,
+      accounts.result.current.status, cards.result.current.status, categories.result.current.status];
+    await waitFor(() => expect(statuses()).toEqual(Array(6).fill('missing')));
+    expect(home.result.current).toMatchObject({ totalInvoices: null, totalBalance: null, balanceStatus: 'unavailable' });
+    const screen = render(<Home model={home.result.current} />, { wrapper: wrapper() });
+    expect(screen.container.textContent).not.toMatch(/\b0 |0,00/);
+    expect(screen.getAllByText(Lang.timeline.notOnDevice, { exact: false }).length).toBeGreaterThanOrEqual(4);
+    screen.unmount();
+
+    // What the server confirms is shown, even when it is zero
+    await goOnline();
+    await waitFor(() => expect(statuses()).toEqual(Array(6).fill('known')), { timeout: 10_000 });
+    await waitFor(() => expect(home.result.current.balanceStatus).toBe('current'), { timeout: 5000 });
+    const count = kind === 'new account' ? 0 : 2;
+    expect(home.result.current.accounts).toHaveLength(count);
+    await waitFor(() => expect(home.result.current.totalInvoices).toBe(count));
+    if (count > 0) expect(home.result.current.totalBalance).toBeCloseTo(A + B, 3);
+    else expect(home.result.current.totalBalance).toBe(0);
+    [home, accounts, cards, categories].forEach(({ unmount }) => unmount());
+  }, 30_000);
+
+  it.each([['refused', false], ['read again when allowed', true]])('a new attempt asks only for what is missing of the month (%s)', async (_, isRepaired) => {
+    // With the balances saved, only the month is read
+    const first = await openHome();
+    await waitFor(() => expect(savedMonths().length).toBeGreaterThanOrEqual(MONTHS - 1));
+    first.unmount();
+    await openNewDevice();
+    // The balance on the same screen has its own reads
+    vi.spyOn(getServices().balance, 'watch').mockReturnValue(() => undefined);
+    const getDocs = fake.api.getDocs;
+    let isRefused = true;
+    const queries: string[] = [];
+    const documents: string[] = [];
+    (fake.api as any).getDocs = async (ref: any) => {
+      const name = ref.path.split('/').pop();
+      if (LARGE.includes(name)) queries.push(name);
+      if (isRefused && name === 'AccountsRegistries') throw Object.assign(new Error('refused'), { code: 'permission-denied' });
+      const snap = await getDocs(ref);
+      if (LARGE.includes(name)) documents.push(...snap.docs.map(({ id }: any) => id));
+      return snap;
+    };
+    const timeline = renderHook(useTimelineModel, { wrapper: wrapper('/timeline') });
+    await waitFor(() => expect(timeline.result.current.history.status).toBe('failed'));
+    // The payments of the month did arrive, but the sums need the entries too
+    expect([...new Set(documents)]).toEqual(['i0']);
+    expect(timeline.result.current.areTotalsMissing).toBe(true);
+    await waitFor(() => expect(timeline.result.current.isLoading).toBe(false));
+
+    // One attempt is one query, and none of the documents already here
+    queries.length = documents.length = 0;
+    isRefused = !isRepaired;
+    await goOnline();
+    await waitFor(() => expect(queries).not.toEqual([]));
+    await waitFor(() => expect(timeline.result.current.isLoading).toBe(false));
+    await waitFor(() => expect(timeline.result.current.history.status).toBe(isRepaired ? 'complete' : 'failed'));
+    expect(queries).toEqual(['AccountsRegistries']);
+    expect(documents.sort()).toEqual(isRepaired ? ['a0', 'b0'] : []);
+    expect(timeline.result.current.areTotalsMissing).toBe(!isRepaired);
+    timeline.unmount();
+  }, 20_000);
+
+  it('what was created here offline does not make the list known', async () => {
+    await openNewDevice();
+    await goOffline();
+    const accounts = renderHook(useAccountsListModel, { wrapper: wrapper('/accounts') });
+    await waitFor(() => expect(accounts.result.current.status).toBe('missing'));
+    await act(async () => {
+      await getRepositories().accounts.set({ name: 'Nova', initialBalance: 0, includeInTotal: true, archived: false, bankId: '' } as any);
+    });
+    await waitFor(() => expect(accounts.result.current.accounts).toHaveLength(1));
+    expect(accounts.result.current.status).toBe('missing');
+    await goOnline();
+    await waitFor(() => expect(accounts.result.current.status).toBe('known'), { timeout: 5000 });
+    await waitFor(() => expect(accounts.result.current.accounts).toHaveLength(3));
+    accounts.unmount();
+  }, 20_000);
+
+  it('a new account confirmed by the server shows zero, and still does when opened again offline', async () => {
+    fake.server.clear();
+    await openNewDevice();
+    const open = async () => {
+      const home = renderHook(useHomeModel, { wrapper: wrapper() });
+      await waitFor(() => expect(home.result.current.invoicesStatus).toBe('known'));
+      expect(home.result.current).toMatchObject({ accountsStatus: 'known', cardsStatus: 'known', totalInvoices: 0, accounts: [] });
+      home.unmount();
+    };
+    await open();
+    await goOffline();
+    await reopen();
+    await open();
+  }, 20_000);
+
+  it('asks again for the invoice of a card that is not on this device when the internet is back', async () => {
+    await openNewDevice();
+    await waitUntilReady('accounts', 'creditCards');
+    await goOffline();
+    const home = renderHook(useHomeModel, { wrapper: wrapper() });
+    await waitFor(() => expect(home.result.current.invoicesStatus).toBe('missing'));
+    expect(home.result.current.creditCards).toMatchObject([{ id: 'c', invoice: null, isInvoiceMissing: true }]);
+    await goOnline();
+    await waitFor(() => expect(home.result.current.totalInvoices).toBe(2), { timeout: 5000 });
+    home.unmount();
   }, 20_000);
 });

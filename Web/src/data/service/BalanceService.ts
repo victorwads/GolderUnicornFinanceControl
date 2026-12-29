@@ -9,6 +9,7 @@ const toUnits = (value: number) => Math.round(value * PRECISION);
 const SETTLE_MS = 50;
 /** Between attempts while the internet is on and part of the entries could not be read. */
 const RETRY_MS = 15_000;
+const MAX_RETRY_MS = 5 * 60_000;
 
 export type DateRange = { start: Date; end: Date };
 /** `confirmed`: the same as on the server, by its change counters or read from it now: a balance can be saved. */
@@ -176,10 +177,17 @@ export class BalanceService {
     let shown = "";
     let timer: ReturnType<typeof setTimeout> | undefined;
     let retry: ReturnType<typeof setTimeout> | undefined;
+    let retryMs = RETRY_MS;
 
     const show = (balances: Balances) => {
       // The server may take a while to answer after the internet is back
-      if (!balances.complete && navigator.onLine !== false) retry = setTimeout(reload, RETRY_MS);
+      clearTimeout(retry);
+      if (balances.complete) retryMs = RETRY_MS;
+      else if (navigator.onLine !== false) {
+        retry = setTimeout(reload, retryMs);
+        // A server that keeps refusing must not be asked all day by a forgotten tab
+        retryMs = Math.min(retryMs * 2, MAX_RETRY_MS);
+      }
       const text = JSON.stringify([balances.complete, ...balances.accounts]);
       if (text === shown) return;
       shown = text;
@@ -207,7 +215,11 @@ export class BalanceService {
       this.store.addUpdatedEventListenner(schedule),
       this.store.addBalanceChangeListener(schedule),
     ];
-    window.addEventListener("online", schedule);
+    const reconnect = () => {
+      retryMs = RETRY_MS;
+      schedule();
+    };
+    window.addEventListener("online", reconnect);
     const recent = this.findRecent(accountIds(), date);
     if (recent) show(recent);
     reload();
@@ -216,7 +228,7 @@ export class BalanceService {
       active = false;
       clearTimeout(timer);
       clearTimeout(retry);
-      window.removeEventListener("online", schedule);
+      window.removeEventListener("online", reconnect);
       disposers.forEach((dispose) => dispose());
     };
   }

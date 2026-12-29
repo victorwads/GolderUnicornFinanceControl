@@ -1,12 +1,14 @@
 import { useEffect, useState } from "react";
 import { Button } from "@components/ui/button";
 import { Card } from "@components/ui/card";
+import { CollectionStatus, describeCollection, MissingCollectionNotice } from "@components/CollectionStatus";
 import { ArrowLeft, Plus, PencilLine, ChevronDown, ChevronRight, LucideIcon } from "lucide-react";
 import { cn } from "@lib/utils";
 
 export default function CategoriesList({
   model: {
     navigate,
+    status,
     categories,
     selectedCategoryId,
   },
@@ -52,7 +54,7 @@ export default function CategoriesList({
             </Button>
             <div>
               <h1 className="text-2xl font-bold text-foreground">{Lang.categories.title}</h1>
-              <p className="text-sm text-muted-foreground">{Lang.categories.rootCategoriesCount(categories.length)}</p>
+              <p className="text-sm text-muted-foreground">{describeCollection(status, Lang.categories.rootCategoriesCount(categories.length))}</p>
             </div>
           </div>
           <Button
@@ -65,6 +67,7 @@ export default function CategoriesList({
       </header>
 
       <div className="p-4 space-y-4 animate-fade-in">
+        <MissingCollectionNotice status={status} />
         {categories.map((category) => {
           const RootIcon = category.icon;
           const isRootSelected = selectedCategoryId === category.id;
@@ -204,6 +207,7 @@ export interface CategoryTreeNode extends Category {
 
 export interface CategoriesListViewModel {
   navigate: (route: CategoriesRoute) => void;
+  status: CollectionStatus;
   categories: CategoryTreeNode[];
   selectedCategoryId?: string;
 }

@@ -2,10 +2,12 @@ import { useState } from "react";
 import { Button } from "@components/ui/button";
 import { Card } from "@components/ui/card";
 import { Label } from "@components/ui/label";
+import { Skeleton } from "@components/ui/skeleton";
 import { Switch } from "@components/ui/switch";
 import { Checkbox } from "@components/ui/checkbox";
 import { Badge } from "@components/ui/badge";
 import { TimelineMonthNavigator } from "@components/TimelineMonthNavigator";
+import { MissingValue } from "@components/CollectionStatus";
 import { HistoryNotice, HistoryState } from "@components/HistoryNotice";
 import { LoadingIndicator } from "@components/LoadingIndicator";
 import { ArrowLeft, SlidersHorizontal } from "lucide-react";
@@ -185,7 +187,7 @@ export default function InvoicesList({
             <div className="space-y-2">
               <div className="flex items-center gap-2">
                 <h3 className="font-semibold text-foreground">{currentInvoice.isCurrent ? texts.currentInvoice : texts.current}</h3>
-                {currentInvoice.state === "open" && (
+                {currentInvoice.isKnown && currentInvoice.state === "open" && (
                   <Badge variant="outline" className="border-primary text-primary">{currentInvoice.suggestClose ? texts.toClose : texts.open}</Badge>
                 )}
                 {currentInvoice.state === "closed" && <Badge variant="secondary">{texts.closed}</Badge>}
@@ -203,9 +205,11 @@ export default function InvoicesList({
             </div>
             <div className="text-right">
               <p className="text-xs text-muted-foreground mb-1">{texts.total}</p>
-              <p className="text-2xl font-bold text-destructive">
-                {formatCurrency(currentInvoice.totalAmount)}
-              </p>
+              {history.status !== "complete" ? <MissingValue /> : !currentInvoice.isKnown ? <Skeleton className="h-8 w-28" /> : (
+                <p className="text-2xl font-bold text-destructive">
+                  {formatCurrency(currentInvoice.totalAmount)}
+                </p>
+              )}
             </div>
           </div>
           <div className="mt-4 space-y-3">
@@ -311,6 +315,8 @@ export interface Transaction {
 }
 
 export interface Invoice {
+  /** False while part of the month is missing: the state and the amounts are not of this invoice. */
+  isKnown: boolean;
   monthYear: string;
   closeDate: string;
   dueDate: string;

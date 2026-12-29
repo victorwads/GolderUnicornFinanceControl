@@ -18,6 +18,7 @@ beforeEach(() => {
     getCacheWithBank: (showArchived?: boolean) => all.filter((item) => showArchived || !item.archived),
     getCache: () => all,
     addUpdatedEventListenner: () => () => undefined,
+    hasSyncedOnce: true,
     set: vi.fn(async () => undefined),
   };
 });
@@ -32,7 +33,7 @@ it("opens each account with a real button and never nests one button in another"
   const navigate = vi.fn();
   render(<AccountsList model={{
     navigate, accounts: [{ id: "old", name: "old", bank: "Banco", balance: 1, color: "#000", archived: true }],
-    balanceStatus: "current", hasArchived: true, showArchived: true, setShowArchived: vi.fn(), unarchive: vi.fn(),
+    status: "known", balanceStatus: "current", hasArchived: true, showArchived: true, setShowArchived: vi.fn(), unarchive: vi.fn(),
   }} />);
   const open = screen.getByRole("button", { name: "old" });
   open.focus();

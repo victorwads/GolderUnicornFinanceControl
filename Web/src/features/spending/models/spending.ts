@@ -19,6 +19,8 @@ export interface MonthResult {
   spending: MonthSpending;
   /** False when part of the month is not on this device and could not be read. */
   complete: boolean;
+  /** Part of the month is not on this device, unlike what is here and cannot be decrypted. */
+  missing: boolean;
 }
 
 /** Where a month comes from: today from its entries, later from a saved consolidation. */

@@ -22,7 +22,8 @@ export function entriesMonthSource(repositories: Repositories, period: Financial
           inMonth(repositories.accountTransactions.getCache()),
           inMonth(repositories.creditCardsTransactions.getCache()),
         );
-        return { spending, complete: results.every(({ complete }) => complete) && spending.unreadable === 0 };
+        const missing = results.some(({ complete }) => !complete);
+        return { spending, missing, complete: !missing && spending.unreadable === 0 };
       } finally {
         releases.forEach((release) => release());
       }

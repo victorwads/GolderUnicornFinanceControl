@@ -254,6 +254,11 @@ export default abstract class BaseRepository<Model extends DocumentModel> {
     return this.readState() !== null;
   }
 
+  /** Whether the server ever sent the whole collection to this device. Until then, empty does not mean none. */
+  public get hasSyncedOnce(): boolean {
+    return ProjectStorage.get(syncStateKey(this.collectionName)) !== null;
+  }
+
   protected readState(now: number = Date.now()): SyncState | null {
     return readSyncState(syncStateKey(this.collectionName), now);
   }

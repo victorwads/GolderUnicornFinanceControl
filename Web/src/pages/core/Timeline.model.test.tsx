@@ -101,6 +101,34 @@ describe('timeline model in America/Sao_Paulo', () => {
     expect(ids()).toEqual(['before']);
   });
 
+  it('brings the month and takes the notice away when the internet is back, even if the first attempt fails', async () => {
+    Object.defineProperty(navigator, 'onLine', { value: false, configurable: true });
+    const missing = { complete: false, confirmed: false };
+    const load = vi.spyOn(entries, 'loadPeriod').mockResolvedValue(missing);
+    const { result, unmount } = renderHook(useTimelineModel, { wrapper: wrapper('/timeline?monthKey=2026-03') });
+    await waitFor(() => expect(result.current.history.status).toBe('offline'));
+    expect(load).toHaveBeenCalledTimes(1);
+
+    vi.useFakeTimers();
+    try {
+      Object.defineProperty(navigator, 'onLine', { value: true, configurable: true });
+      await act(async () => { window.dispatchEvent(new Event('online')); await vi.advanceTimersByTimeAsync(10); });
+      expect(load).toHaveBeenCalledTimes(2);
+      expect(result.current.history.status).toBe('failed');
+
+      load.mockRestore();
+      await act(() => vi.advanceTimersByTimeAsync(6000));
+      expect(result.current.history.status).toBe('complete');
+      expect(Object.values(result.current.timelineData!).flat().map(({ id }) => id)).toEqual(['last', 'first']);
+      const again = vi.spyOn(entries, 'loadPeriod');
+      await act(() => vi.advanceTimersByTimeAsync(60_000));
+      expect(again).not.toHaveBeenCalled();
+      unmount();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it('says when it could not read, and tries again', async () => {
     const load = vi.spyOn(entries, 'loadPeriod').mockRejectedValueOnce(new Error('unavailable'));
     const { result } = renderHook(useTimelineModel, { wrapper: wrapper('/timeline?monthKey=2026-03') });

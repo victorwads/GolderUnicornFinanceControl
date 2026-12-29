@@ -57,6 +57,8 @@ const fr: FinanceModuleTranslation = {
     loadingEntries: "Chargement des transactions",
     balanceUnavailable: "Solde indisponible hors ligne",
     balanceOutdated: "Pas à jour : connectez-vous pour actualiser",
+    notOnDevice: "Pas encore sur cet appareil",
+    notOnDeviceHint: "Ces données ne sont pas encore sur cet appareil. Elles apparaîtront au retour d’internet.",
     historyOffline: "Hors ligne : certaines transactions ne sont pas sur cet appareil.",
     historyPartial: "Certaines transactions ne sont pas encore sur cet appareil.",
     historyFailed: "Impossible de charger les transactions manquantes.",

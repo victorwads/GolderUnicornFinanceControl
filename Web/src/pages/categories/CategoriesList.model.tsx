@@ -4,6 +4,7 @@ import { type LucideIcon } from "lucide-react";
 
 import getRepositories, { waitUntilReady } from "@repositories";
 import { Category as CategoryModel, INTERNAL_CATEGORY_IDS, RootCategory } from "@models";
+import { useCollectionStatus } from "@pages/core/useCollectionStatus";
 import Icon, { getIconByCaseInsensitiveName } from "@components/Icons";
 import {
   Category,
@@ -60,6 +61,7 @@ export function useCategoriesListModel(): CategoriesListViewModel {
   const router = useNavigate();
   const { id } = useParams<{ id?: string }>();
   const [categories, setCategories] = useState<CategoryTreeNode[]>([]);
+  const status = useCollectionStatus("categories");
 
   useEffect(() => {
     let active = true;
@@ -114,6 +116,7 @@ export function useCategoriesListModel(): CategoriesListViewModel {
 
   return {
     navigate,
+    status,
     categories,
     selectedCategoryId: id,
   };

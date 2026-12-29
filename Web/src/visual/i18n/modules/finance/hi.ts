@@ -57,6 +57,8 @@ const hi: FinanceModuleTranslation = {
     loadingEntries: "लेनदेन लोड हो रहे हैं",
     balanceUnavailable: "इंटरनेट के बिना बैलेंस उपलब्ध नहीं",
     balanceOutdated: "पुराना: अपडेट के लिए इंटरनेट से जुड़ें",
+    notOnDevice: "अभी इस डिवाइस पर नहीं",
+    notOnDeviceHint: "यह डेटा अभी इस डिवाइस पर नहीं है। इंटरनेट लौटने पर दिखेगा।",
     historyOffline: "इंटरनेट नहीं है: कुछ लेनदेन इस डिवाइस पर नहीं हैं।",
     historyPartial: "कुछ लेनदेन अभी इस डिवाइस पर नहीं हैं।",
     historyFailed: "बाकी लेनदेन लोड नहीं हो सके।",

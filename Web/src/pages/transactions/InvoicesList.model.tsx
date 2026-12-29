@@ -3,6 +3,7 @@ import { useNavigate, useParams } from "react-router-dom";
 
 import getRepositories, { waitUntilReady } from "@repositories";
 import { CreditCard, CreditCardRegistry, getInvoiceDates, RegistryType, toSignedValue } from "@models";
+import { retryWhileMissing } from "@pages/core/retryWhileMissing";
 import { buildTimelineReturnPath, isTimelineDetailPath } from "@pages/core/timelineDetailNavigation";
 import { getCurrentInvoiceMonth, getServices, sumBalances, type InvoiceSummary } from "@services";
 import { Month } from "@utils/FinancialMonthPeriod";
@@ -49,19 +50,25 @@ function formatDate(date: Date) {
 }
 
 const EMPTY_INVOICE = {
-  closeDate: "", dueDate: "", isCurrent: false, state: "open" as const, suggestClose: false,
+  isKnown: false, closeDate: "", dueDate: "", isCurrent: false, state: "open" as const, suggestClose: false,
   totalAmount: 0, remaining: 0, carriedOver: 0, knownTotal: 0, difference: 0, duplicates: [], transactions: [],
 };
 
-function toVisualInvoice(summary: InvoiceSummary, card: CreditCard, transactions: Transaction[]): Invoice {
+function toVisualInvoice(summary: InvoiceSummary, isKnown: boolean, card: CreditCard, transactions: Transaction[]): Invoice {
   const { month, state, total, entriesTotal, carriedOver, paidAmount, difference, invoice, duplicates } = summary;
   const current = getCurrentInvoiceMonth(card);
   const { closing: closeDate, due } = getInvoiceDates(card, month);
-  return {
+  const dates = {
     monthYear: toMonthValue(month.year, month.month),
     closeDate: formatDate(closeDate),
     dueDate: formatDate(due),
     isCurrent: current.year === month.year && current.month === month.month,
+  };
+  // Without the whole month neither the state nor any amount can be trusted
+  if (!isKnown) return { ...EMPTY_INVOICE, ...dates, transactions };
+  return {
+    ...dates,
+    isKnown,
     state,
     suggestClose: state === "open" && closeDate <= new Date(),
     payment: state !== "paid" ? undefined : {
@@ -121,6 +128,8 @@ export function useInvoicesListModel(): InvoicesListViewModel {
   useEffect(() => {
     let active = true;
     let dispose: Array<() => void> = [];
+    let restart = () => {};
+    const retry = retryWhileMissing(() => restart());
     setIsLoading(true);
     setSummary(null);
 
@@ -129,6 +138,7 @@ export function useInvoicesListModel(): InvoicesListViewModel {
       if (!active) return;
       setHistory({ status: navigator.onLine === false ? "offline" : "failed" });
       setIsLoading(false);
+      retry.setMissing(true);
     };
 
     waitUntilReady("accounts", "banks", "creditCards", "categories").then(() => {
@@ -142,7 +152,12 @@ export function useInvoicesListModel(): InvoicesListViewModel {
       setCreditCardName(card?.name || "Cartão");
       if (!card) {
         setCurrentInvoice({ ...EMPTY_INVOICE, monthYear: monthValue });
+        setHistory({ status: navigator.onLine === false ? "offline" : "failed" });
         setIsLoading(false);
+        // It may not be on this device yet
+        dispose = [repositories.creditCards.addUpdatedEventListenner(() => {
+          if (repositories.creditCards.getLocalById(cardId)) setAttempt((value) => value + 1);
+        })];
         return;
       }
 
@@ -155,26 +170,28 @@ export function useInvoicesListModel(): InvoicesListViewModel {
             registry,
             () => router(`/creditcards/${card.id}/invoices/${toInvoiceRouteValue(monthValue)}/entry/credit/${registry.id}`),
           ));
-        setCurrentInvoice(toVisualInvoice(invoice, repositories.creditCards.getLocalById(card.id) ?? card, transactions));
+        setCurrentInvoice(toVisualInvoice(invoice, invoices.complete, repositories.creditCards.getLocalById(card.id) ?? card, transactions));
         setSummary(invoices.complete ? invoice : null);
         setHistory({ status: invoices.complete ? "complete" : navigator.onLine === false ? "offline" : "failed" });
         setIsLoading(false);
+        retry.setMissing(!invoices.complete);
       }, fail);
 
       let stop = watch();
-      const restart = () => {
+      restart = () => {
         stop();
         stop = watch();
       };
       dispose = [
         () => stop(),
-        repositories.creditCards.addUpdatedEventListenner(restart),
-        repositories.categories.addUpdatedEventListenner(restart),
+        repositories.creditCards.addUpdatedEventListenner(() => restart()),
+        repositories.categories.addUpdatedEventListenner(() => restart()),
       ];
     }).catch(fail);
 
     return () => {
       active = false;
+      retry.stop();
       dispose.forEach((unsubscribe) => unsubscribe());
     };
   }, [attempt, cardId, router, selected]);

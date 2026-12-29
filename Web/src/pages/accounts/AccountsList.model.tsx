@@ -3,6 +3,7 @@ import { useNavigate, useParams } from "react-router-dom";
 
 import { toast } from "@hooks/use-toast";
 import getRepositories, { waitUntilReady } from "@repositories";
+import { useCollectionStatus } from "@pages/core/useCollectionStatus";
 import { getBalanceStatus, getServices } from "@services";
 import type { BalanceStatus } from "@components/BalanceValue";
 import { WithInfoAccount } from "@models";
@@ -33,6 +34,7 @@ export function useAccountsListModel(): AccountsListViewModel {
   const [balances, setBalances] = useState<Map<string, number> | null>(null);
   const [balanceStatus, setBalanceStatus] = useState<BalanceStatus>("loading");
   const [showArchived, setShowArchived] = useState(false);
+  const status = useCollectionStatus("accounts");
 
   useEffect(() => {
     let active = true;
@@ -102,6 +104,7 @@ export function useAccountsListModel(): AccountsListViewModel {
 
   return {
     navigate,
+    status,
     accounts: accounts
       .filter((account) => showArchived || !account.archived)
       .map((account) => ({ ...account, balance: balances?.get(account.id) ?? null })),

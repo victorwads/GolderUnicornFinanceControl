@@ -1,6 +1,7 @@
 import { TransactionItem } from "@components/TransactionItem";
 import { TimelineMonthNavigator } from "@components/TimelineMonthNavigator";
 import { BalanceStatus, BalanceValue } from "@components/BalanceValue";
+import { MissingValue } from "@components/CollectionStatus";
 import { HistoryNotice, HistoryState } from "@components/HistoryNotice";
 import { LoadingIndicator } from "@components/LoadingIndicator";
 import { SpeedDial } from "@components/SpeedDial";
@@ -46,6 +47,7 @@ export default function Timeline({ model, embedded = false }: TimelineProps) {
     toggleSearch,
     timelineData,
     summary,
+    areTotalsMissing,
     balanceStatus,
     isLoading,
     history,
@@ -104,7 +106,7 @@ export default function Timeline({ model, embedded = false }: TimelineProps) {
               <p className="text-xs text-muted-foreground mb-1">{texts.summaryIncomeLabel}</p>
               <div className="flex items-center gap-2">
                 <TrendingUp className="h-4 w-4 text-success" />
-                {summary === null ? (
+                {areTotalsMissing ? <MissingValue /> : summary === null ? (
                   <Skeleton className="h-7 w-28" />
                 ) : (
                   <p className="text-xl font-bold text-success">{formatCurrency(summary.income)}</p>
@@ -115,7 +117,7 @@ export default function Timeline({ model, embedded = false }: TimelineProps) {
               <p className="text-xs text-muted-foreground mb-1">{texts.summaryExpenseLabel}</p>
               <div className="flex items-center gap-2">
                 <TrendingDown className="h-4 w-4 text-expense" />
-                {summary === null ? (
+                {areTotalsMissing ? <MissingValue /> : summary === null ? (
                   <Skeleton className="h-7 w-28" />
                 ) : (
                   <p className="text-xl font-bold text-expense">{formatCurrency(summary.expense)}</p>
@@ -575,6 +577,8 @@ export interface TimelineViewModel {
   timelineData: TimelineData | null;
   /** The balance is null until it is known. */
   summary: { income: number; expense: number; balance: number | null } | null;
+  /** Entries of the period are missing, so the income and the expenses cannot be shown. */
+  areTotalsMissing: boolean;
   balanceStatus: BalanceStatus;
   /** The items shown stay on the screen while others are loaded. */
   isLoading: boolean;

@@ -57,6 +57,8 @@ const en: FinanceModuleTranslation = {
     loadingEntries: "Loading entries",
     balanceUnavailable: "Balance unavailable offline",
     balanceOutdated: "Outdated: connect to update",
+    notOnDevice: "Not on this device yet",
+    notOnDeviceHint: "This data is not on this device yet. It appears when the internet is back.",
     historyOffline: "You are offline: some entries are not on this device.",
     historyPartial: "Some entries are not on this device yet.",
     historyFailed: "The missing entries could not be loaded.",

@@ -89,6 +89,42 @@ describe('invoice screen', () => {
     expect(text()).toContain('Resto da fatura não cadastrado');
   });
 
+  it('shows neither a total nor a state while part of the invoice is not on this device', async () => {
+    const load = services.invoices.loadMonth.bind(services.invoices);
+    let complete = false;
+    services.invoices.loadMonth = async (month: any) => ({ ...await load(month), complete });
+    render(
+      <MemoryRouter initialEntries={['/invoices/c/202609']}>
+        <Routes><Route path="/invoices/:cardId/:selected" element={<Screen />} /></Routes>
+      </MemoryRouter>
+    );
+    expect(text()).not.toContain('R$ 0,00');
+    await waitFor(() => expect(text()).toContain(Lang.timeline.notOnDevice));
+    expect(text()).not.toMatch(/R\$ 0,00|Aberta|Falta fechar/);
+    expect((screen.getByRole('button', { name: 'Fechar fatura' }) as HTMLButtonElement).disabled).toBe(true);
+
+    complete = true;
+    await act(async () => { window.dispatchEvent(new Event('online')); });
+    // Now the zero is of the invoice
+    await waitFor(() => expect(text()).toContain('TotalR$ 0,00'));
+    expect(text()).not.toContain(Lang.timeline.notOnDevice);
+  });
+
+  it('opens the invoice when a card that was not on this device arrives', async () => {
+    let arrive = () => {};
+    repositories.creditCards = { getLocalById: () => undefined, addUpdatedEventListenner: (listener: () => void) => { arrive = listener; return () => undefined; } };
+    render(
+      <MemoryRouter initialEntries={['/invoices/c/202606']}>
+        <Routes><Route path="/invoices/:cardId/:selected" element={<Screen />} /></Routes>
+      </MemoryRouter>
+    );
+    await waitFor(() => expect(text()).toContain(Lang.timeline.notOnDevice));
+    expect(text()).not.toContain('R$ 0,00');
+    repositories.creditCards.getLocalById = () => card;
+    act(() => arrive());
+    await waitFor(() => expect(text()).toContain('TotalR$ 700,00'));
+  });
+
   it('shows the balance of the previous invoice, which is not a purchase', async () => {
     invoices = [new CreditCardInvoice('p', 'c', new Date(2026, 5, 1), 2026, 6, 800, new Date(2026, 5, 5), 'a', 900, undefined, true)];
     await open('202607');

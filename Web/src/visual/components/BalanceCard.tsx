@@ -4,12 +4,13 @@ import { Card } from "@components/ui/card";
 import { BalanceStatus, BalanceValue } from "@components/BalanceValue";
 
 interface BalanceCardProps {
-  accountsCount: number;
+  /** How many accounts, or why it is not known. */
+  accountsText: string;
   totalBalance: number | null;
   status: BalanceStatus;
 }
 
-export const BalanceCard = ({ accountsCount, totalBalance, status }: BalanceCardProps) => {
+export const BalanceCard = ({ accountsText, totalBalance, status }: BalanceCardProps) => {
   const [isVisible, setIsVisible] = useState(true);
   const locale = CurrentLangInfo.short;
   const formattedDate = new Date().toLocaleDateString(locale);
@@ -46,7 +47,7 @@ export const BalanceCard = ({ accountsCount, totalBalance, status }: BalanceCard
 
         <div className="flex items-center justify-end gap-2">
           <p className="text-xs text-white/60 text-right">
-            {Lang.visual.home.accountsActive(accountsCount)} • {formattedDate}
+            {accountsText} • {formattedDate}
           </p>
         </div>
       </div>
