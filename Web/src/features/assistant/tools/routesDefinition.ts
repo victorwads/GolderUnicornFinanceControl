@@ -299,11 +299,12 @@ function isRouteParamSegment(segment: string): boolean {
 }
 
 function isOptionalRouteParamSegment(segment: string): boolean {
-  return /^\{[^}]+\?\}$/.test(segment);
+  return /^\{[^}:?]+\?(?::[^}]+)?\}$/.test(segment);
 }
 
 function normalizeRoutePath(path: string): string {
-  const [pathname] = path.split("?");
+  // The "?" of an optional parameter, as {selected?:string}, does not start a query
+  const [pathname] = path.split(/\?(?![^{}]*\})/);
   const trimmed = pathname.trim();
   if (!trimmed) return "/";
 
@@ -376,7 +377,7 @@ function validateParams(type: "path" | "query", match: RoutesDefinition, params?
 function buildRoutePath(route: string, pathParams?: Record<string, unknown>): string {
   const params = pathParams ?? {};
 
-  const resolved = route.replace(/\{([^}:?]+)(?::[^}?]+)?(\?)?\}/g, (_, key: string, optional: string | undefined) => {
+  const resolved = route.replace(/\{([^}:?]+)(\?)?(?::[^}]+)?\}/g, (_, key: string, optional: string | undefined) => {
     const value = params[key];
     if (value === undefined || value === null || value === "") {
       return optional ? "" : `{${key}}`;

@@ -34,6 +34,7 @@ describe('AssistantTools - Domain and Action Listings', async () => {
           'categories',
           'accounts',
           'accountTransactions',
+          'accountTransfersTransactions',
           'recurrentTransactions',
           'creditCards',
           'creditCardsTransactions',

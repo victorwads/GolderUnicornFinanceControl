@@ -1,13 +1,10 @@
-import { useEffect, useState, type Dispatch, type SetStateAction } from "react";
+import { useEffect, useRef, useState, type Dispatch, type SetStateAction } from "react";
 import { useSpeechRecognition } from "react-speech-recognition";
 
 import { startListening as startSpeechListening, stopListening as stopSpeechListening } from "../../components/voice/microfone";
 import { getAssistantMicrophoneMode } from "./preferences";
 
-const AUTO_SEND_TIMEOUT = 2500;
-const TIMERS = {
-  autoLastUpdate: null as Date | null
-}
+export const AUTO_SEND_TIMEOUT = 2500;
 
 type Params = {
   draft: string;
@@ -16,43 +13,57 @@ type Params = {
   onAutoSend: () => void;
 };
 
+function joinText(typed: string, spoken: string): string {
+  return typed && spoken && !/\s$/.test(typed) ? `${typed} ${spoken}` : typed + spoken;
+}
+
 export function useAIChatboxMicrophoneModel({ 
   draft, setDraft, onAutoSend, processing
 }: Params) {
-  const { transcript, interimTranscript, finalTranscript, resetTranscript, listening } = useSpeechRecognition();
+  const { transcript, resetTranscript, listening } = useSpeechRecognition();
   const [ autoSendProgress, setAutoSendProgress ] = useState(0);
+  /** Editing the text means the user wants to review it: only the send button sends it. */
+  const [ isReviewing, setIsReviewing ] = useState(false);
+  /** Text already in the field before the current transcript, which is added after it. */
+  const typedText = useRef("");
 
-  const clearAutoSend = () => {
-    setAutoSendProgress(0);
-    TIMERS.autoLastUpdate = null;
+  const clearAutoSend = () => setAutoSendProgress(0);
+
+  /** To be called when the message was sent or discarded. */
+  const resetInput = () => {
+    typedText.current = "";
+    setIsReviewing(false);
+    clearAutoSend();
+    resetTranscript();
   };
 
   const autoSend = () => {
-    resetTranscript();
     clearAutoSend();
+    // While processing, the text stays in the field instead of being lost
+    if (isReviewing || processing) return;
     onAutoSend();
   }
 
   // Auto send when user stops talking for a certain time
   useEffect(() => {
-    if (getAssistantMicrophoneMode() !== 'live' || !listening || draft.trim() === '') {
-      clearAutoSend();
-      return;
-    }
-    TIMERS.autoLastUpdate = new Date();
+    clearAutoSend();
+    if (
+      getAssistantMicrophoneMode() !== 'live' || !listening || processing || isReviewing || draft.trim() === ''
+    ) return;
 
+    const startedAt = Date.now();
     const timer = setInterval(() => {
-      const diff = new Date().getTime() - (TIMERS.autoLastUpdate?.getTime() || 0);
-      if (diff < AUTO_SEND_TIMEOUT) {
-        setAutoSendProgress(diff / AUTO_SEND_TIMEOUT * 100);
+      const elapsed = Date.now() - startedAt;
+      if (elapsed < AUTO_SEND_TIMEOUT) {
+        setAutoSendProgress(elapsed / AUTO_SEND_TIMEOUT * 100);
         return;
-      } else autoSend();
+      }
+      clearInterval(timer);
+      autoSend();
     }, 100);
 
-    return () => {
-      clearInterval(timer);
-    }
-  }, [draft, listening]);
+    return () => clearInterval(timer);
+  }, [draft, listening, processing, isReviewing]);
 
   // Auto start listening when assistant is open and waiting for answer
   useEffect(() => {
@@ -61,21 +72,23 @@ export function useAIChatboxMicrophoneModel({
   }, [processing, listening]);
 
   useEffect(() => {
-    // TODO: handle interim transcript better, maybe show it in the UI with a different style
-    // Need to merge interimTranscript and finalTranscript in a better way,
-    // no lose the draft manually typed when finalTranscript is updated
-    console.log('Transcript updated:', {
-      transcript, interimTranscript, finalTranscript,
-      listening, draft,
-    });
-    setDraft(transcript)
-  }, [transcript, interimTranscript, finalTranscript, listening]);
+    // An empty transcript only means that nothing new was said
+    if (transcript) setDraft(joinText(typedText.current, transcript));
+  }, [transcript]);
 
   return {
     isListening: listening,
     autoSendProgress,
-    setAutoSendProgress,
     clearAutoSend,
+    resetInput,
+    onManualEdit: (text: string) => {
+      typedText.current = text;
+      setIsReviewing(text.trim() !== "");
+      clearAutoSend();
+      // What was said so far is already part of the edited text
+      resetTranscript();
+      setDraft(text);
+    },
     startMicIfLive: () => {
       if (getAssistantMicrophoneMode() !== "live" || listening) return;
       startSpeechListening();

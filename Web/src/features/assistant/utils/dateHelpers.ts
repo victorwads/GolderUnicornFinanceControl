@@ -1,3 +1,5 @@
+import { toDateInputValue } from '@utils/LocalDate';
+
 const BRAZIL_TZ_OFFSET = -3;
 
 const TODAY_KEYWORDS = new Set(['hoje', 'today']);
@@ -30,4 +32,16 @@ function shiftDate(date: Date, days: number): Date {
 function formatDate(date: Date): string {
   const utc = new Date(date.getTime() - (BRAZIL_TZ_OFFSET * 60 * 60 * 1000));
   return utc.toISOString().split('T')[0];
+}
+
+/** Local date and time in the same format the assistant tools accept. */
+export function formatLocalDateTime(date?: Date | null): string | undefined {
+  if (!(date instanceof Date) || Number.isNaN(date.getTime())) return undefined;
+  const pad = (value: number) => String(value).padStart(2, '0');
+  return `${toDateInputValue(date)}T${pad(date.getHours())}:${pad(date.getMinutes())}`;
+}
+
+export function describeCurrentDateTime(now: Date = new Date()): string {
+  const { timeZone } = Intl.DateTimeFormat().resolvedOptions();
+  return `Current DateTime: ${formatLocalDateTime(now)} (${timeZone})`;
 }

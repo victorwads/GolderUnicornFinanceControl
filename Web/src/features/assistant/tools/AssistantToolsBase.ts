@@ -1,20 +1,29 @@
 import type { ChatCompletionFunctionTool } from "openai/resources/index";
 
-import { Similarity } from '../utils/stringSimilarity';
-import type { AssistantToolDefinition } from "./types";
+import type { AssistantToolDefinition, MutationPlan } from "./types";
+import { ChangePreview, fingerprint, isSameValue, toAssistantFields, type Fields } from "./changePreview";
+import { searchDomain, type SearchParams, type SearchSource } from "./domainSearch";
 
-import { BaseRepository, RepoName, waitUntilReady, type Repositories } from "@repositories";
+import type { BaseRepository, RepoName, Repositories, WriteState } from "@repositories";
 import {
   ModelMetadata,
   Result,
   DocumentModel,
+  InvoiceTransaction,
+  RegistryType,
+  TransferTransaction,
   validateRequiredFields
 } from "@models";
 
-export const MAX_RESULTS = 5;
 const ignoredRepos: RepoName[] = [
   'products', 'groceries', 'user'//, 'resourcesUse', 'aiCalls', 'creditCardsInvoices'
 ];
+const LINKED_REPOSITORIES: RepoName[] = ['accountTransactions', 'creditCardsTransactions', 'recurrentTransactions'];
+const INTERNAL_CATEGORIES: string[] = [InvoiceTransaction.categoryId, TransferTransaction.categoryId];
+const CHANGED_MEANWHILE: Result<never> = {
+  success: false,
+  errors: "The record changed while waiting for the confirmation. Nothing was saved. Search it again and call this tool with the current data.",
+};
 export const emptyParamsSchema = { type: "object", properties: {  }, additionalProperties: false,};
 
 export abstract class AssistantToolsBase {
@@ -22,11 +31,20 @@ export abstract class AssistantToolsBase {
   private toolMap: Map<string, AssistantToolDefinition> = new Map();
   private domains: Domain<any>[] = []
   public sharedDomains: Set<string> = new Set<string>();
+  /** Called when a write reported as pending is later refused by the server. */
+  public onWriteRejected?: () => void;
+  private pendingWrites: Set<string> = new Set();
+  private watchedRepositories: Set<unknown> = new Set();
 
   constructor(
     protected readonly repositories: Repositories,
     
   ) {
+    this.resetDomains();
+  }
+
+  /** Definitions can be created again, so the handlers must start empty or they would repeat. */
+  protected resetDomains() {
     this.domains = Object.entries(this.repositories)
       .filter(([key]) => !ignoredRepos.includes(key as RepoName)) 
       .map(([name, repository]) => {
@@ -85,6 +103,16 @@ export abstract class AssistantToolsBase {
     return tool.execute(normalizeToolArgs(args));
   }
 
+  /** Validates a write without doing it. Returns undefined for tools that do not write user data. */
+  async prepare(name: string, args: Record<string, unknown>): Promise<Result<MutationPlan> | undefined> {
+    return this.toolMap.get(name)?.prepare?.(normalizeToolArgs(args));
+  }
+
+  /** Tools of the domains in use belong to one conversation and must not leak to the next. */
+  public useDomains(domains: string[]) {
+    this.sharedDomains = new Set(domains.map((domain) => this.dn(domain)));
+  }
+
   protected getRepository<T extends DocumentModel>(name: RepoName): BaseRepository<T> {
     return this.repositories[name] as unknown as BaseRepository<T>;
   }
@@ -95,7 +123,13 @@ export abstract class AssistantToolsBase {
     customName?: string
   ) {
     const name = customName || repoName;
-    const creator: AssistantToolDefinition =  {
+    const optional = Object.keys(aiToolCreator.properties).filter((field) => !(aiToolCreator.required as string[]).includes(field));
+    const notFound = (id: unknown): Result<never> => ({ success: false, errors: `${name} with id '${id}' not found. Use ${DomainToolName.SEARCH_IN_DOMAIN} to obtain the ID.` });
+    const unknownFields = (args: Fields, allowed: string[]) => Object.keys(args)
+      .filter((field) => !allowed.includes(field))
+      .map((field) => `Field '${field}' is not supported by ${name}.`);
+
+    const creator = this.createMutation({
       name: name + '_create',
       description: aiToolCreator.description,
       parameters: {
@@ -104,38 +138,34 @@ export abstract class AssistantToolsBase {
         required: aiToolCreator.required,
         additionalProperties: false,
       },
-      execute: async (args) => {
-        const repository = this.getRepository<T>(repoName);
-        if (args.remove && args.id) {
-          await repository.delete(String(args.id));
-          return { success: true, result: "Registro excluído" }
-        }
+      userInfo: (_, result) => result ? describeResult(`Criado ${name}`, result) : undefined,
+    }, async (args) => {
+      const errors = unknownFields(args, Object.keys(aiToolCreator.properties));
+      if (errors.length) return { success: false, errors };
 
-        const validatedFields = validateRequiredFields(args, aiToolCreator.required);
-        if (!validatedFields.success) {
-          return validatedFields
-        }
+      const validatedFields = validateRequiredFields(args, aiToolCreator.required);
+      if (!validatedFields.success) return validatedFields;
 
-        const result = from(args, this.repositories);
-        if (!result.success) return result
+      const repository = this.getRepository<T>(repoName);
+      await this.waitForReferences(repoName);
+      const result = from(args as any, this.repositories);
+      if (!result.success) return result;
 
-        const updates = Array.isArray(result.result) ? result.result : [result.result];
-        updates.forEach(item => {
-          repository.set(item, true)
-        });
+      const isList = Array.isArray(result.result);
+      const items: T[] = isList ? result.result as T[] : [result.result as T];
+      items.forEach((item) => { item.id = repository.newId(); });
 
-        return result
-      },
-      userInfo: (_, result) => result ? 
-        typeof result === "string" ? result :
-        `Criado ${name}\n${Object
-          .entries(result)
-          .map(([key, value]) => 
-            `- ${key}: ${JSON.stringify(value, null, 2)}`
-          ).join("\n")
-        }` : undefined
-    };
-    const deletor: AssistantToolDefinition =  {
+      return { success: true, result: {
+        effect: "create",
+        question: new ChangePreview(this.repositories, repoName).create(items[0] as unknown as Fields),
+        commit: () => this.write(repository, items.map(({ id }) => id), () => repository.saveAll(items), () => {
+          const saved = items.map((item) => toAssistantFields(item as unknown as Fields));
+          return isList ? saved : saved[0];
+        }),
+      } };
+    });
+
+    const deletor = this.createMutation({
       name: repoName + '_delete_by_id',
       description: `Delete an existing ${name} by its identifier. Use ${DomainToolName.SEARCH_IN_DOMAIN} to obtain the ID.`,
       parameters: {
@@ -149,25 +179,39 @@ export abstract class AssistantToolsBase {
         required: ["id"],
         additionalProperties: false,
       },
-      execute: async (args) => {
-        const repository = this.getRepository<T>(repoName);
-        const item = repository.getLocalById(String(args.id));
-        if(!item) {
-          return { success: false, errors: `${name} with id '${args.id}' not found.` }
-        }
-        await repository.delete(String(args.id));
-        return { success: true, result: "Registro excluído" }
-      },
-      userInfo: (_, result) => result ? `Registro excluído com sucesso` : undefined
-    };
+      userInfo: (_, result) => result ? `Registro excluído com sucesso` : undefined,
+    }, async (args) => {
+      const repository = this.getRepository<T>(repoName);
+      await this.waitForReferences(repoName, ...LINKED_REPOSITORIES);
+      const id = String(args.id);
+      const item = this.findExisting(repository, id);
+      if (!item) return notFound(args.id);
 
-    const updator: AssistantToolDefinition =  {
+      const blocked = getProtectionError(repoName, item);
+      if (blocked) return { success: false, errors: blocked };
+
+      const linked = this.countLinked(repoName, id);
+      const linkedTotal = linked.reduce((sum, { count }) => sum + count, 0);
+      const isCurrent = this.trackChanges(repository, item, () => String(this.countLinkedTotal(repoName, id)));
+      return { success: true, result: {
+        effect: "delete",
+        question: new ChangePreview(this.repositories, repoName).delete(item as unknown as Fields, linked),
+        commit: async () => isCurrent() ? this.write(repository, [id], () => repository.delete(id), () => linkedTotal > 0
+          ? `Registro excluído. ${linkedTotal} linked records were kept.`
+          : "Registro excluído") : CHANGED_MEANWHILE,
+      } };
+    });
+
+    const updator = this.createMutation({
       name: name + '_update',
-      description: `Update an existing ${name}. You must provide the 'id' field to identify the record. Use ${DomainToolName.SEARCH_IN_DOMAIN} to obtain the ID.`,
+      description: `Update an existing ${name}. Send the 'id' and only the fields to change. Send null to clear an optional field. Use ${DomainToolName.SEARCH_IN_DOMAIN} to obtain the ID.`,
       parameters: {
         type: "object",
         properties: {
-          ...aiToolCreator.properties,
+          ...Object.fromEntries(Object.entries(aiToolCreator.properties).map(([field, schema]) => [
+            field,
+            optional.includes(field) && schema && schema.type !== "boolean" ? { ...schema, type: [schema.type, "null"] } : schema,
+          ])),
           id: {
             type: "string",
             description: `${name} identifier to update an existing item. Use ${DomainToolName.SEARCH_IN_DOMAIN} to obtain the ID.`,
@@ -176,42 +220,61 @@ export abstract class AssistantToolsBase {
         required: ["id"],
         additionalProperties: false,
       },
-      execute: async (args) => {
-        const repository = this.getRepository<T>(repoName);
-        if (!args.id) return { 
-          success: false, errors: `Field 'id' is required to update a ${name}. Use ${DomainToolName.SEARCH_IN_DOMAIN} to obtain the ID.`
-        }
+      userInfo: (_, result) => result ? describeResult(`Atualizei ${name}`, result) : undefined,
+    }, async (args) => {
+      const repository = this.getRepository<T>(repoName);
+      if (!args.id) return { success: false, errors: `Field 'id' is required to update a ${name}. Use ${DomainToolName.SEARCH_IN_DOMAIN} to obtain the ID.` };
+      const errors = [
+        ...unknownFields(args, ["id", ...Object.keys(aiToolCreator.properties)]),
+        ...(aiToolCreator.required as string[]).filter((field) => args[field] === null).map((field) => `Field '${field}' is required and cannot be cleared.`),
+      ];
+      if (errors.length) return { success: false, errors };
 
-        const item = repository.getLocalById(String(args.id));
-        if(!item) return { success: false, errors: `${name} with id '${args.id}' not found.` }
+      await this.waitForReferences(repoName);
+      const id = String(args.id);
+      const item = this.findExisting(repository, id);
+      if (!item) return notFound(args.id);
 
-        const result = from(args, this.repositories, true) as Result<DocumentModel>;
-        if (!result.success) return result;
+      const blocked = getProtectionError(repoName, item);
+      if (blocked) return { success: false, errors: blocked };
 
-        result.result.id = String(args.id);
+      const result = from({ ...args, id } as any, this.repositories, true, item as any);
+      if (!result.success) return result;
+      if (Array.isArray(result.result)) return { success: false, errors: `${name} cannot be updated by the assistant yet.` };
 
-        const updates = Array.isArray(result.result) ? result.result : [result.result];
-        updates.forEach(item => {
-          repository.set(item, true)
-        });
+      const before = { ...item } as unknown as Fields;
+      const changed = Object.entries(result.result as Fields)
+        .filter(([field, value]) => field !== "id" && value !== undefined && !isSameValue(before[field], value));
+      if (!changed.length) {
+        return { success: false, errors: "Nothing to update: no field was sent or the record already has these values. Nothing was saved." };
+      }
 
-        return result
-      },
-      userInfo: (_, result) => result ? 
-        typeof result === "string" ? result :
-        `Atualizei ${name}\n${Object
-          .entries(result)
-          .map(([key, value]) => 
-            `- ${key}: ${JSON.stringify(value, null, 2)}`
-          ).join("\n")
-        }` : undefined
-    };
+      const update: Fields = Object.fromEntries(changed);
+      const after = { ...before, ...update };
+      const fields = Object.keys(update);
+      const isCurrent = this.trackChanges(repository, item);
+      return { success: true, result: {
+        effect: "update",
+        question: new ChangePreview(this.repositories, repoName).update(before, after, fields),
+        commit: async () => isCurrent() ? this.write(
+          repository, [id],
+          () => repository.saveAll([{ ...update, id } as unknown as T], { merge: true }),
+          () => ({ ...toAssistantFields(after, fields), id }),
+        ) : CHANGED_MEANWHILE,
+      } };
+    });
 
-    const counter: AssistantToolDefinition =  {
+    this.registerDomainAction(name, creator);
+    this.registerDomainAction(name, updator);
+    // Alternative models share the repository, whose counter and deletion are already registered
+    if (customName) return;
+
+    this.registerDomainAction(name, deletor);
+    this.registerDomainAction(name, {
       name: repoName + '_count',
       description: `Count the number of ${name} items the user has registered in this domain.`,
       parameters: emptyParamsSchema,
-      execute: async (args) => {
+      execute: async () => {
         const repository = this.getRepository<T>(repoName);
         await repository.waitUntilReady();
         return { success: true, result: {
@@ -220,13 +283,101 @@ export abstract class AssistantToolsBase {
             .slice(0, 3).map(item => ({ id: item.id, info: (item.name||item.description) }))
         } }
       }
+    });
+  }
+
+  private createMutation(
+    definition: Omit<AssistantToolDefinition, "execute" | "prepare">,
+    prepare: (args: Fields) => Promise<Result<MutationPlan>>
+  ): AssistantToolDefinition {
+    return {
+      ...definition,
+      prepare,
+      execute: async (args) => {
+        const plan = await prepare(args);
+        return plan.success ? plan.result.commit() : plan;
+      },
+    };
+  }
+
+  /** Only reports success after the server, or the offline queue, accepted the write. */
+  private async write<T extends DocumentModel>(
+    repository: BaseRepository<T>,
+    ids: string[],
+    save: () => Promise<WriteState>,
+    toResult: () => unknown
+  ): Promise<Result<unknown>> {
+    try {
+      const state = await save();
+      if (state !== "pending") return { success: true, result: toResult() };
+
+      this.watchPendingWrite(repository, ids);
+      return { success: true, result: toResult(), notice: "Saved on this device and waiting for the connection to sync." };
+    } catch (error) {
+      return { success: false, errors: `Nothing was saved, the write was refused: ${error instanceof Error ? error.message : error}` };
     }
+  }
 
-    this.registerDomainAction(name, counter);
-    this.registerDomainAction(name, creator);
-    this.registerDomainAction(name, updator);
+  private watchPendingWrite(repository: BaseRepository<any>, ids: string[]) {
+    ids.forEach((id) => this.pendingWrites.add(id));
+    if (this.watchedRepositories.has(repository)) return;
 
-    if (!customName) this.registerDomainAction(name, deletor);
+    this.watchedRepositories.add(repository);
+    repository.addWriteRejectedListener((rejected) => {
+      const own = rejected.filter((id) => this.pendingWrites.delete(id));
+      if (own.length) this.onWriteRejected?.();
+    });
+  }
+
+  private findExisting<T extends DocumentModel>(repository: BaseRepository<T>, id: string): T | undefined {
+    const item = repository.getLocalById(id);
+    return item && !item._deletedAt ? item : undefined;
+  }
+
+  /** The user accepts what was shown, so the write is refused if the record is no longer the same. */
+  private trackChanges<T extends DocumentModel>(repository: BaseRepository<T>, item: T, extra: () => string = () => ""): () => boolean {
+    const shown = fingerprint(item) + extra();
+    return () => {
+      const current = this.findExisting(repository, item.id);
+      return !!current && fingerprint(current) + extra() === shown;
+    };
+  }
+
+  private async waitForReferences(...names: RepoName[]) {
+    const all = new Set<RepoName>(["accounts", "banks", "categories", "creditCards", ...names]);
+    await Promise.all(Array.from(all, (name) => this.repositories[name].waitUntilReady()));
+  }
+
+  private countLinked(repoName: RepoName, id: string): { entity: string; count: number }[] {
+    const { accountTransactions, creditCardsTransactions, recurrentTransactions, creditCards, categories } = this.repositories;
+    const count = <T>(items: T[], matches: (item: T) => boolean) => items.filter(matches).length;
+    const recurrentOf = (field: "accountId" | "cardId") => count(
+      recurrentTransactions.getCache(),
+      ({ recurrentMetadata }) => (recurrentMetadata as unknown as Fields | undefined)?.[field] === id
+    );
+
+    switch (repoName) {
+      case "accounts": return [
+        { entity: "accountTransactions", count: count(accountTransactions.getCache(), ({ accountId }) => accountId === id) },
+        { entity: "recurrentTransactions", count: recurrentOf("accountId") },
+        { entity: "creditCards", count: count(creditCards.getCache(), ({ accountId }) => accountId === id) },
+      ];
+      case "creditCards": return [
+        { entity: "creditCardsTransactions", count: count(creditCardsTransactions.getCache(), ({ cardId }) => cardId === id) },
+        { entity: "recurrentTransactions", count: recurrentOf("cardId") },
+      ];
+      case "categories": return [
+        { entity: "accountTransactions", count: count(accountTransactions.getCache(), ({ categoryId }) => categoryId === id) },
+        { entity: "creditCardsTransactions", count: count(creditCardsTransactions.getCache(), ({ categoryId }) => categoryId === id) },
+        { entity: "recurrentTransactions", count: count(recurrentTransactions.getCache(), ({ categoryId }) => categoryId === id) },
+        { entity: "categories", count: count(categories.getCache(), ({ parentId }) => parentId === id) },
+      ];
+      default: return [];
+    }
+  }
+
+  private countLinkedTotal(repoName: RepoName, id: string): number {
+    return this.countLinked(repoName, id).reduce((sum, { count }) => sum + count, 0);
   }
 
   protected registerDomainAction(repoName: string, action: AssistantToolDefinition) {
@@ -238,41 +389,24 @@ export abstract class AssistantToolsBase {
     domain.handlers.push(action);
   }
 
-  protected createSearchMetadata<M extends DocumentModel>(
-    metadata: ModelMetadata<M>, itemName: string, repositoryNames: RepoName | RepoName[],
-    selector: (item: M) => string, mapper: (item: M) => object,
-    params?: {
-      filter?: (item: M) => boolean
-      repos?: RepoName[]
-    }
+  protected registerSearch<M extends DocumentModel>(
+    repositoryName: RepoName,
+    source: Omit<SearchSource<M>, "domain" | "items" | "expandCategory"> & { include?: (item: M) => boolean }
   ) {
-    if(Array.isArray(repositoryNames)) {
-      repositoryNames.forEach(repoName => 
-        this.createSearchMetadata(metadata, itemName, repoName, selector, mapper, params)
-      );
-      return;
-    }
-    const repositoryName = repositoryNames as RepoName;
-
     const domain = this.getDomain(repositoryName);
-    if (!domain) throw new Error(`Domain '${repositoryName}' not found to create search metadata.`);
+    if (!domain) throw new Error(`Domain '${repositoryName}' not found to register search.`);
 
-    const repository = this.repositories[repositoryName] as unknown as BaseRepository<M>;
-    const { filter = () => true, repos = [] } = params ?? {};
-
-    domain.search = async (query: string, limit?: number) => {
-      await repository.waitUntilReady();
-      await waitUntilReady(...repos);
-
-      const items = repository.getCache().filter(filter);
-      const similarity = new Similarity<M>(selector);
-
-      return {
-        success: true,
-        result: similarity
-          .rank(query, items, this.capLimit(limit))
-          .map(rank => mapper(rank.item)),
-      };
+    const { include = () => true, ...rest } = source;
+    domain.search = async (params) => {
+      await this.waitForReferences(repositoryName);
+      return searchDomain({
+        ...rest,
+        domain: repositoryName,
+        items: this.getRepository<M>(repositoryName).getCache().filter(include),
+        expandCategory: (id) => [
+          id, ...this.repositories.categories.getCache().filter(({ parentId }) => parentId === id).map((child) => child.id),
+        ],
+      }, params);
     }
   }
 
@@ -286,10 +420,6 @@ export abstract class AssistantToolsBase {
       required: ["query", ...(userInfoDescription ? ["userInfo"] : [])],
       additionalProperties: false,
     };
-  }
-
-  protected capLimit(limit?: number) {
-    return Math.min(MAX_RESULTS, Math.max(1, Math.round(limit ?? MAX_RESULTS)));
   }
 
   protected dn(name: string) {
@@ -346,9 +476,29 @@ function normalizeToolArgs<T>(value: T): T {
 
   return value;
 }
+
+function getProtectionError(repoName: RepoName, item: DocumentModel): string | undefined {
+  if (repoName === "categories" && INTERNAL_CATEGORIES.includes(item.id)) {
+    return "This category is used internally by the app and cannot be changed or deleted.";
+  }
+  if (repoName !== "accountTransactions") return undefined;
+
+  const { transfer, type, categoryId } = item as unknown as Fields;
+  if (transfer || type === RegistryType.TRANSFER || categoryId === TransferTransaction.categoryId) {
+    return "This record is one side of a transfer. Changing or deleting only one side would break the balances, so the assistant cannot do it. Tell the user and offer to open the transfer in /timeline/entry/transfer/{id:string}, where both sides are edited together.";
+  }
+  return undefined;
+}
+
+function describeResult(title: string, result: unknown): string {
+  if (typeof result === "string") return result;
+  const [first] = Array.isArray(result) ? result : [result];
+  return [title, ...Object.entries(first ?? {}).map(([key, value]) => `- ${key}: ${JSON.stringify(value, null, 2)}`)].join("\n");
+}
+
 export type DomainAction<T = string> = T;
 export type Domain<Name extends RepoName> = {
   name: Name;
-  search?: (term: string, limit?: number) => Promise<Result<unknown[]>>;
+  search?: (params: SearchParams) => Promise<Result<unknown[]>>;
   handlers: AssistantToolDefinition[];
 }

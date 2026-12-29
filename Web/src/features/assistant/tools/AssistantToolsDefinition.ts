@@ -1,7 +1,7 @@
 import type { AssistantToolDefinition } from "./types";
 import { Similarity } from '../utils/stringSimilarity';
 import { AppNavigationTool, navigateToRoute, RoutesDefinition, routesDefinition } from "./routesDefinition";
-import { AssistantToolsBase, DomainToolName, emptyParamsSchema, MAX_RESULTS, ToUserTool } from "./AssistantToolsBase";
+import { AssistantToolsBase, DomainToolName, emptyParamsSchema, ToUserTool } from "./AssistantToolsBase";
 
 import { iconNamesList } from "@componentsDeprecated/Icons";
 import { Repositories } from "@repositories";
@@ -13,8 +13,11 @@ import {
   CreditCardRegistry,
   Category,
   Bank,
-  RecurrentTransaction as RecurrentTransaction,
+  RecurrentTransaction,
+  toSignedValue,
 } from "@models";
+import { formatLocalDateTime } from "../utils/dateHelpers";
+import { DEFAULT_RESULTS, searchParameters, type SearchParams } from "./domainSearch";
 
 export class AssistantTools extends AssistantToolsBase {
 
@@ -36,7 +39,7 @@ export class AssistantTools extends AssistantToolsBase {
   }
 
   protected createDefinitions(): AssistantToolDefinition[] {
-    const domainNames = this.getDomainNames();
+    this.resetDomains();
 
     this.createFromMetadata(Category.metadata, 'categories')
     this.createFromMetadata(Account.metadata, 'accounts')
@@ -45,73 +48,80 @@ export class AssistantTools extends AssistantToolsBase {
     this.createFromMetadata(RecurrentTransaction.metadata2, 'recurrentTransactions')
     this.createFromMetadata(CreditCard.metadata, 'creditCards')
     this.createFromMetadata(CreditCardRegistry.metadata, 'creditCardsTransactions')
-    this.createSearchMetadata(
-      Account.metadata, "Conta", 'accounts',
-      (item) => `${item.name} - ${item.type}`,
-      ({ id, name, type, bankId }) => ({ id, name, type, bank: this.repositories.banks.getLocalById(bankId)?.name }),
-      { filter: (item) => !item.archived },
-    )
-    this.createSearchMetadata(
-      CreditCard.metadata, "Cartão de Crédito", 'creditCards',
-      (item) => `${item.name} - ${item.brand}`,
-      ({ id, name, brand, accountId }) => ({ id, name, brand, account: this.repositories.accounts.getLocalById(accountId)?.name }),
-      { filter: (item) => !item.archived },
-    )
-    this.createSearchMetadata(
-      Category.metadata, "Categoria", 'categories',
-      ({name, parentId}) => {
-        return parentId ? `${this.repositories.categories.getLocalById(parentId)?.name ?? "??"} -> ${name}` : name;
+    // After the registrations above, so it includes the domains they add
+    const domainNames = this.getDomainNames();
+
+    const { accounts, banks, categories, creditCards } = this.repositories;
+    const accountName = (id?: string) => accounts.getLocalById(id)?.name;
+    const cardName = (id?: string) => creditCards.getLocalById(id)?.name;
+    const categoryName = (id?: string) => categories.getLocalById(id)?.name;
+
+    this.registerSearch<Account>('accounts', {
+      include: (item) => !item.archived,
+      text: (item) => [item.name, item.type, banks.getLocalById(item.bankId)?.name],
+      toResult: ({ id, name, type, bankId }) => ({ id, name, type, bank: banks.getLocalById(bankId)?.name }),
+    })
+    this.registerSearch<CreditCard>('creditCards', {
+      include: (item) => !item.archived,
+      text: (item) => [item.name, item.brand, accountName(item.accountId)],
+      toResult: ({ id, name, brand, accountId }) => ({ id, name, brand, account: accountName(accountId) }),
+    })
+    this.registerSearch<Category>('categories', {
+      text: ({ name, parentId }) => [categoryName(parentId), name],
+      toResult: ({ id, name, parentId }) => ({ id, name, parent: categoryName(parentId) }),
+    })
+    this.registerSearch<Bank>('banks', {
+      text: (item) => [item.name],
+      toResult: ({ id, name }) => ({ id, name }),
+    })
+    this.registerSearch<AccountsRegistry>('accountTransactions', {
+      text: (item) => [item.description, item.observation],
+      filters: ["date", "value", "accountId", "categoryId"],
+      facets: (item) => ({ date: item.date, value: toSignedValue(item), accountId: item.accountId, categoryId: item.categoryId }),
+      toResult: (item) => ({
+        id: item.id, description: item.description, value: toSignedValue(item),
+        date: formatLocalDateTime(item.date),
+        paid: item.paid,
+        account: accountName(item.accountId),
+        category: categoryName(item.categoryId),
+      }),
+    })
+    this.registerSearch<CreditCardRegistry>('creditCardsTransactions', {
+      text: (item) => [item.description, item.observation],
+      filters: ["date", "value", "cardId", "categoryId"],
+      facets: (item) => ({ date: item.date, value: toSignedValue(item), cardId: item.cardId, categoryId: item.categoryId }),
+      toResult: (item) => ({
+        id: item.id, description: item.description, value: toSignedValue(item),
+        date: formatLocalDateTime(item.date),
+        invoice: `${item.year}-${String(item.month).padStart(2, "0")}`,
+        card: cardName(item.cardId),
+        category: categoryName(item.categoryId),
+      }),
+    })
+    this.registerSearch<RecurrentTransaction>('recurrentTransactions', {
+      text: (item) => [item.description, item.observation],
+      filters: ["value", "accountId", "cardId", "categoryId"],
+      facets: (item) => ({ value: toSignedValue(item), categoryId: item.categoryId, ...getRecurrentSource(item) }),
+      toResult: (item) => {
+        const { accountId, cardId } = getRecurrentSource(item);
+        return {
+          id: item.id, description: item.description, value: toSignedValue(item),
+          day: item.recurrentMetadata?.recurrentDay,
+          ...(cardId ? { card: cardName(cardId) } : { account: accountName(accountId) }),
+          category: categoryName(item.categoryId),
+        };
       },
-      ({ id, name, parentId }) => ({ id, name, parent: this.repositories.categories.getLocalById(parentId)?.name }),
-    )
-    this.createSearchMetadata(
-      Bank.metadata, "Banco", 'banks',
-      (item) => item.name,
-      ({ id, name }) => ({ id, name }),
-    )
-    this.createSearchMetadata(
-      AccountsRegistry.metadata, 'Lançamento de Conta', ['accountTransactions'],
-      (item) => `${item.description}, ${item.observation} - ${item.value}`,
-      ({ id, description, value, accountId, categoryId, date }) => ({ 
-        id, description, value,
-        date: date.toISOString().split('T')[0],
-        account: this.repositories.accounts.getLocalById(accountId)?.name,
-        category: this.repositories.categories.getLocalById(categoryId)?.name,
-      }),
-    )
-    this.createSearchMetadata(
-      CreditCardRegistry.metadata, 'Lançamento de Cartão de Crédito', 'creditCardsTransactions',
-      (item) => `${item.description}, ${item.observation} - ${item.value}`,
-      ({ id, description, value, cardId, categoryId, date }) => ({ 
-        id, description, value,
-        date: date.toISOString().split('T')[0],
-        card: this.repositories.creditCards.getLocalById(cardId)?.name,
-        category: this.repositories.categories.getLocalById(categoryId)?.name,
-      }),
-    )
-    this.createSearchMetadata(
-      RecurrentTransaction.metadata2, 'Lançamento recorrente', 'recurrentTransactions',
-      (item) => `${item.description}, ${item.observation} - ${item.value}`,
-      ({ id, description, value, categoryId, recurrentMetadata }) => ({ 
-        id, description, value,
-        day: recurrentMetadata?.recurrentDay,
-        ...((recurrentMetadata?.isCreditCard ?? false) ?{
-          card: this.repositories.creditCards.getLocalById(recurrentMetadata?.cardId || recurrentMetadata?.recurrentId)?.name,
-        } : {
-          account: this.repositories.accounts.getLocalById(recurrentMetadata?.accountId || recurrentMetadata?.recurrentId)?.name,
-        }),
-        category: this.repositories.categories.getLocalById(categoryId)?.name,
-      }),
-    )
+    })
+
     this.registerDomainAction('categories', {
       name: DomainToolName.LIST_ICONS,
-      description: `Search for font awesome icons by term based on textual similarity.`,
+      description: `Search for font awesome icons by term based on textual similarity. The names are in English, so translate the term first (search 'food', not 'comida').`,
       parameters: this.createSearchParamsSchemema(),
-      execute: async ({ query, limit = MAX_RESULTS }: { query: string; limit?: number; }) => {
+      execute: async ({ query }: { query: string }) => {
         return {
           success: true,
           result: new Similarity<string>(n => n)
-            .rank(query, iconNamesList, this.capLimit(limit))
+            .rank(String(query ?? ""), iconNamesList, DEFAULT_RESULTS)
             .map(rank => rank.item),
         };
       },
@@ -151,17 +161,17 @@ export class AssistantTools extends AssistantToolsBase {
       },
       {
         name: DomainToolName.SEARCH_IN_DOMAIN,
-        description: `Search for an identifier in a given domain by term based on textual similarity. Use the returned ID to perform actions in the domain.`,
+        description: `Search records and their identifiers in a given domain, by words and by exact filters. Use the returned ID to perform actions in the domain. When the result has a notice, follow it.`,
         parameters: {
           type: "object",
           properties: {
             domain: { type: "string", description: "Domain name where the search will be performed" },
-            query: { type: "string", description: "Search term" },
+            ...searchParameters,
           },
-          required: ["domain", "query"],
+          required: ["domain"],
           additionalProperties: false,
         },
-        execute: async ({ domain: domainName, query, limit }: { domain: string; query: string; limit?: number }) => {
+        execute: async ({ domain: domainName, ...params }: { domain: string } & SearchParams) => {
           const domain = this.getDomain(domainName);
           if (!domain) {
             return { success: false, errors: `Domain '${domainName}' not found. Use ${DomainToolName.LIST_ALL} to obtain the list of available domains.` };
@@ -171,9 +181,9 @@ export class AssistantTools extends AssistantToolsBase {
           }
 
           this.sharedDomains.add(this.dn(domainName));
-          return domain.search(query, limit);
+          return domain.search(params);
         },
-        userInfo: (args) => `Procurando em '${args.domain}' por '${args.query}'`
+        userInfo: (args) => `Procurando em '${args.domain}'${args.query ? ` por '${args.query}'` : ""}`
       },
       {
         name: AppNavigationTool.NAVIGATE,
@@ -206,7 +216,7 @@ export class AssistantTools extends AssistantToolsBase {
           return {
             success: true,
             result: similarity
-              .rank(query, routesDefinition, 5)
+              .rank(String(query ?? ""), routesDefinition, 5)
               .map(({item: { url: name, domains, description, queryParams, pathParams}}) => 
                 ({ name, domains, description, queryParams, pathParams})
               ),
@@ -279,4 +289,12 @@ export class AssistantTools extends AssistantToolsBase {
     ]
   }
 
+}
+
+function getRecurrentSource({ recurrentMetadata }: RecurrentTransaction): { accountId?: string; cardId?: string } {
+  if (!recurrentMetadata) return {};
+  // Old records kept the account or card only in recurrentId
+  return recurrentMetadata.isCreditCard
+    ? { cardId: recurrentMetadata.cardId || recurrentMetadata.recurrentId }
+    : { accountId: recurrentMetadata.accountId || recurrentMetadata.recurrentId };
 }
