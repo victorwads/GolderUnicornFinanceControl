@@ -472,10 +472,15 @@ describe("monthly balances", () => {
   it("listens again after a failure that is not a refusal", async () => {
     const listen = fake.api.onSnapshot;
     let fail: (error: Error) => void = () => {};
-    fake.api.onSnapshot = ((ref: any, options: any, next: any, onError: any) => { fail = onError; return listen(ref, options, next); }) as any;
+    fake.api.onSnapshot = ((ref: any, options: any, next: any, onError: any) => {
+      if (ref.path.endsWith("/BalanceSnapshots")) fail = onError;
+      return listen(ref, options, next);
+    }) as any;
     await start();
     fail(new Error("unavailable"));
-    expect((await open()).canSave).toBe(true);
+    const opening = balances.open(["a"]);
+    await settle();
+    expect((await opening).get("a")!.canSave).toBe(true);
   });
 
   it("returns the revision of when it was opened", async () => {
@@ -579,11 +584,29 @@ describe("monthly balances", () => {
     expect((await open()).months).toEqual({});
   });
 
+  it("refuses what was being calculated while everything was deleted", async () => {
+    // A history from before the counters: nothing tells that it was deleted
+    const old = await encryptor.encrypt({ ...entry("old", "2026-03-10"), id: undefined, _updatedAt: new Date(2020, 1) });
+    fake.remoteSet("Users/u/AccountsRegistries/old", old);
+    const opened = await open();
+    expect(opened.canSave).toBe(true);
+    await entries.waitUntilReady();
+    fake.remoteDelete("Users/u/AccountsRegistries/old");
+    await balances.deleteAll();
+    // Before and after the listener tells it, here or on another device
+    await balances.save(opened, { [MAY]: 10_000 });
+    expect(await validMonths()).toEqual([]);
+    await balances.save(opened, { [MAY]: 10_000 });
+    expect(await validMonths()).toEqual([]);
+    await saveBoth();
+    expect(await validMonths()).toEqual([JANUARY, MAY]);
+  });
+
   it("is deleted with the entries", async () => {
     await entries.saveAll([entry("x", "2026-03-10")]);
     await saveBoth();
     await entries.deleteAll();
     await invoices.deleteAll();
-    expect([...fake.server.keys()]).toEqual([]);
+    expect([...fake.server]).toEqual([["Users/u/BalanceSnapshots/_all", { cleared: 2 }]]);
   });
 });

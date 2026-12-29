@@ -348,13 +348,16 @@ export default class BalanceSnapshotsRepository {
     }));
   }
 
-  /** For when all the entries were deleted too. */
+  /**
+   * For when all the entries were deleted too. Only a counter stays: without it, a balance that
+   * was being calculated from the deleted entries would be saved later and look valid.
+   */
   public async deleteAll(): Promise<void> {
     if (!this.canInvalidate()) return;
     const { docs } = await getDocs(this.ref);
-    if (docs.length === 0) return;
     const batch = writeBatch(this.db);
-    docs.forEach((document) => batch.delete(doc(this.ref, document.id)));
+    docs.filter(({ id }) => id !== ALL_ACCOUNTS).forEach(({ id }) => batch.delete(doc(this.ref, id)));
+    batch.set(doc(this.ref, ALL_ACCOUNTS), { cleared: increment(1) }, { merge: true });
     await batch.commit();
     this.unseen.clear();
   }
