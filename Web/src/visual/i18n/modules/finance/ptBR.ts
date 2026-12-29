@@ -87,6 +87,8 @@ const ptBR: FinanceModuleTranslation = {
     importOfxSignByType: "Este arquivo não usa sinal: compras e créditos foram separados pelo tipo que o banco informou.",
     importOfxCredit: "Crédito ou estorno",
     importOfxPayment: "Pagamento de fatura",
+    importOfxPurchases: "Compras",
+    importOfxRefunds: "Estornos",
     importOfxCreditsNotice: (credits, payments) => [
       credits > 0 && `Créditos encontrados: ${credits}. Eles vêm desmarcados; marque só os que são estorno, que diminuem a fatura.`,
       payments > 0 && `Pagamentos de fatura: ${payments}. Eles não são importados.`,

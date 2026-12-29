@@ -87,6 +87,8 @@ export default interface FinanceModuleTranslation extends Translation {
     importOfxSignByType: string;
     importOfxCredit: string;
     importOfxPayment: string;
+    importOfxPurchases: string;
+    importOfxRefunds: string;
     importOfxCreditsNotice: (credits: number, payments: number) => string;
   };
   registry: {

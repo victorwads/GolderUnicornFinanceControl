@@ -87,6 +87,8 @@ const en: FinanceModuleTranslation = {
     importOfxSignByType: "This file has no signs: purchases and credits were told apart by the type the bank informed.",
     importOfxCredit: "Credit or refund",
     importOfxPayment: "Invoice payment",
+    importOfxPurchases: "Purchases",
+    importOfxRefunds: "Refunds",
     importOfxCreditsNotice: (credits, payments) => [
       credits > 0 && `Credits found: ${credits}. They start unselected; select only the refunds, which reduce the invoice.`,
       payments > 0 && `Invoice payments: ${payments}. They are not imported.`,

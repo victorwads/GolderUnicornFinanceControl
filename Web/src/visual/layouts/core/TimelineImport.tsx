@@ -69,8 +69,12 @@ export default function TimelineImport({ model }: { model: TimelineImportViewMod
           </div>
         </header>
 
-        <div className={cn("grid min-h-0 flex-1 gap-4 pt-4", hasPreview ? "lg:grid-cols-[minmax(360px,40%)_minmax(0,60%)]" : "grid-cols-1")}>
-          <section className="min-h-0 overflow-y-auto overscroll-contain">
+        {/* On a narrow screen everything scrolls together: two areas would leave no room for the list */}
+        <div className={cn(
+          "flex min-h-0 flex-1 flex-col gap-4 overflow-y-auto pt-4 lg:grid lg:overflow-visible",
+          hasPreview ? "lg:grid-cols-[minmax(360px,40%)_minmax(0,60%)]" : "lg:grid-cols-1",
+        )}>
+          <section className="shrink-0 lg:min-h-0 lg:overflow-y-auto lg:overscroll-contain">
             <Card className="border-border/60 bg-gradient-card p-5">
               <div className="space-y-5">
                 <div className="space-y-2">
@@ -180,7 +184,7 @@ export default function TimelineImport({ model }: { model: TimelineImportViewMod
                   <Button type="button" variant="outline" className="flex-1" onClick={goBack} disabled={isImporting}>
                     {Lang.commons.cancel}
                   </Button>
-                  <Button type="button" className="flex-1" onClick={importTransactions} disabled={!hasPreview || isImporting || isLoadingFile || purchaseSign === "unknown"}>
+                  <Button type="button" className="flex-1" onClick={importTransactions} disabled={!hasPreview || isImporting || isLoadingFile || selectedCount === 0}>
                     {isImporting ? Lang.commons.loading : Lang.timeline.importOfxImport}
                   </Button>
                 </div>
@@ -189,7 +193,7 @@ export default function TimelineImport({ model }: { model: TimelineImportViewMod
           </section>
 
           {hasPreview && (
-            <section className="min-h-0 overflow-hidden rounded-3xl border border-border/60 bg-card shadow-sm">
+            <section className="shrink-0 overflow-hidden rounded-3xl lg:min-h-0 border border-border/60 bg-card shadow-sm">
               <div className="flex h-full min-h-0 flex-col">
                 <div className="border-b border-border/60 px-4 py-3">
                   <div className="flex items-center gap-2">
@@ -203,10 +207,10 @@ export default function TimelineImport({ model }: { model: TimelineImportViewMod
                       </Badge>
                     )}
                   </div>
-                  <div className="mt-3 grid grid-cols-1 gap-2 md:grid-cols-2">
+                  <div className="mt-3 grid grid-cols-2 gap-2">
                     {previewIncome > 0 && (
                       <Card className="border border-border/50 bg-gradient-card p-3">
-                        <p className="mb-1 text-xs text-muted-foreground">{Lang.timeline.summaryIncomeLabel}</p>
+                        <p className="mb-1 text-xs text-muted-foreground">{importType === "credit" ? Lang.timeline.importOfxRefunds : Lang.timeline.summaryIncomeLabel}</p>
                         <div className="flex items-center gap-2">
                           <TrendingUp className="h-4 w-4 text-success" />
                           <p className="text-base font-bold text-success">{formatAmount(previewIncome)}</p>
@@ -215,7 +219,7 @@ export default function TimelineImport({ model }: { model: TimelineImportViewMod
                     )}
                     {previewExpense > 0 && (
                       <Card className="border border-border/50 bg-gradient-card p-3">
-                        <p className="mb-1 text-xs text-muted-foreground">{Lang.timeline.summaryExpenseLabel}</p>
+                        <p className="mb-1 text-xs text-muted-foreground">{importType === "credit" ? Lang.timeline.importOfxPurchases : Lang.timeline.summaryExpenseLabel}</p>
                         <div className="flex items-center gap-2">
                           <TrendingDown className="h-4 w-4 text-expense" />
                           <p className="text-base font-bold text-expense">{formatAmount(previewExpense)}</p>
@@ -224,7 +228,7 @@ export default function TimelineImport({ model }: { model: TimelineImportViewMod
                     )}
                   </div>
                 </div>
-                <div className="min-h-0 flex-1 space-y-2 overflow-y-auto p-4">
+                <div className="space-y-2 p-2 sm:p-4 lg:min-h-0 lg:flex-1 lg:overflow-y-auto">
                   {previewItems.map((item) => (
                     <div key={item.id} className="space-y-2">
                       <div className="flex items-start gap-2">
@@ -258,7 +262,7 @@ export default function TimelineImport({ model }: { model: TimelineImportViewMod
                           </Tooltip>
                         </TooltipProvider>
                       )}
-                      <div className={cn("relative flex-1 transition-all", !item.selected && "opacity-40 saturate-50")}>
+                      <div className={cn("relative min-w-0 flex-1 transition-all", !item.selected && "opacity-40 saturate-50")}>
                         <TransactionItem
                           title={item.title}
                           category={item.category}
@@ -268,6 +272,7 @@ export default function TimelineImport({ model }: { model: TimelineImportViewMod
                           transactionType={item.transactionType}
                           account={item.account}
                           compact
+                          wrap
                         />
                         {!item.selected && (
                           <div className="pointer-events-none absolute inset-0 overflow-hidden rounded-xl">
@@ -286,6 +291,7 @@ export default function TimelineImport({ model }: { model: TimelineImportViewMod
                             type={item.duplicateMatched.type}
                             tags={item.duplicateMatched.tags}
                             compact
+                            wrap
                           />
                         </div>
                       )}

@@ -87,6 +87,8 @@ const zh: FinanceModuleTranslation = {
     importOfxSignByType: "此文件没有正负号：消费和贷记按银行提供的类型区分。",
     importOfxCredit: "贷记或退款",
     importOfxPayment: "账单付款",
+    importOfxPurchases: "消费",
+    importOfxRefunds: "退款",
     importOfxCreditsNotice: (credits, payments) => [
       credits > 0 && `找到贷记：${credits} 笔。默认未选中；请只选择退款，它会减少账单金额。`,
       payments > 0 && `账单付款：${payments} 笔，不会导入。`,

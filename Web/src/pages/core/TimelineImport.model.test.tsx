@@ -1,4 +1,4 @@
-import { act, renderHook, waitFor } from "@testing-library/react";
+import { act, render, renderHook, screen, waitFor } from "@testing-library/react";
 import type { ReactNode } from "react";
 import { MemoryRouter } from "react-router-dom";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -8,6 +8,7 @@ import { AccountsRegistry, CreditCard, CreditCardRegistry, RegistryType } from "
 const { repositories } = vi.hoisted(() => ({ repositories: {} as any }));
 vi.mock("@repositories", () => ({ default: () => repositories, waitUntilReady: async () => undefined }));
 
+import TimelineImport from "@layouts/core/TimelineImport";
 import { useTimelineImportModel } from "./TimelineImport.model";
 
 process.env.TZ = "America/Sao_Paulo";
@@ -184,6 +185,22 @@ describe("credits in the file of a card", () => {
       unmount();
     },
   );
+
+  it("names refunds as refunds in the summary, and only imports with something selected", async () => {
+    const { result, unmount } = await open(lines);
+    const importButton = () => screen.getByRole("button", { name: Lang.timeline.importOfxImport }) as HTMLButtonElement;
+    act(() => result.current.togglePreviewItem(result.current.previewItems[2].id));
+    const view = render(<TimelineImport model={result.current} />);
+    expect(screen.getByText(Lang.timeline.importOfxRefunds)).toBeTruthy();
+    expect(screen.getByText(Lang.timeline.importOfxPurchases)).toBeTruthy();
+    expect(screen.queryByText(Lang.timeline.summaryIncomeLabel)).toBeNull();
+    expect(importButton().disabled).toBe(false);
+
+    [0, 2].forEach((index) => act(() => result.current.togglePreviewItem(result.current.previewItems[index].id)));
+    view.rerender(<TimelineImport model={result.current} />);
+    expect(importButton().disabled).toBe(true);
+    unmount();
+  });
 
   it("keeps the signs of a bank account", async () => {
     const { result, unmount } = await open(lines, "/timeline/import?account=acc");

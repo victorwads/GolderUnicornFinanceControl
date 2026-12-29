@@ -87,6 +87,8 @@ const hi: FinanceModuleTranslation = {
     importOfxSignByType: "इस फ़ाइल में चिह्न नहीं हैं: खरीदारी और क्रेडिट बैंक के बताए प्रकार से अलग किए गए।",
     importOfxCredit: "क्रेडिट या रिफ़ंड",
     importOfxPayment: "बिल का भुगतान",
+    importOfxPurchases: "खरीदारी",
+    importOfxRefunds: "रिफ़ंड",
     importOfxCreditsNotice: (credits, payments) => [
       credits > 0 && `मिले क्रेडिट: ${credits}। ये बिना चुने आते हैं; केवल रिफ़ंड चुनें, जो बिल घटाते हैं।`,
       payments > 0 && `बिल के भुगतान: ${payments}। ये आयात नहीं होते।`,

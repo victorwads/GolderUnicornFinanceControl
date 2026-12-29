@@ -87,6 +87,8 @@ const es: FinanceModuleTranslation = {
     importOfxSignByType: "Este archivo no usa signo: las compras y los créditos se separaron por el tipo que informó el banco.",
     importOfxCredit: "Crédito o reembolso",
     importOfxPayment: "Pago de factura",
+    importOfxPurchases: "Compras",
+    importOfxRefunds: "Reembolsos",
     importOfxCreditsNotice: (credits, payments) => [
       credits > 0 && `Créditos encontrados: ${credits}. Vienen sin marcar; marque solo los reembolsos, que reducen la factura.`,
       payments > 0 && `Pagos de factura: ${payments}. No se importan.`,
