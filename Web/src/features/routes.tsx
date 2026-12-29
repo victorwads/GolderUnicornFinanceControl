@@ -24,6 +24,7 @@ import HomePage from '@pages/core/Home.page';
 import TimelinePage from '@pages/core/Timeline.page';
 import TimelineImportPage from '@pages/core/TimelineImport.page';
 import CategoryReviewPage from '@pages/transactions/CategoryReview.page';
+import SpendingPage from '@pages/spending/Spending.page';
 import CreateRecurrentPage from '@pages/transactions/CreateRecurrent.page';
 import RecurrentsListPage from '@pages/transactions/RecurrentsList.page';
 import InvoicesListPage from '@pages/transactions/InvoicesList.page';
@@ -51,6 +52,7 @@ const privateRouterRoutes = [
       { path: 'timeline/filters', element: <TimelinePage /> },
       { path: 'timeline/import', element: <TimelineImportPage /> },
       { path: 'timeline/uncategorized', element: <CategoryReviewPage /> },
+      { path: 'spending', element: <SpendingPage /> },
       {
         path: 'timeline',
         element: (

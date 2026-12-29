@@ -94,7 +94,7 @@ describe('BalanceService', () => {
     expect(other.entriesRepo.loaded.size).toBe(0);
   });
 
-  it('when the month turns, reads again only the month that closed', async () => {
+  it.each([true, false])('when the month turns, reads again only what the server does not confirm (confirmed: %s)', async (isConfirmed) => {
     const june = entry('a', 7, new Date(2026, 5, 3));
     const july = entry('a', 9, new Date(2026, 6, 1));
     const context = setup({ entries: [...history(), june] });
@@ -102,9 +102,10 @@ describe('BalanceService', () => {
     context.entries.push(july);
     context.store.change([july]);
     context.entriesRepo.serverReads = [];
+    context.entriesRepo.confirmsLocal = isConfirmed;
     const now = new Date(2026, 6, 2);
     expectDirect(context, (await context.load(now, now)).accounts, now);
-    expect(new Set(context.entriesRepo.serverReads)).toEqual(new Set([june]));
+    expect(context.entriesRepo.serverReads).toEqual(isConfirmed ? [] : [june]);
     expect(context.store.balances.a['2026-06'].units).toBe(context.direct('a', NOW) * 1000);
   });
 

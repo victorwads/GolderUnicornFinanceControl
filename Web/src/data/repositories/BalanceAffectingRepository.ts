@@ -18,6 +18,8 @@ const CREATION_MS = 60_000;
  */
 export default abstract class BalanceAffectingRepository<Model extends DocumentModel> extends PeriodRepository<Model> {
   private balances?: BalanceSnapshotsRepository;
+  /** Documents changed over the version of the listener, without asking the server. */
+  private trusted = new Set<string>();
 
   /** Fields that change the balance. Writes without them do not affect it. */
   protected abstract readonly balanceFields: string[];
@@ -143,6 +145,14 @@ export default abstract class BalanceAffectingRepository<Model extends DocumentM
     this.balances?.notifyChanges([...keys]);
   }
 
+  /**
+   * The listener said this device was up to date, but the server did not answer: the connection
+   * was already lost, and another device may change the document before this gets there.
+   */
+  protected override onPending(ids: string[]): void {
+    if (ids.some((id) => this.trusted.has(id))) this.balances?.discardAll();
+  }
+
   protected override onRelatedRefused(): void {
     this.balances?.onRefused();
   }
@@ -178,7 +188,10 @@ export default abstract class BalanceAffectingRepository<Model extends DocumentM
     if (this.createdIds.has(id) && (!local || local.isPending)) return local?.model;
     // The listener keeps this device up to date
     if (this.isConfirmed()) {
-      if (local) return local.model;
+      if (local) {
+        this.trusted.add(id);
+        return local.model;
+      }
       if (this.hasAllLocally()) return undefined;
     }
     if (navigator.onLine === false || lookups.remaining === 0) return null;

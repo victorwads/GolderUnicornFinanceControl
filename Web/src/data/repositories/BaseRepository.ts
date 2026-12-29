@@ -117,7 +117,8 @@ export default abstract class BaseRepository<Model extends DocumentModel> {
 
   /** Whether the listener is connected, even with local changes waiting to be sent. */
   protected isConfirmed(): boolean {
-    return !!this.unsubscribeSnapshot && this.listenerState.confirmed;
+    // The listener takes a while to notice that the connection was lost
+    return !isOffline() && !!this.unsubscribeSnapshot && this.listenerState.confirmed;
   }
 
   /** Reads a document of the persistent cache, which may not be in memory. */
@@ -412,6 +413,7 @@ export default abstract class BaseRepository<Model extends DocumentModel> {
     try {
       const state = await Promise.race([write.then((): WriteState => "synced"), timeout]);
       if (state === "pending") {
+        this.onPending(ids);
         write.catch(async (error) => {
           console.error(`Queued write rejected in ${this.collectionName}: `, error);
           for (const id of ids) await this.refreshFromLocal(id);
@@ -570,6 +572,9 @@ export default abstract class BaseRepository<Model extends DocumentModel> {
    * what was computed in between may have only part of the change.
    */
   protected onRelatedChange(_keys: Set<string>): void { }
+
+  /** The server did not confirm these documents: the change may only get there much later. */
+  protected onPending(_ids: string[]): void { }
 
   /** The server took the change but refused the related documents. */
   protected onRelatedRefused(): void { }

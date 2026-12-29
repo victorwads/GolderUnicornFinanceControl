@@ -65,14 +65,17 @@ interface Candidate<M> {
  */
 async function prepareRanking<M>(domain: string, query: string, publicList?: Candidate<M>[]) {
   const words = new Similarity<Candidate<M>>(({ text }) => text);
-  const blend = await prepareMeaningSearch(domain, query, publicList);
-  return (candidates: Candidate<M>[]): BlendedMatch<M>[] =>
-    blend(words.rank(query, candidates), candidates).map((match) => ({ ...match, item: match.item.item }));
+  const meaning = await prepareMeaningSearch(domain, query, publicList);
+  return {
+    rank: (candidates: Candidate<M>[]): BlendedMatch<M>[] =>
+      meaning.blend(words.rank(query, candidates), candidates).map((match) => ({ ...match, item: match.item.item })),
+    isWithoutMeaning: meaning.isWithoutMeaning,
+  };
 }
 
 /** For the short public lists of the app, always whole. */
 export async function rankCandidates<M>(domain: string, query: string, candidates: Candidate<M>[]): Promise<BlendedMatch<M>[]> {
-  return (await prepareRanking(domain, query, candidates))(candidates);
+  return (await prepareRanking(domain, query, candidates)).rank(candidates);
 }
 
 const FILTER_FACET: Partial<Record<keyof SearchParams, keyof SearchFacets>> = {
@@ -108,7 +111,7 @@ export async function searchDomain<M extends DocumentModel>(
   }
 
   const limit = Math.min(MAX_RESULTS, Math.max(1, Math.round(Number(params.limit) || DEFAULT_RESULTS)));
-  const rank = query ? await prepareRanking<M>(source.domain, query) : null;
+  const ranking = query ? await prepareRanking<M>(source.domain, query) : null;
   const dateOf = ({ item }: { item: M }) => source.facets?.(item).date?.getTime() || 0;
   const best = (rows: BlendedMatch<M>[], count: number) => rows
     .sort((a, b) => b.score - a.score || dateOf(b) - dateOf(a))
@@ -126,8 +129,8 @@ export async function searchDomain<M extends DocumentModel>(
     candidateCount += candidates.length;
     if (fewCandidates.length <= DEFAULT_RESULTS) fewCandidates.push(...candidates.slice(0, DEFAULT_RESULTS + 1));
 
-    const rows: BlendedMatch<M>[] = rank
-      ? rank(candidates.map((item) => ({ id: item.id, text: source.text(item).filter(Boolean).join(" "), item })))
+    const rows: BlendedMatch<M>[] = ranking
+      ? ranking.rank(candidates.map((item) => ({ id: item.id, text: source.text(item).filter(Boolean).join(" "), item })))
       : candidates.map((item) => ({ item, score: 1, textScore: 1, matchedBy: "text" }));
     const words = rows.filter(({ matchedBy }) => matchedBy === "text");
     wordCount += words.length;
@@ -142,6 +145,9 @@ export async function searchDomain<M extends DocumentModel>(
   const unchecked = coverage.complete ? null
     : `Only the history on this device was checked. Not checked: ${describeMissing(coverage)}.`;
   const found = wordCount + byMeaning.length;
+  const withoutMeaning = candidateCount > 0 && ranking?.isWithoutMeaning()
+    ? ["Without meaning: the search by meaning was not ready, so some or all records were compared by words only. A better match may be missing: never change or delete one of these without asking the user which record it is."]
+    : [];
   if (!found && unchecked) {
     return {
       success: false,
@@ -154,13 +160,14 @@ export async function searchDomain<M extends DocumentModel>(
     return {
       success: true,
       result: fewCandidates.map(source.toResult),
-      notice: `Nothing matches "${query}". These are all the available records; use one only if it is clearly what the user meant, otherwise ask.`,
+      notice: [`Nothing matches "${query}". These are all the available records; use one only if it is clearly what the user meant, otherwise ask.`, ...withoutMeaning].join(" "),
     };
   }
 
   const shown = best([...byWords, ...byMeaning], limit);
   const shownByMeaning = shown.filter(({ matchedBy }) => matchedBy === "meaning").map(({ item }) => item.id);
   const notices = [
+    ...withoutMeaning,
     ...(unchecked ? [`${unchecked} There may be other matches there: say so, and offer ${DOWNLOAD_HISTORY} if it matters.`] : []),
     ...(found > limit ? [`Showing ${limit} of ${unchecked ? "at least " : ""}${found} matches. Use filters or a higher limit to see the others.`] : []),
     // Counted by the words alone, so that a match by meaning never hides an ambiguity

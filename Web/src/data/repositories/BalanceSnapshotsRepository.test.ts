@@ -44,6 +44,7 @@ const validMonths = async () => Object.keys((await open()).months).sort();
 const saveBoth = async () => balances.save(await open(), { [JANUARY]: 1, [MAY]: 2 });
 
 async function start() {
+  balances?.stop();
   entries = new AccountTransactionsRepository();
   invoices = new CreditCardInvoicesRepository();
   balances = new BalanceSnapshotsRepository("u", encryptor);
@@ -69,7 +70,7 @@ beforeEach(async () => {
   vi.spyOn(console, "error").mockImplementation(() => {});
   await start();
 });
-afterEach(() => { vi.useRealTimers(); vi.restoreAllMocks(); });
+afterEach(() => { balances.stop(); vi.useRealTimers(); vi.restoreAllMocks(); });
 
 describe("monthly balances", () => {
   it("returns what was saved, encrypted on the server", async () => {
@@ -286,6 +287,42 @@ describe("monthly balances", () => {
     expect(changes()).toMatchObject({ "2026-06": 2 });
   });
 
+  it("does not trust the listener right after the connection was lost", async () => {
+    await entries.saveAll([entry("x", "2026-03-10")]);
+    await settle();
+    // The listener was not told yet
+    fake.online = false;
+    Object.defineProperty(navigator, "onLine", { value: false, configurable: true });
+    await entries.set({ id: "x", value: 150 }, true);
+    fake.goOnline();
+    expect(changes("_all")).toEqual({ "0000-00": 1 });
+  });
+
+  it("discards everything when the server does not answer to a change over a known version", async () => {
+    await entries.saveAll([entry("x", "2026-03-10")]);
+    await settle();
+    // The browser still says it is connected
+    fake.online = false;
+    vi.useRealTimers();
+    vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"], now: new Date("2026-07-20T12:00:00") });
+    /** Encryption takes real time, so the wait of the write starts at an unknown moment. */
+    const pass = async <T,>(write: Promise<T>): Promise<T> => {
+      let isDone = false;
+      void write.finally(() => { isDone = true; });
+      while (!isDone) {
+        await new Promise((resolve) => setImmediate(resolve));
+        await vi.advanceTimersByTimeAsync(500);
+      }
+      return write;
+    };
+    const created = entries.saveAll([{ ...entry("", "2026-06-10"), id: entries.newId() }]);
+    await expect(pass(created)).resolves.toBe("pending");
+    expect(fake.local.get("Users/u/BalanceSnapshots/_all")).toBeUndefined();
+    await pass(entries.set({ id: "x", value: 150 }, true));
+    fake.goOnline();
+    expect(changes("_all")).toEqual({ "0000-00": 1 });
+  });
+
   it("asks the server for the previous version when no screen is listening", async () => {
     await entries.saveAll([entry("x", "2026-03-10")]);
     const { server, local } = fake;
@@ -323,6 +360,20 @@ describe("monthly balances", () => {
     expect(entries.getCache()).toHaveLength(3);
   });
 
+  it("stops following its changes when the account is left", async () => {
+    const listener = vi.fn();
+    balances.addCountListener(listener);
+    // The listener never tells the new counters, so it would wait for them
+    await entries.saveAll([{ ...entry("", "2026-07-02"), id: entries.newId() }]);
+    const read = vi.spyOn(balances, "getChangeCount");
+    balances.stop();
+    await new Promise((resolve) => setTimeout(resolve, 120));
+    read.mockClear();
+    await new Promise((resolve) => setTimeout(resolve, 120));
+    expect(read).not.toHaveBeenCalled();
+    expect(listener).not.toHaveBeenCalled();
+  });
+
   it("identifies the entries a balance comes from, before and after each batch", async () => {
     const seen = new Set<string>();
     const january = balances.getRevision("a", "2026-01");
@@ -351,10 +402,10 @@ describe("monthly balances", () => {
     const now = new Date();
     fake.remoteSet("Users/u/AccountsRegistries/remote", await encryptor.encrypt({ ...entry("remote", "2026-02-10"), _createdAt: now, _updatedAt: now }));
     await settle();
-    expect(listener).toHaveBeenCalledWith([{ accountId: "a", month: "2026-02" }]);
+    await vi.waitFor(() => expect(listener).toHaveBeenCalledWith([{ accountId: "a", month: "2026-02" }]));
     fake.remoteSet("Users/u/AccountsRegistries/old", await encryptor.encrypt({ ...entry("old", "2026-02-10"), _createdAt: new Date(2020, 1), _updatedAt: now }));
     await settle();
-    expect(listener).toHaveBeenLastCalledWith(null);
+    await vi.waitFor(() => expect(listener).toHaveBeenLastCalledWith(null));
   });
 
   it("discards everything when the previous version cannot be known", async () => {

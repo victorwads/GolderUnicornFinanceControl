@@ -1,9 +1,22 @@
 import { blendMeaning, wordMatches, type BlendedMatch, type TextMatch } from '../models/meaningBlend';
 import type { RankableDocument } from '../models/types';
-import { getSemanticSearch, startSemanticSearch } from './semanticSearchSession';
+import { getSemanticSearch, hasMeaning, openForSearch } from './semanticSearchSession';
 
 /** Adds the matches by meaning to the word matches of one part of the candidates. */
 export type MeaningBlender = <C extends RankableDocument>(textMatches: TextMatch<C>[], candidates: C[]) => BlendedMatch<C>[];
+
+export interface MeaningSearch {
+  blend: MeaningBlender;
+  /**
+   * True when the user turned the search by meaning on and, even so, some record was
+   * compared by words only. Ask after ranking every part.
+   */
+  isWithoutMeaning(): boolean;
+}
+
+function wordsOnly(isExpected: boolean): MeaningSearch {
+  return { blend: wordMatches, isWithoutMeaning: () => isExpected };
+}
 
 /**
  * Reads the meaning of the query once, so that a long list can then be ranked in parts.
@@ -15,19 +28,30 @@ export async function prepareMeaningSearch(
   domain: string,
   query: string,
   publicList?: RankableDocument[],
-): Promise<MeaningBlender> {
+): Promise<MeaningSearch> {
+  let isExpected = false;
   try {
     const engine = getSemanticSearch();
-    if (!engine) return wordMatches;
-    void startSemanticSearch();
+    if (!engine) return wordsOnly(false);
+    isExpected = hasMeaning(domain);
+    await openForSearch(domain);
     const collection = engine.collection(domain);
     if (publicList) void collection.sync(publicList.map(({ id, text }) => ({ id, text })));
 
     const relevanceOf = await collection.prepareQuery(query);
-    if (!relevanceOf) return wordMatches;
-    return (textMatches, candidates) => blendMeaning(textMatches, candidates, relevanceOf);
+    if (!relevanceOf) return wordsOnly(isExpected);
+    let isMissingSome = false;
+    const relevanceOrNone = (id: string) => {
+      const relevance = relevanceOf(id);
+      if (relevance === undefined) isMissingSome = true;
+      return relevance ?? 0;
+    };
+    return {
+      blend: (textMatches, candidates) => blendMeaning(textMatches, candidates, relevanceOrNone),
+      isWithoutMeaning: () => isExpected && isMissingSome,
+    };
   } catch (error) {
     console.warn('Search by meaning failed, using words only', error);
-    return wordMatches;
+    return wordsOnly(isExpected);
   }
 }

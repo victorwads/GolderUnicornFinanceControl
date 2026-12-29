@@ -322,6 +322,31 @@ export default interface FinanceModuleTranslation extends Translation {
     badge: string;
     hint: string;
   };
+  spending: {
+    title: string;
+    back: string;
+    viewLabel: string;
+    month: string;
+    year: string;
+    total: string;
+    income: string;
+    unpaidExpense: string;
+    unpaidIncome: string;
+    uncategorized: string;
+    deletedCategory: string;
+    direct: (category: string) => string;
+    refunded: string;
+    empty: string;
+    timelineNote: string;
+    yearHint: string;
+    calculateYear: string;
+    incomplete: string;
+    incompleteOffline: string;
+    offline: string;
+    error: string;
+    retry: string;
+    openCategory: (category: string, value: string, share: string) => string;
+  };
   formSave: {
     errorTitle: string;
     errorText: string;

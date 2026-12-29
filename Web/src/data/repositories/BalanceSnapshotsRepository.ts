@@ -215,6 +215,15 @@ export default class BalanceSnapshotsRepository {
     await batch.commit();
   }
 
+  /** Of every account. Stays in the queue after the changes already there. */
+  public discardAll(): void {
+    this.notifyChanges([UNKNOWN_CHANGE]);
+    if (!this.canInvalidate()) return;
+    const batch = writeBatch(this.db);
+    this.addInvalidation(batch, new Set([UNKNOWN_CHANGE]));
+    batch.commit().catch((error) => console.error("Could not discard the monthly balances", error));
+  }
+
   /**
    * Whether the server accepts this collection: a refusal would take the entry of the same
    * batch with it, and offline that only shows up later. The answer is remembered. While
@@ -314,12 +323,15 @@ export default class BalanceSnapshotsRepository {
 
   private async tellOwnChanges(months: string[], before: Map<string, string | null>): Promise<void> {
     const deadline = Date.now() + OWN_CHANGE_TIMEOUT_MS;
+    // Runs after the write resolved: the account may be left meanwhile
+    const isRunning = () => this.unsubscribe !== undefined;
     for (const [month, previous] of before) {
       if (previous === null) continue;
       const [count, ...others] = previous.split("+");
       const expected = [Number(count) + months.filter((item) => item === month).length, ...others].join("+");
       // The listener tells the new counters a little after the write is confirmed
-      while (this.getChangeCount(month) !== expected && Date.now() < deadline && !isOffline()) await sleep(POLL_MS);
+      while (isRunning() && this.getChangeCount(month) !== expected && Date.now() < deadline && !isOffline()) await sleep(POLL_MS);
+      if (!isRunning()) return;
       if (this.getChangeCount(month) === expected) this.countListeners.forEach((listener) => listener(month, previous, expected));
     }
   }

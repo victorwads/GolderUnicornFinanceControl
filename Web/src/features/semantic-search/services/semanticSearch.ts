@@ -138,20 +138,26 @@ export class SemanticCollection<T extends RankableDocument = RankableDocument> {
     return run;
   }
 
+  /** Resolves when the work asked so far is over: stored vectors read and missing ones created. */
+  async settled(): Promise<void> {
+    await this.work;
+  }
+
   /**
-   * Embeds the query and returns how related each document is, from 0 to 1. Documents
-   * without a vector count as 0; null means that the model could not answer in time.
+   * Embeds the query and returns how related each document is, from 0 to 1, or undefined
+   * for a document without a vector. Null means that the model is not able to answer now.
    */
-  async prepareQuery(query: string, timeoutMs = QUERY_TIMEOUT_MS): Promise<((id: string) => number) | null> {
+  async prepareQuery(query: string, timeoutMs = QUERY_TIMEOUT_MS): Promise<((id: string) => number | undefined) | null> {
     const canUseVectors = Boolean(query.trim()) && this.vectors.size > 0
-      && this.context.isModelRequested() && !this.context.isClosed();
+      && this.context.isModelRequested() && !this.context.isClosed()
+      && this.context.embedder.status.state === 'ready';
     if (!canUseVectors) return null;
     const embedded = await withTimeout(this.context.embedder.embed([query], 'query'), timeoutMs);
     const queryVector = embedded?.[0];
     if (!queryVector) return null;
     return (id) => {
       const vector = this.currentVector(id);
-      return vector ? relevanceOf(cosineSimilarity(queryVector, vector)) : 0;
+      return vector && relevanceOf(cosineSimilarity(queryVector, vector));
     };
   }
 

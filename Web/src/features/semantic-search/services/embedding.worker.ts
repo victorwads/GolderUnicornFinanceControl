@@ -77,6 +77,11 @@ async function load(): Promise<void> {
   // Served by the app itself: the library default would run code from a public CDN next to decrypted text.
   env.backends.onnx.wasm!.wasmPaths = { mjs: runtimeLoaderUrl, wasm: runtimeBinaryUrl };
   env.useWasmCache = import.meta.env.PROD;
+  // The library asks for the size of this file before loading and never reads it
+  const download = env.fetch;
+  env.fetch = (input, init) => String(input).endsWith('/generation_config.json')
+    ? Promise.resolve(new Response(null, { status: 404 }))
+    : download(input, init);
 
   const { repo, revision, dtype } = EMBEDDING_MODEL;
   const options = { revision, progress_callback: createProgressReporter() };
@@ -88,7 +93,9 @@ async function load(): Promise<void> {
   await watchGpu();
   await embed(['aquecimento']);
   // Everything is in memory now. Texts and vectors have no reason to use the network.
-  scope.fetch = () => Promise.reject(new Error('Network access is disabled in the embedding worker'));
+  const refuse = () => Promise.reject(new Error('Network access is disabled in the embedding worker'));
+  scope.fetch = refuse;
+  env.fetch = refuse;
   scope.postMessage({ type: 'ready', loadMs: performance.now() - start });
 }
 

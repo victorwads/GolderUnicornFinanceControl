@@ -75,7 +75,7 @@ describe('SemanticSearch', () => {
     await collection.reindex();
     expect(embedder.embedded).toHaveLength(2);
     const relevanceOf = (await collection.prepareQuery('conta de luz'))!;
-    expect(['power', 'market', 'unknown'].map(relevanceOf)).toEqual([1, 0, 0]);
+    expect(['power', 'market', 'unknown'].map(relevanceOf)).toEqual([1, 0, undefined]);
   });
 
   it('embeds only new and changed documents and deletes missing ones', async () => {

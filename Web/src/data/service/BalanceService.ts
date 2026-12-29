@@ -9,7 +9,7 @@ const toUnits = (value: number) => Math.round(value * PRECISION);
 const SETTLE_MS = 50;
 
 export type DateRange = { start: Date; end: Date };
-/** `confirmed`: read from the server, so it can be used to save a balance. */
+/** `confirmed`: the same as on the server, by its change counters or read from it now: a balance can be saved. */
 export type LoadResult = { complete: boolean; confirmed: boolean };
 
 /** A collection that is loaded by period. Its memory cache has at least the periods held. */
@@ -217,7 +217,8 @@ export class BalanceService {
 
     const release = this.hold({ start: this.startOf(start), end: this.endOf(month) });
     try {
-      const closed = await this.loadMonths(start, lastToSave, canSave);
+      let closed = await this.loadMonths(start, lastToSave, false);
+      if (canSave && closed.complete && !closed.confirmed) closed = await this.confirmMonths(start, lastToSave);
       const open = await this.loadMonths(lastToSave.key < start.key ? start : lastToSave.plusOneMonth(), month, false);
       const totals = new MonthTotals(this.period);
       this.entries.getCache().forEach((entry) => totals.add(entryEffect(entry)));
@@ -332,7 +333,7 @@ export class BalanceService {
     return month && { month, units: months[month]! };
   }
 
-  /** @param fresh asks the server again, for months that will be saved. */
+  /** @param fresh asks the server again, even for what is already on this device. */
   private async loadMonths(first: Month, last: Month, fresh: boolean): Promise<LoadResult> {
     if (first.key > last.key) return { complete: true, confirmed: true };
     const range = { start: this.startOf(first), end: this.endOf(last) };
@@ -340,6 +341,16 @@ export class BalanceService {
       this.entries.loadPeriod(range, { fresh }),
       this.invoices.loadPeriod(range, { fresh }),
     ]));
+  }
+
+  /** Only the months the server did not confirm yet are read again, which costs one read per entry. */
+  private async confirmMonths(first: Month, last: Month): Promise<LoadResult> {
+    const months: Month[] = [];
+    for (let month = first; month.key <= last.key; month = month.plusOneMonth()) months.push(month);
+    return join(await Promise.all(months.map(async (month) => {
+      const result = await this.loadMonths(month, month, false);
+      return result.confirmed ? result : this.loadMonths(month, month, true);
+    })));
   }
 
   private hold(range: DateRange): () => void {

@@ -148,6 +148,28 @@ describe('reads of the screens, with the real repositories', () => {
     expect(received('AccountsRegistries')).toHaveLength(3);
   }, 20_000);
 
+  it('editing a past month does not read again the months after it', async () => {
+    const home = await openHome();
+    await waitFor(() => expect(savedMonths().length).toBeGreaterThanOrEqual(MONTHS - 1));
+    await waitFor(() => expect(getBalanceSnapshots().getChangeCount('2026-07')).not.toBeNull());
+    const reads: number[] = [];
+    const getDocs = fake.api.getDocs;
+    (fake.api as any).getDocs = async (ref: any) => {
+      const snap = await getDocs(ref);
+      if (LARGE.some((collection) => ref.path.endsWith(`/${collection}`))) reads.push(snap.docs.length);
+      return snap;
+    };
+    await act(async () => {
+      await getRepositories().accountTransactions.set({ id: 'a11', value: 20.1 } as any, true);
+    });
+    await waitFor(() => expect(home.result.current.totalBalance).toBeCloseTo(A + B + 10, 3));
+    // Saved again, so that the next opening starts from the last closed month
+    await waitFor(() => expect(savedMonths()).toContain('2026-06'), { timeout: 5000 });
+    await new Promise((resolve) => setTimeout(resolve, 300));
+    expect(reads.reduce((sum, count) => sum + count, 0)).toBe(0);
+    home.unmount();
+  }, 20_000);
+
   it('opening the app again, later, does not read or listen to the history', async () => {
     const first = await openHome();
     await waitFor(() => expect(savedMonths().length).toBeGreaterThanOrEqual(MONTHS - 1));

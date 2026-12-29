@@ -9,12 +9,21 @@ import {
 import type { Category } from "@models";
 import getRepositories, { waitUntilReady } from "@repositories";
 import { getServices } from "@services";
-import { Month, type MonthKey } from "@utils/FinancialMonthPeriod";
+import FinancialMonthPeriod, { Month, type MonthKey } from "@utils/FinancialMonthPeriod";
 import { toDateInputValue } from "@utils/LocalDate";
 
 type View = SpendingViewModel["view"];
 
 const FALLBACK_COLOR = "#64748b";
+
+/** The repositories may not be there yet when the address is opened directly. */
+function getPeriod(): FinancialMonthPeriod {
+  try {
+    return getServices().timeline.period;
+  } catch {
+    return new FinancialMonthPeriod();
+  }
+}
 
 /** Months of a year up to the current one; later ones have nothing spent yet. */
 function monthsOfYear(year: number, current: Month): MonthKey[] {
@@ -46,7 +55,7 @@ export function useSpendingModel(): SpendingViewModel {
   const navigate = useNavigate();
   const [searchParams, setSearchParams] = useSearchParams();
   const view: View = searchParams.get("view") === "year" ? "year" : "month";
-  const [period] = useState(() => getServices().timeline.period);
+  const period = getPeriod();
   const currentMonth = period.getMonthForDate(new Date());
   const month = Month.fromKey((searchParams.get("month") || currentMonth.key) as MonthKey);
   const year = Number(searchParams.get("year")) || currentMonth.year;
@@ -61,9 +70,10 @@ export function useSpendingModel(): SpendingViewModel {
     const current = ++request.current;
     setStatus("loading");
     try {
+      // Never the whole collections of entries: each month reads its own
       await waitUntilReady("categories");
-      const source = entriesMonthSource(getRepositories(), period);
-      const months = view === "month" ? [key as MonthKey] : monthsOfYear(Number(key), period.getMonthForDate(new Date()));
+      const source = entriesMonthSource(getRepositories(), getPeriod());
+      const months = view === "month" ? [key as MonthKey] : monthsOfYear(Number(key), getPeriod().getMonthForDate(new Date()));
       let total: MonthResult = { spending: emptySpending(), complete: true };
       // One month at a time: later each one comes from its saved consolidation
       for (const monthKey of months) {
@@ -77,7 +87,7 @@ export function useSpendingModel(): SpendingViewModel {
       console.error("Could not add up the spending", error);
       if (request.current === current) setStatus("error");
     }
-  }, [key, period, view]);
+  }, [key, view]);
 
   useEffect(() => {
     if (view === "month") {

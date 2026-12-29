@@ -1,8 +1,9 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 const app = vi.hoisted(() => ({ uid: 'user' as string | null, secret: true, repositories: {} as Record<string, unknown> }));
 const embedders = vi.hoisted(() => [] as { status: unknown; embedded: string[] }[]);
 const gpu = vi.hoisted(() => ({ isCompatible: true }));
+const model = vi.hoisted(() => ({ isDownloaded: true, opening: Promise.resolve() }));
 const removeModel = vi.hoisted(() => vi.fn(async () => undefined));
 vi.mock('@configs', () => ({ getCurrentUser: () => (app.uid ? { uid: app.uid } : null) }));
 vi.mock('@repositories', () => ({
@@ -10,7 +11,7 @@ vi.mock('@repositories', () => ({
   getCurrentRepositoryUserId: () => app.uid,
   CryptoPassRepository: { getSyncHash: () => (app.secret ? { hex: '00', buffer: new Uint8Array(32).buffer } : null) },
 }));
-vi.mock('./modelCache', () => ({ deleteDownloadedModel: removeModel }));
+vi.mock('./modelCache', () => ({ deleteDownloadedModel: removeModel, isModelDownloaded: async () => model.isDownloaded }));
 vi.mock('./webGpu', () => ({ canRunModel: async () => gpu.isCompatible }));
 vi.mock('./workerEmbedder', () => ({
   WorkerEmbedder: class {
@@ -19,7 +20,10 @@ vi.mock('./workerEmbedder', () => ({
     embedded: string[] = [];
     constructor() { embedders.push(this); }
     subscribe() { return () => undefined; }
-    async load() { this.status = { state: 'ready', loadMs: 1 }; }
+    async load() {
+      await model.opening;
+      this.status = { state: 'ready', loadMs: 1 };
+    }
     async embed(texts: string[]) {
       this.embedded.push(...texts);
       return texts.map(() => new Float32Array([1]));
@@ -30,18 +34,31 @@ vi.mock('./workerEmbedder', () => ({
 
 import { ProjectStorage } from '@utils/ProjectStorage';
 import { clearSemanticSearch } from './semanticSearch';
+import { semanticSearchPreferences } from './semanticSearchPreferences';
 import {
-  acceptSemanticSearch, getSemanticSearch, getSemanticSearchState, removeSemanticSearch, setIndexingPaused, startSemanticSearch,
+  acceptSemanticSearch, getSemanticSearch, getSemanticSearchState, openForSearch, removeSemanticSearch, setIndexingPaused,
+  startSemanticSearch,
 } from './semanticSearchSession';
 
-const repository = (items: object[], loading: Promise<void> = Promise.resolve()) => ({
-  waitUntilReady: () => loading,
-  getCache: () => items,
-});
+const repository = (items: object[], loading: Promise<void> = Promise.resolve()) => {
+  const listeners: (() => void)[] = [];
+  return {
+    waitUntilReady: () => loading,
+    getCache: () => items,
+    addUpdatedEventListenner: (listener: () => void) => {
+      listeners.push(listener);
+      return () => undefined;
+    },
+    change(index: number, item: object) {
+      items[index] = item;
+      listeners.forEach((listener) => listener());
+    },
+  };
+};
 const history = (stored: object[], changes: { items?: object[]; deletedIds?: string[] } = {}, complete = true) => ({
   getChangesSince: vi.fn(async (_since: Date) => ({ items: [], deletedIds: [], ...changes })),
-  walkLocal: vi.fn(async (_options: object, visit: (items: object[]) => void) => {
-    stored.forEach((item) => visit([item]));
+  walkLocal: vi.fn(async (_options: object, visit: (items: object[]) => unknown) => {
+    for (const item of stored) await visit([item]);
     return { complete, confirmed: false, missing: [] };
   }),
 });
@@ -51,6 +68,8 @@ beforeEach(async () => {
   ProjectStorage.clear();
   embedders.length = 0;
   gpu.isCompatible = true;
+  model.isDownloaded = true;
+  model.opening = Promise.resolve();
   app.uid = 'user';
   app.secret = true;
   app.repositories = {
@@ -138,6 +157,83 @@ describe('semantic search session', () => {
     expect(embedders).toHaveLength(1);
     expect(await acceptSemanticSearch()).toBe(true);
     expect(embedders).toHaveLength(2);
+  });
+
+  it('reads the old entries again when a category is renamed, without a new search', async () => {
+    const categories = repository([{ id: 'home', name: 'Moradia' }]);
+    app.repositories.categories = categories;
+    const entries = history([{ id: 'old', description: 'ENEL', categoryId: 'home' }]);
+    app.repositories.accountTransactions = entries;
+    await acceptSemanticSearch();
+    await vi.waitFor(() => expect(getSemanticSearchState()).toMatchObject({ indexed: 3, total: 3 }));
+
+    categories.change(0, { id: 'home', name: 'Casa' });
+    await vi.waitFor(() => expect(embedders[0].embedded.some((text) => text.startsWith('ENEL | Casa'))).toBe(true));
+    expect(entries.walkLocal).toHaveBeenCalledTimes(2);
+
+    // A change that keeps the names costs nothing
+    categories.change(0, { id: 'home', name: 'Casa' });
+    await startSemanticSearch();
+    await vi.waitFor(() => expect(entries.getChangesSince).toHaveBeenCalledOnce());
+    expect(entries.walkLocal).toHaveBeenCalledTimes(2);
+  });
+
+  describe('first search', () => {
+    let open = () => undefined as void;
+    beforeEach(() => {
+      model.opening = new Promise<void>((resolve) => { open = resolve; });
+      // Accepted before this session: nothing is loaded yet
+      semanticSearchPreferences.setAccepted(true);
+    });
+    afterEach(() => { vi.useRealTimers(); });
+    const track = (promise: Promise<void>) => {
+      const state = { isDone: false };
+      void promise.then(() => { state.isDone = true; });
+      return state;
+    };
+
+    it('waits for the model and the index', async () => {
+      const first = track(openForSearch('categories'));
+      const second = track(openForSearch('categories'));
+      await new Promise((resolve) => setTimeout(resolve, 10));
+      expect([first.isDone, second.isDone]).toEqual([false, false]);
+      open();
+      await vi.waitFor(() => expect([first.isDone, second.isDone]).toEqual([true, true]));
+      expect(embedders[0].embedded).toContain('Moradia');
+    });
+
+    it('gives up after five seconds, and only the first one waits', async () => {
+      vi.useFakeTimers();
+      const first = track(openForSearch('categories'));
+      await vi.advanceTimersByTimeAsync(4999);
+      expect(first.isDone).toBe(false);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(first.isDone).toBe(true);
+      const later = track(openForSearch('categories'));
+      await vi.advanceTimersByTimeAsync(0);
+      expect(later.isDone).toBe(true);
+    });
+
+    it('does not wait for domains without meaning, or for a download', async () => {
+      await openForSearch('banks');
+      model.isDownloaded = false;
+      await openForSearch('categories');
+      expect(embedders).toHaveLength(1);
+    });
+
+    it('does not try to open offline a model that is not on the device', async () => {
+      model.isDownloaded = false;
+      const offline = vi.spyOn(navigator, 'onLine', 'get').mockReturnValue(false);
+      await openForSearch('categories');
+      expect(embedders[0].status).toEqual({ state: 'idle' });
+      offline.mockRestore();
+    });
+
+    it('does nothing while the feature is off', async () => {
+      semanticSearchPreferences.setAccepted(false);
+      await openForSearch('categories');
+      expect(embedders).toHaveLength(0);
+    });
   });
 
   it('remembers the pause and forgets everything on removal', async () => {

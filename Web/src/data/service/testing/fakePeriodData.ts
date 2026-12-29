@@ -12,6 +12,8 @@ export class FakePeriodRepository<Model extends DocumentModel> implements Period
   /** Documents that were in memory at some moment. */
   loaded = new Set<Model>();
   walks = 0;
+  /** Whether the change counters tell that what is on the device is the same as on the server. */
+  confirmsLocal = true;
   online = true;
   private downloaded: DateRange[] = [];
   private held = new Set<DateRange>();
@@ -40,7 +42,7 @@ export class FakePeriodRepository<Model extends DocumentModel> implements Period
     }
     await new Promise((resolve) => setTimeout(resolve));
     this.fill(range);
-    return { complete: true, confirmed: fresh || !isLocal };
+    return { complete: true, confirmed: fresh || !isLocal || this.confirmsLocal };
   };
   walk = async (options: { signal?: AbortSignal }, visit: (items: Model[]) => void | false | Promise<void | false>): Promise<LoadResult> => {
     this.walks++;
