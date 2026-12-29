@@ -148,26 +148,29 @@ export default class BalanceSnapshotsRepository {
     const isWaiting = () => (!this.documents || (!this.isLive() && !isOffline())) && !this.denied && Date.now() < deadline;
     while (isWaiting()) await sleep(POLL_MS);
 
+    const decoded = await Promise.all(accountIds.map(async (accountId) => (
+      Promise.all(Object.values(this.getDocument(accountId).balances ?? {}).map((text) => this.decode(text)))
+    )));
+
+    // Decrypting takes a while: from here on nothing may wait, or a counter that arrives in the
+    // middle would be compared with the document of before it
     const config = readLocalFinancialMonth();
     // The months of the entries on this device have other limits
     const isSameZone = config.timeZone === deviceTimeZone();
     const canSave = isSameZone && this.isLive() && !isOffline();
+    const canUse = isSameZone && !ProjectStorage.get(this.missedKey);
     const all = this.getDocument(ALL_ACCOUNTS);
-
-    return new Map(await Promise.all(accountIds.map(async (accountId) => {
+    return new Map(accountIds.map((accountId, index) => {
       const document = this.getDocument(accountId);
       const months: Record<string, number> = {};
-      if (isSameZone && !ProjectStorage.get(this.missedKey)) {
-        const saved = await Promise.all(Object.values(document.balances ?? {}).map((text) => this.decode(text)));
-        for (const balance of saved) {
-          if (balance && this.isValid(balance, document, all, config) && !this.hasUnseen(accountId, balance.month))
-            months[balance.month] = balance.units;
-        }
+      for (const balance of canUse ? decoded[index] : []) {
+        if (balance && this.isValid(balance, document, all, config) && !this.hasUnseen(accountId, balance.month))
+          months[balance.month] = balance.units;
       }
       const result: AccountBalances = { accountId, months, canSave };
       this.opened.set(result, { document, all, config });
       return [accountId, result] as const;
-    })));
+    }));
   }
 
   /**
@@ -180,17 +183,24 @@ export default class BalanceSnapshotsRepository {
     if (!opened || !balances.canSave) return false;
     try {
       const { accountId } = balances;
-      if (isOffline() || !this.isLive()) return false;
-      if (JSON.stringify(opened.config) !== JSON.stringify(readLocalFinancialMonth())) return false;
+      const { document, all, config } = opened;
+      const encoded = await Promise.all(Object.entries(months)
+        .filter(([month, units]) => month < toFinancialMonth(new Date(), config) && Number.isSafeInteger(units))
+        .map(async ([month, units]) => {
+          const counted = countUntil(month, document, all, config);
+          return { month, counted, text: await this.encode(month, units, counted, config) };
+        }));
 
-      const texts: Record<string, string> = {};
-      for (const [month, units] of Object.entries(months)) {
-        const counted = countUntil(month, opened.document, opened.all, opened.config);
+      // Encrypting takes a while: from here to the write nothing may wait. Leaving the account
+      // stops the listener, so what was still being saved is dropped
+      if (isOffline() || !this.isLive()) return false;
+      if (JSON.stringify(config) !== JSON.stringify(readLocalFinancialMonth())) return false;
+      const isCurrent = (month: string, counted: string) => !this.hasUnseen(accountId, month)
         // An entry changed since open(): it would be refused when read
-        const isCurrent = counted === countUntil(month, this.getDocument(accountId), this.getDocument(ALL_ACCOUNTS), opened.config);
-        const isClosed = month < toFinancialMonth(new Date(), opened.config);
-        if (isCurrent && isClosed && Number.isSafeInteger(units)) texts[month] = await this.encode(month, units, counted, opened.config);
-      }
+        && counted === countUntil(month, this.getDocument(accountId), this.getDocument(ALL_ACCOUNTS), config);
+      const texts = Object.fromEntries(encoded
+        .filter(({ month, counted }) => isCurrent(month, counted))
+        .map(({ month, text }) => [month, text]));
       if (Object.keys(texts).length === 0) return false;
       await setDoc(doc(this.ref, accountId), { balances: texts }, { merge: true });
       return true;

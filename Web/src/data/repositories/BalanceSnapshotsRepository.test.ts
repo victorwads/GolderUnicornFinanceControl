@@ -374,6 +374,37 @@ describe("monthly balances", () => {
     expect((await balances.open(["a"])).get("a")!.months).toEqual({ [JANUARY]: 1 });
   });
 
+  it("does not write what was still being saved when the account was left", async () => {
+    const opened = await open();
+    let release = () => {};
+    const encrypt = encryptor.encrypt.bind(encryptor);
+    vi.spyOn(encryptor, "encrypt").mockImplementationOnce(async (data: any) => {
+      await new Promise<void>((resolve) => { release = resolve; });
+      return encrypt(data);
+    });
+    const saving = balances.save(opened, { [MAY]: 2 });
+    await vi.waitFor(() => expect(encryptor.encrypt).toHaveBeenCalled());
+    // Another person signs in, on another server as far as this test goes
+    balances.stop();
+    const next = holder.fake = new FakeFirestore();
+    release();
+    await expect(saving).resolves.toBe(false);
+    expect([...next.server.keys(), ...next.local.keys(), ...fake.server.keys()]).toEqual([]);
+  });
+
+  it("does not write over a change made while it was being saved", async () => {
+    const opened = await open();
+    const encrypt = encryptor.encrypt.bind(encryptor);
+    vi.spyOn(encryptor, "encrypt").mockImplementationOnce(async (data: any) => {
+      await entries.saveAll([{ ...entry("", "2026-03-10"), id: entries.newId() }]);
+      await settle();
+      return encrypt(data);
+    });
+    await expect(balances.save(opened, { [MAY]: 2, [JANUARY]: 1 })).resolves.toBe(true);
+    expect(await validMonths()).toEqual([JANUARY]);
+    expect(Object.keys(stored()!.balances)).toEqual([JANUARY]);
+  });
+
   it("stops following its changes when the account is left", async () => {
     const listener = vi.fn();
     balances.addCountListener(listener);

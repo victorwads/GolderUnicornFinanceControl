@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { Account, AccountsRegistry, CreditCardInvoice, RegistryType, TransferTransaction } from '@models';
 import FinancialMonthPeriod from '@utils/FinancialMonthPeriod';
-import { BalanceService } from './BalanceService';
+import { BalanceService, getBalanceStatus } from './BalanceService';
 import { FakePeriodRepository, FakeSnapshotStore } from './testing/fakePeriodData';
 
 const NOW = new Date(2026, 5, 15);
@@ -161,7 +161,10 @@ describe('BalanceService', () => {
   it('says when entries are missing on this device, and does not save', async () => {
     const context = setup({ entries: history() });
     context.entriesRepo.online = false;
-    expect((await context.load()).complete).toBe(false);
+    // Never a partial sum: nothing is known yet
+    const missing = await context.load();
+    expect(missing).toEqual({ accounts: new Map(), complete: false });
+    expect(getBalanceStatus(missing)).toBe('unavailable');
     expect(context.store.saves).toEqual([]);
     context.entriesRepo.online = true;
     const { accounts, complete } = await context.load();

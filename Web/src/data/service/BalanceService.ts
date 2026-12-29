@@ -7,6 +7,8 @@ const PRECISION = 1000;
 const toUnits = (value: number) => Math.round(value * PRECISION);
 /** Joins the notices of one change: the entry and the saved balances arrive separately. */
 const SETTLE_MS = 50;
+/** Between attempts while the internet is on and part of the entries could not be read. */
+const RETRY_MS = 15_000;
 
 export type DateRange = { start: Date; end: Date };
 /** `confirmed`: the same as on the server, by its change counters or read from it now: a balance can be saved. */
@@ -47,8 +49,9 @@ export interface BalanceSnapshotStore {
 }
 
 export interface Balances {
+  /** When not complete, the last balances known for all the accounts asked, or empty: never a partial sum. */
   accounts: Map<string, number>;
-  /** False when part of the entries is missing on this device: the values are not reliable. */
+  /** False when part of the entries is missing on this device, so the current balances are not known. */
   complete: boolean;
 }
 
@@ -92,9 +95,16 @@ class MonthTotals {
  * Balance of each account at the end of a financial month: the last saved month plus the
  * entries after it. The whole history is only read when an account has no saved month.
  */
+/** `confirmed`: the server had the same entries. Not so when offline or not allowed to save. */
+interface SessionBalance {
+  units: number;
+  revision: string;
+  confirmed: boolean;
+}
+
 export class BalanceService {
   /** Closed months computed here, for when they could not be saved: offline or not allowed. */
-  private session = new Map<string, Partial<Record<MonthKey, { units: number; revision: string }>>>();
+  private session = new Map<string, Partial<Record<MonthKey, SessionBalance>>>();
   /** Last balances of each account and month, to show at once when a screen is opened again. */
   private recent = new Map<string, { units: number; revision: string }>();
   private queue: Promise<unknown> = Promise.resolve();
@@ -122,7 +132,7 @@ export class BalanceService {
     const { key } = this.period.getMonthForDate(date);
     const revisions = this.getRevisions(accountIds, key);
     const balances = await this.compute(accountIds, date, now);
-    if (!balances.complete) return balances;
+    if (!balances.complete) return this.getLastKnown(accountIds, key);
     for (const [accountId, balance] of balances.accounts) {
       // Changed during the sum: it may be of before or after it
       const revision = this.store.getRevision(accountId, key);
@@ -130,6 +140,17 @@ export class BalanceService {
       this.recent.set(`${accountId} ${key}`, { units: toUnits(balance) - this.getInitialUnits(accountId), revision });
     }
     return balances;
+  }
+
+  /** From before the changes that this device cannot sum, to be shown as outdated. */
+  private getLastKnown(accountIds: string[], month: MonthKey): Balances {
+    const accounts = new Map<string, number>();
+    for (const accountId of accountIds) {
+      const recent = this.recent.get(`${accountId} ${month}`);
+      if (!recent) return { accounts: new Map(), complete: false };
+      accounts.set(accountId, this.toBalance(accountId, recent.units));
+    }
+    return { accounts, complete: false };
   }
 
   private findRecent(accountIds: string[], date: Date = new Date()): Balances | undefined {
@@ -152,8 +173,11 @@ export class BalanceService {
     let request = 0;
     let shown = "";
     let timer: ReturnType<typeof setTimeout> | undefined;
+    let retry: ReturnType<typeof setTimeout> | undefined;
 
     const show = (balances: Balances) => {
+      // The server may take a while to answer after the internet is back
+      if (!balances.complete && navigator.onLine !== false) retry = setTimeout(reload, RETRY_MS);
       const text = JSON.stringify([balances.complete, ...balances.accounts]);
       if (text === shown) return;
       shown = text;
@@ -161,11 +185,13 @@ export class BalanceService {
     };
     const reload = async () => {
       const current = ++request;
+      clearTimeout(retry);
       try {
         const balances = await this.load(accountIds(), date);
         if (active && current === request) show(balances);
       } catch (error) {
         console.error("Could not load the balances", error);
+        if (active && current === request) show(this.getLastKnown(accountIds(), this.period.getMonthForDate(date ?? new Date()).key));
       }
     };
     const schedule = () => {
@@ -179,6 +205,7 @@ export class BalanceService {
       this.store.addUpdatedEventListenner(schedule),
       this.store.addBalanceChangeListener(schedule),
     ];
+    window.addEventListener("online", schedule);
     const recent = this.findRecent(accountIds(), date);
     if (recent) show(recent);
     reload();
@@ -186,6 +213,8 @@ export class BalanceService {
     return () => {
       active = false;
       clearTimeout(timer);
+      clearTimeout(retry);
+      window.removeEventListener("online", schedule);
       disposers.forEach((dispose) => dispose());
     };
   }
@@ -298,7 +327,7 @@ export class BalanceService {
       const kept = this.session.get(accountId) ?? {};
       this.session.set(accountId, kept);
       for (const [key, units] of Object.entries(months) as [MonthKey, number][]) {
-        kept[key] = { units, revision: this.store.getRevision(accountId, key) };
+        kept[key] = { units, revision: this.store.getRevision(accountId, key), confirmed: !!saved.get(accountId)?.canSave };
       }
 
       const balances = saved.get(accountId);
@@ -324,8 +353,11 @@ export class BalanceService {
 
   private findOpening(accountId: string, saved: Map<string, SavedBalances>, until: MonthKey) {
     const months: MonthUnits = {};
-    for (const [key, { units, revision }] of Object.entries(this.session.get(accountId) ?? {}) as [MonthKey, { units: number; revision: string }][]) {
-      if (key <= until && revision === this.store.getRevision(accountId, key)) months[key] = units;
+    const kept = this.session.get(accountId) ?? {};
+    for (const [key, { units, revision, confirmed }] of Object.entries(kept) as [MonthKey, SessionBalance][]) {
+      // Summed offline: a counter may have arrived without its entry, so back online it is summed again
+      if (!confirmed && saved.get(accountId)?.canSave) delete kept[key];
+      else if (key <= until && revision === this.store.getRevision(accountId, key)) months[key] = units;
     }
     Object.assign(months, saved.get(accountId)?.months);
     const month = (Object.keys(months) as MonthKey[])
@@ -375,6 +407,13 @@ function join(results: LoadResult[]): LoadResult {
     complete: results.every(({ complete }) => complete),
     confirmed: results.every(({ confirmed }) => confirmed),
   };
+}
+
+export type BalanceStatus = "loading" | "current" | "outdated" | "unavailable";
+
+export function getBalanceStatus({ accounts, complete }: Balances): BalanceStatus {
+  if (complete) return "current";
+  return accounts.size > 0 ? "outdated" : "unavailable";
 }
 
 /** Adds balances without floating point errors. */

@@ -138,25 +138,31 @@ export class InvoiceService {
   /**
    * Moves purchases to another invoice, keeping their dates. Closed invoices keep their totals.
    * @param months -1 for the previous invoice and 1 for the next one.
-   * @param withFollowing also moves the installments after each one, wherever they are.
+   * @param withFollowing also moves the installments after each one, in its invoice or in later ones.
+   * @returns the following installments that stayed, because they already were in an earlier invoice.
    */
-  async moveEntries(entries: CreditCardRegistry[], months: number, withFollowing: boolean): Promise<void> {
+  async moveEntries(entries: CreditCardRegistry[], months: number, withFollowing: boolean): Promise<CreditCardRegistry[]> {
     const moving = new Map(entries.map((entry) => [entry.id, entry]));
-    if (withFollowing) (await this.loadFollowing(entries)).forEach((entry) => moving.set(entry.id, entry));
+    const following = withFollowing ? await this.loadFollowing(entries) : { later: [], earlier: [] };
+    following.later.forEach((entry) => moving.set(entry.id, entry));
     const changes = [...moving.values()].map(({ id, month, year }) => ({ id, ...addInvoiceMonths({ month, year }, months) }));
     // Only the fields that change: another device may be editing the rest
     await this.entries.saveAll(changes as CreditCardRegistry[], { merge: true });
+    return following.earlier.filter(({ id }) => !moving.has(id));
   }
 
-  private async loadFollowing(entries: CreditCardRegistry[]): Promise<CreditCardRegistry[]> {
-    const found: CreditCardRegistry[] = [];
+  private async loadFollowing(entries: CreditCardRegistry[]) {
+    const later = new Map<string, CreditCardRegistry>();
+    const earlier = new Map<string, CreditCardRegistry>();
     const months = new Map<string, Promise<InvoiceMonthResult<CreditCardRegistry>>>();
     for (const { installment, cardId, month, year } of entries) {
       if (!installment) continue;
       const following = new Set<string>();
       const missing = installment.total - installment.number;
-      // One invoice each, with some room for the ones already moved by hand
-      for (let offset = 0; offset <= missing + 2 && following.size < missing; offset++) {
+      // One invoice each, with some room for the ones already moved by hand, and then the earlier ones
+      const offsets = [...Array(missing + 3).keys(), ...Array.from({ length: installment.total }, (_, index) => -1 - index)];
+      for (const offset of offsets) {
+        if (following.size >= missing) break;
         const invoice = addInvoiceMonths({ month, year }, offset);
         const key = `${invoice.year}-${invoice.month}`;
         if (!months.has(key)) months.set(key, this.entries.loadInvoiceMonth(invoice.year, invoice.month));
@@ -166,11 +172,11 @@ export class InvoiceService {
           if (item.cardId !== cardId || item.installment?.groupId !== installment.groupId) continue;
           if (item.installment.number <= installment.number || following.has(item.id)) continue;
           following.add(item.id);
-          found.push(item);
+          (offset < 0 ? earlier : later).set(item.id, item);
         }
       }
     }
-    return found;
+    return { later: [...later.values()], earlier: [...earlier.values()] };
   }
 
   private async change(

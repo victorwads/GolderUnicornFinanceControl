@@ -14,7 +14,7 @@ vi.mock('firebase/firestore', async (original) => {
 vi.mock('../repositories/ResourcesUseRepositoryShared', async (original) => ({ ...(await original<object>()), addResourceUse: vi.fn() }));
 
 import { CreditCardInvoice, CreditCardRegistry, RegistryType } from '@models';
-import getRepositories, { clearRepositories, resetRepositories, waitUntilReady } from '@repositories';
+import getRepositories, { clearRepositories, getBalanceSnapshots, resetRepositories, waitUntilReady } from '@repositories';
 import { clearServices, getServices, resetServices } from '.';
 import Encryptor from '../crypt/Encryptor';
 
@@ -30,10 +30,13 @@ describe('invoices and account balances', () => {
   let encryptor: Encryptor;
   let hash: Awaited<ReturnType<typeof Encryptor.createHash>>;
   let push: ReturnType<typeof setInterval>;
+  /** Balances are saved in the background, after they are given. */
+  let saves: Promise<unknown>[];
 
   const put = async (path: string, data: object) => fake.remoteSet(`Users/u/${path}`, await encryptor.encrypt({ _updatedAt: OLD, ...data }));
   /** The same data on a device with nothing saved. */
   async function openDevice() {
+    await Promise.all(saves);
     clearServices();
     clearRepositories();
     localStorage.clear();
@@ -41,6 +44,13 @@ describe('invoices and account balances', () => {
     fake = holder.fake = new FakeFirestore();
     fake.server = server;
     resetServices('u', await resetRepositories('u', hash));
+    const store = getBalanceSnapshots();
+    const save = store.save.bind(store);
+    store.save = (...args) => {
+      const saving = save(...args);
+      saves.push(saving.catch(() => undefined));
+      return saving;
+    };
     await waitUntilReady('accounts', 'creditCards');
   }
 
@@ -49,6 +59,7 @@ describe('invoices and account balances', () => {
     Object.defineProperty(navigator, 'onLine', { value: true, configurable: true });
     vi.useFakeTimers({ toFake: ['Date'], now: NOW });
     ['log', 'warn', 'error'].forEach((level) => vi.spyOn(console, level as 'log').mockImplementation(() => undefined));
+    saves = [];
     fake = holder.fake = new FakeFirestore();
     hash = await Encryptor.createHash('password');
     encryptor = new Encryptor(1);
@@ -61,7 +72,8 @@ describe('invoices and account balances', () => {
     push = setInterval(() => fake.push(), 5);
     await openDevice();
   });
-  afterEach(() => {
+  afterEach(async () => {
+    await Promise.all(saves);
     clearInterval(push);
     clearServices();
     clearRepositories();
@@ -69,7 +81,6 @@ describe('invoices and account balances', () => {
     vi.restoreAllMocks();
   });
 
-  const settle = () => new Promise((resolve) => setTimeout(resolve, 60));
   const summary = async (month = JULY_2025) => {
     const { complete, get } = await getServices().invoices.loadMonth(month);
     expect(complete).toBe(true);
@@ -77,11 +88,9 @@ describe('invoices and account balances', () => {
   };
   /** Reads the balances and checks them against every document on the server. */
   async function balances(date = NOW) {
-    // The listener of the saved balances brings the counters written by the transaction
-    await settle();
     const { accounts, complete } = await getServices().balance.load(['a', 'b'], date);
     expect(complete).toBe(true);
-    await settle();
+    await Promise.all(saves);
     const { end } = getServices().timeline.period.getPeriodForDate(date);
     const direct: Record<string, number> = { a: 1000, b: 1000 };
     for (const [path, data] of fake.server) {
@@ -123,7 +132,6 @@ describe('invoices and account balances', () => {
     const first = purchase(200);
     for (const [step, difference] of steps) {
       await step();
-      await settle();
       expect(await summary()).toMatchObject({ state: 'paid', total: 500, paidAmount: 500, difference });
       expect(await balances()).toEqual([510.1, 1010.1]);
       expect(savedBalances()).toBe(saved);
@@ -211,11 +219,9 @@ describe('invoices and account balances', () => {
     setOnline(false);
     const { invoices, balance } = getServices();
     await invoices.close('c', JULY_2025, 800, PAYMENT);
-    await settle();
     expect(await summary()).toMatchObject({ state: 'paid', total: 800, paidAmount: 500 });
-    expect((await balance.load(['a'], NOW)).accounts.get('a')).toBe(510.1);
+    expect(await balance.load(['a'], NOW)).toEqual({ accounts: new Map([['a', 510.1]]), complete: true });
     setOnline(true);
-    await settle();
     expect(await balances()).toEqual([510.1, 1010.1]);
   }, 30_000);
 
@@ -229,10 +235,9 @@ describe('invoices and account balances', () => {
     const { invoices, balance } = getServices();
     await expect(invoices.close('c', { year: 2024, month: 1 }, 10)).rejects.toThrow('not on this device');
     await invoices.close('c', JULY_2025, 800, PAYMENT);
-    await settle();
-    expect((await balance.load(['a'], NOW)).complete).toBe(false);
+    // The last one known, from before the payment, and never the partial sum without May
+    expect(await balance.load(['a'], NOW)).toEqual({ accounts: new Map([['a', 1010.1]]), complete: false });
     setOnline(true);
-    await settle();
     expect(await balances()).toEqual([510.1, 1010.1]);
   }, 30_000);
 
@@ -265,6 +270,16 @@ describe('invoices and account balances', () => {
     await getServices().invoices.moveEntries((await summary({ year: 2025, month: 9 })).entries, -1, false);
     expect(await values()).toEqual([[10], [11, 99], [], [12], [13]]);
     expect((await summary(AUGUST_2025)).entries[0].date).toEqual(new Date(2025, 5, 20));
+  }, 30_000);
+
+  it('tells which following installments stay because they are in an earlier invoice', async () => {
+    const inMonth = (month: number, number: number) => purchase(10 + number, { year: 2025, month }, { groupId: 'g', number, total: 3 });
+    await getRepositories().creditCardsTransactions.saveAll([inMonth(12, 1), inMonth(11, 2), inMonth(12, 3)]);
+    const first = (await summary({ year: 2025, month: 12 })).entries.filter(({ value }) => value === 11);
+    const left = await getServices().invoices.moveEntries(first, 1, true);
+    expect(left.map(({ installment, month }) => [installment!.number, month])).toEqual([[2, 11]]);
+    expect((await summary({ year: 2026, month: 1 })).entries.map(({ value }) => value).sort()).toEqual([11, 13]);
+    expect((await summary({ year: 2025, month: 11 })).entries.map(({ value }) => value)).toEqual([12]);
   }, 30_000);
 
   it('keeps the timeline equal to what left the account', async () => {
