@@ -11,6 +11,7 @@ import { clearServices, resetServices } from '@services';
 import { getCurrentUser, saveUser } from '@configs';
 
 import { privateRouter, publicRouter } from '@features/routes';
+import { clearSemanticSearch } from '@features/semantic-search/services/semanticSearch';
 import EncryptionSetupPage from '@pages/auth/EncryptionSetup.page';
 import EncryptionUnlockPage from '@pages/auth/EncryptionUnlock.page';
 import { Progress } from './data/crypt/progress';
@@ -24,6 +25,8 @@ let progressCallback: (progress: Progress | null) => void = () => {};
 async function initUser(currentUser: FirebaseUser) {
   const { uid } = currentUser;
   if (uid === startedUserId) return;
+  // Another account replaced the current one, without signing out in between
+  if (startedUserId) void clearSemanticSearch();
   startedUserId = uid;
 
   const passRepository = new CryptoPassRepository(uid, progress => progressCallback(progress));
@@ -37,6 +40,8 @@ async function initUser(currentUser: FirebaseUser) {
       if (!isCurrent()) return;
       if (status === 'valid') {
         passRepository.rememberHash(savedHash);
+        // Unlocked offline before: without it the next session would ask the password again
+        if (!CryptoPassRepository.hasToken(uid)) void passRepository.saveToken(savedHash);
         needsMigration = !fullyMigrated;
       } else {
         // Never start with a key that is not the one of this account
@@ -97,6 +102,7 @@ function App() {
         callBack(true, null);
         clearRepositories();
         clearServices();
+        void clearSemanticSearch();
       }
 
       saveUser(currentUser);

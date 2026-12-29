@@ -1,5 +1,6 @@
 import ModelContext from "../metadata/ModelContext";
 import { ModelMetadata } from "../metadata";
+import { TRANSFER_CATEGORY_ID } from "../internalCategories";
 import { AccountsRegistry } from "./AccountRegistry";
 import { Transaction, RegistryType } from "./Transaction";
 
@@ -10,7 +11,7 @@ interface TransferInfo {
 }
 
 export class TransferTransaction extends AccountsRegistry {
-  static categoryId = "transfer";
+  static categoryId = TRANSFER_CATEGORY_ID;
 
   constructor(
     id: string,

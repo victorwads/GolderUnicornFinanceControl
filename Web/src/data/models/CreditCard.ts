@@ -38,11 +38,13 @@ export class CreditCard extends DocumentModel {
         dueDay: { type: "number", description: "Dia do vencimento da fatura do cartão de crédito." },
       },
       required: ["name", "limit", "brand", "closingDay", "dueDay"],
+      clearable: ["accountId"],
     },
     from: (params, repositories, update) => {
       const { assignId, assignString, assignNumber, assignEnum, ensureUnique, toResult, data } = new ModelContext(
         repositories.creditCards.modelClass,
-        update
+        update,
+        CreditCard.metadata.aiToolCreator.clearable
       );
 
       if (params.name) ensureUnique(["name"], repositories.creditCards, [params.name], { ignoreId: update ? params.id : undefined });

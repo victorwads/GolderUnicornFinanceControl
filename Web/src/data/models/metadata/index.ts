@@ -42,6 +42,8 @@ export interface ModelMetadata<M, R extends string = Extract<keyof M, string>, D
     description: string;
     properties: Partial<{ [K in R]?: Properties }>;
     required: R[];
+    /** Fields an update may leave empty with null. In any other field null is refused. */
+    clearable?: R[];
   };
   from: (data: D, repositories: Repositories, update?: boolean, oldData?: M) => Result<DocumentData>;
 }

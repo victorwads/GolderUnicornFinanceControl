@@ -1,5 +1,7 @@
 import { BaseRepository } from "@repositories";
+import type { Category } from "../Category";
 import { DocumentModel } from "../DocumentModel";
+import { INTERNAL_CATEGORY_IDS } from "../internalCategories";
 import { Result } from ".";
 import { parseLocalDate } from "@utils/LocalDate";
 
@@ -11,6 +13,8 @@ export default class ModelContext<Model extends DocumentModel> {
   constructor(
     public readonly modelClass: new (...args: any[]) => Model,
     public readonly update: boolean = false,
+    /** See ModelMetadata.aiToolCreator.clearable. */
+    private readonly clearable: readonly string[] = [],
     public readonly errors: string[] = [],
     public data: RawData<Model> = {}
   ) {}
@@ -38,10 +42,11 @@ export default class ModelContext<Model extends DocumentModel> {
     }
   }
 
-  /** An explicit null in an update clears the field. Required fields must be validated by the caller. */
+  /** An explicit null in an update clears the field, only when the model allows it to be empty. */
   private isClearing(fieldName: (keyof Model) | null, value: unknown): boolean {
     if (value !== null || !this.update) return false;
-    if (fieldName) this.data[fieldName] = null;
+    if (fieldName && this.clearable.includes(String(fieldName))) this.data[fieldName] = null;
+    else this.errors.push(`${fieldName ? `Field ${String(fieldName)}` : "One of the fields sent as null"} cannot be left empty`);
     return true;
   }
 
@@ -94,10 +99,7 @@ export default class ModelContext<Model extends DocumentModel> {
   };
 
   assignBoolean = (fieldName: keyof Model, value: unknown) => {
-    if (value === null && this.update) {
-      this.errors.push(`Field ${fieldName as string} cannot be cleared, use true or false`);
-      return;
-    }
+    if (this.isClearing(fieldName, value)) return;
     if (value === null || value === undefined) return;
     if (typeof value === "boolean") {
       this.data[fieldName] = value;
@@ -116,6 +118,7 @@ export default class ModelContext<Model extends DocumentModel> {
   };
 
   assignDate = (fieldName: keyof Model, input: unknown) => {
+    if (this.isClearing(fieldName, input)) return;
     if (!input || String(input).trim().length === 0) return;
 
     return this.validateDateFormat(fieldName, String(input));
@@ -136,6 +139,14 @@ export default class ModelContext<Model extends DocumentModel> {
     } else {
       this.errors.push(`Invalid identifier '${id}' for ${repo.entityName}. use the tools to search for a valid id.`);
     }
+  };
+
+  assignCategory = (fieldName: keyof Model, repo: BaseRepository<Category>, id: unknown) => {
+    if (id && INTERNAL_CATEGORY_IDS.includes(String(id))) {
+      this.errors.push(`Category '${id}' is used only by the app itself. Choose another one or leave it empty.`);
+      return;
+    }
+    return this.assignId(fieldName, repo, id);
   };
 
   toResult = (

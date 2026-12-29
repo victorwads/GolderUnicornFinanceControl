@@ -1,197 +1,298 @@
-import { describe, expect, it } from 'vitest';
-import { Account, AccountsRegistry, CreditCardInvoice, InvoiceTransaction, RegistryType, TransferTransaction } from '@models';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { Account, AccountsRegistry, CreditCardInvoice, RegistryType, TransferTransaction } from '@models';
 import FinancialMonthPeriod from '@utils/FinancialMonthPeriod';
 import { BalanceService } from './BalanceService';
-import TimelineService from './TimelineService';
+import { FakePeriodRepository, FakeSnapshotStore } from './testing/fakePeriodData';
+
+const NOW = new Date(2026, 5, 15);
+const ACCOUNTS = ['a', 'b', 'c'];
+const INITIAL: Record<string, number> = { a: 0, b: 10.1, c: -20.2 };
+const originalZone = process.env.TZ;
 
 function entry(accountId: string, value: number, date: Date, paid = true) {
-  return new AccountsRegistry(`${accountId}-${date?.getTime()}`, RegistryType.ACCOUNT, accountId, value, '', date, paid);
+  return new AccountsRegistry('', RegistryType.ACCOUNT, accountId, value, '', date, paid);
+}
+function invoice(accountId: string, value: number, date: Date) {
+  return new CreditCardInvoice('', 'card', date, 2026, 1, value, date, accountId, value);
 }
 
-function setup({ registries = [], invoices = [], accounts = { a: 0 }, period = new FinancialMonthPeriod(1) }: {
-  registries?: AccountsRegistry[]; invoices?: CreditCardInvoice[];
-  accounts?: Record<string, number>; period?: FinancialMonthPeriod;
+/** A device. The server data and the saved balances can be shared with another one. */
+function setup({ entries = [], invoices = [], period = new FinancialMonthPeriod(1), store = new FakeSnapshotStore(period) }: {
+  entries?: AccountsRegistry[]; invoices?: CreditCardInvoice[]; period?: FinancialMonthPeriod; store?: FakeSnapshotStore;
 }) {
-  const accountModels = Object.entries(accounts).map(([id, initialBalance]) => (
-    { id, name: id, initialBalance, includeInTotal: true, archived: false } as Account
-  ));
-  const byId = (id?: string) => accountModels.find((account) => account.id === id);
-  const accountsRepository = { getCache: () => accountModels, getLocalById: byId };
-  const repositories = {
-    accounts: accountsRepository,
-    categories: { getLocalById: () => undefined },
-    creditCards: { getLocalById: () => undefined },
-    creditCardsInvoices: { getCache: () => invoices },
-    accountTransactions: {
-      getCache: () => registries,
-      get firstRegistryDate() {
-        return registries.reduce((first, { date }) => (date < first ? date : first), new Date());
-      },
-    },
+  const models = ACCOUNTS.map((id) => ({ id, name: id, initialBalance: INITIAL[id] }) as Account);
+  const accounts = {
+    getCache: () => models, getLocalById: (id: string) => models.find((item) => item.id === id), addUpdatedEventListenner: () => () => undefined,
   } as any;
-  const timeline = new TimelineService(repositories, period);
-  return { accounts: accountModels, registries, invoices, period, balance: new BalanceService(accountsRepository as any, timeline, period) };
+  const entriesRepo = new FakePeriodRepository(entries, (item) => item.date);
+  const invoicesRepo = new FakePeriodRepository(invoices, (item) => item.paymentDate);
+  const balances = new BalanceService(accounts, entriesRepo, invoicesRepo, store, period);
+  const direct = (id: string, date: Date) => {
+    const { end } = period.getPeriodForDate(date);
+    const values = [
+      ...entries.filter((item) => item.accountId === id && item.paid && item.date <= end).map((item) => item.value),
+      ...invoices.filter((item) => item.paid && item.paymentAccountId === id && item.paymentDate! <= end).map((item) => -item.value),
+    ];
+    return values.reduce((sum, value) => sum + Math.round(value * 1000), Math.round(INITIAL[id] * 1000)) / 1000;
+  };
+  const load = async (date = NOW, now = NOW) => {
+    const result = await balances.load(ACCOUNTS, date, now);
+    await new Promise((resolve) => setTimeout(resolve));
+    return result;
+  };
+  return { accounts: models, balances, entriesRepo, invoicesRepo, store, direct, load, entries, invoices, period };
 }
+const history = () => Array.from({ length: 24 }, (_, index) => entry(ACCOUNTS[index % 3], index + 1, new Date(2024, 5 + index, 10)));
 
 describe('BalanceService', () => {
-  it('counts the month that contains the first registry', () => {
-    const { balance } = setup({ accounts: { a: 100 }, registries: [
-      entry('a', 50, new Date(2026, 0, 15)),
-      entry('a', -20, new Date(2026, 0, 20)),
-      entry('a', 5, new Date(2026, 1, 1)),
-    ] });
-    expect(balance.getBalance('a', new Date(2025, 11, 31))).toBe(100);
-    expect(balance.getBalance('a', new Date(2026, 0, 31))).toBe(130);
-    expect(balance.getBalance('a', new Date(2026, 1, 28))).toBe(135);
-    expect(balance.getBalance([], new Date(2026, 1, 28))).toBe(135);
+  beforeEach(() => { vi.spyOn(console, 'warn').mockClear().mockImplementation(() => undefined); });
+  afterEach(() => { process.env.TZ = originalZone ?? 'UTC'; });
+  const expectDirect = (context: ReturnType<typeof setup>, accounts: Map<string, number>, date = NOW) => {
+    ACCOUNTS.forEach((id) => expect(accounts.get(id)).toBe(context.direct(id, date)));
+  };
+
+  it('reads the whole history only once, and saves every closed month', async () => {
+    const current = entry('a', 7, new Date(2026, 5, 3));
+    const context = setup({ entries: [...history(), current] });
+    expectDirect(context, (await context.load()).accounts);
+    expect(context.entriesRepo.walks).toBe(1);
+    expect(Object.keys(context.store.balances.a)).toHaveLength(25);
+    expect(context.store.balances.a['2026-06']).toBeUndefined();
+
+    context.entriesRepo.serverReads = [];
+    await context.load();
+    expect(context.entriesRepo.walks).toBe(1);
   });
 
-  it('counts a first registry dated at the start of the month and ignores unpaid ones', () => {
-    const { balance } = setup({ registries: [
-      entry('a', 50, new Date(2026, 0, 1)),
-      entry('a', 999, new Date(2026, 0, 2), false),
-    ] });
-    expect(balance.getBalance('a', new Date(2026, 0, 31))).toBe(50);
+  it('with saved balances, another device reads only the current month', async () => {
+    const current = [entry('a', 7, new Date(2026, 5, 3)), entry('b', -3, new Date(2026, 5, 9))];
+    const paid = invoice('a', 5, new Date(2026, 5, 4));
+    const first = setup({ entries: [...history(), ...current], invoices: [invoice('b', 9, new Date(2025, 1, 4)), paid] });
+    await first.load();
+
+    const home = setup({ entries: first.entries, invoices: first.invoices, store: first.store });
+    const { accounts, complete } = await home.load();
+    expectDirect(home, accounts);
+    expect(complete).toBe(true);
+    expect(home.entriesRepo.serverReads).toEqual(current);
+    expect(home.invoicesRepo.serverReads).toEqual([paid]);
+    expect([...home.entriesRepo.loaded, ...home.invoicesRepo.loaded]).toEqual([...current, paid]);
+    expect(home.entriesRepo.walks + home.invoicesRepo.walks).toBe(0);
+    expect(home.store.saves).toHaveLength(ACCOUNTS.length);
+
+    // And opening again reads nothing
+    home.entriesRepo.serverReads = [];
+    await home.load();
+    expect(home.entriesRepo.serverReads).toEqual([]);
   });
 
-  it('returns only initial balances when there are no registries', () => {
-    const { balance } = setup({ accounts: { a: 100, b: 20 } });
-    expect(balance.getBalance([], new Date())).toBe(120);
-    expect(balance.getTotalBalance(new Date(2020, 0, 1))).toBe(120);
+  it('a closed month that is saved reads no entry', async () => {
+    const context = setup({ entries: history() });
+    await context.load();
+    const other = setup({ entries: context.entries, store: context.store });
+    expectDirect(other, (await other.load(new Date(2025, 2, 10))).accounts, new Date(2025, 2, 10));
+    expect(other.entriesRepo.loaded.size).toBe(0);
   });
 
-  it('sums accounts that start in different months', () => {
-    const { balance } = setup({ accounts: { a: 0, b: 10 }, registries: [
-      entry('a', 50, new Date(2025, 10, 15)),
-      entry('b', 7, new Date(2026, 0, 15)),
-    ] });
-    expect(balance.getBalance('b', new Date(2025, 11, 1))).toBe(10);
-    expect(balance.getBalance('b', new Date(2026, 0, 31))).toBe(17);
-    expect(balance.getBalance(['a', 'b'], new Date(2026, 0, 31))).toBe(67);
+  it('when the month turns, reads again only the month that closed', async () => {
+    const june = entry('a', 7, new Date(2026, 5, 3));
+    const july = entry('a', 9, new Date(2026, 6, 1));
+    const context = setup({ entries: [...history(), june] });
+    await context.load();
+    context.entries.push(july);
+    context.store.change([july]);
+    context.entriesRepo.serverReads = [];
+    const now = new Date(2026, 6, 2);
+    expectDirect(context, (await context.load(now, now)).accounts, now);
+    expect(new Set(context.entriesRepo.serverReads)).toEqual(new Set([june]));
+    expect(context.store.balances.a['2026-06'].units).toBe(context.direct('a', NOW) * 1000);
   });
 
-  it.each(['start', 'next'] as const)('respects a financial month starting on day 10 (%s)', (mode) => {
-    const { balance } = setup({ period: new FinancialMonthPeriod(10, mode), registries: [
-      entry('a', 50, new Date(2026, 2, 5)),
-      entry('a', 7, new Date(2026, 2, 10)),
-    ] });
-    expect(balance.getBalance('a', new Date(2026, 1, 9))).toBe(0);
-    expect(balance.getBalance('a', new Date(2026, 2, 9))).toBe(50);
-    expect(balance.getBalance('a', new Date(2026, 2, 10))).toBe(57);
+  it('after a change in a past month, starts from the month before it', async () => {
+    const context = setup({ entries: history() });
+    await context.load();
+    const changed = context.entries.find((item) => item.accountId === 'a' && item.date.getFullYear() === 2026)!;
+    changed.value = 500;
+    context.store.change([changed, changed]);
+    context.entriesRepo.loaded.clear();
+    expectDirect(context, (await context.load()).accounts);
+    expect(context.entriesRepo.walks).toBe(1);
+    expect([...context.entriesRepo.loaded].every(({ date }) => date >= new Date(changed.date.getFullYear(), changed.date.getMonth(), 1))).toBe(true);
   });
 
-  it.each(['start', 'next'] as const)('invalidates from the financial month of the date (%s)', (mode) => {
-    const { balance, registries } = setup({ period: new FinancialMonthPeriod(10, mode), registries: [
-      entry('a', 50, new Date(2026, 0, 15)),
-    ] });
-    expect(balance.getBalance('a', new Date(2026, 2, 9))).toBe(50);
-    registries.push(entry('a', 7, new Date(2026, 2, 5)));
-    balance.invalidateFrom(new Date(2026, 2, 5));
-    expect(balance.getBalance('a', new Date(2026, 2, 9))).toBe(57);
+  it('a new entry in the current month keeps every saved balance', async () => {
+    const context = setup({ entries: history() });
+    await context.load();
+    const saves = context.store.saves.length;
+    const added = entry('a', 30, NOW);
+    context.entries.push(added);
+    context.store.change([added]);
+    context.entriesRepo.loaded.clear();
+    expectDirect(context, (await context.load()).accounts);
+    expect([...context.entriesRepo.loaded]).toEqual([added]);
+    expect(context.store.saves).toHaveLength(saves);
   });
 
-  it('counts a paid invoice older than the first account registry', () => {
-    const invoice = new CreditCardInvoice('i', 'card', new Date(2025, 10, 1), 2025, 11, 30, new Date(2025, 10, 10), 'a', 30);
-    const { balance } = setup({ invoices: [invoice], registries: [entry('a', 50, new Date(2026, 0, 15))] });
-    expect(balance.getBalance('a', new Date(2025, 10, 30))).toBe(-30);
-    expect(balance.getBalance('a', new Date(2026, 0, 31))).toBe(20);
+  it('reads the history once for screens that ask at the same time', async () => {
+    const context = setup({ entries: history() });
+    await Promise.all([context.load(), context.load(), context.load(new Date(2025, 1, 1))]);
+    expect(context.entriesRepo.walks).toBe(1);
   });
 
-  it('answers for invalid dates, undated entries and very old records', () => {
-    const { balance } = setup({ accounts: { a: 1 }, registries: [
-      entry('a', 50, new Date(2026, 0, 15)), entry('a', 7, new Date(NaN)), entry('a', 3, new Date(1000, 0, 1)),
-    ] });
-    expect(balance.getBalance('a', new Date(NaN))).toBe(1);
-    expect(balance.getBalance('a', new Date(2026, 0, 31))).toBe(54);
+  it.each(['offline', 'denied'])('%s, keeps the closed months in memory and saves nothing', async (problem) => {
+    const context = setup({ entries: history() });
+    if (problem === 'offline') context.store.online = false;
+    else context.store.denied = true;
+    expectDirect(context, (await context.load()).accounts);
+    const added = entry('a', 30, NOW);
+    context.entries.push(added);
+    context.store.change([added]);
+    expectDirect(context, (await context.load()).accounts);
+    expect(context.entriesRepo.walks).toBe(1);
+    expect(context.store.saves).toEqual([]);
+
+    const past = entry('b', 4, new Date(2025, 3, 3));
+    context.entries.push(past);
+    context.store.change([past]);
+    expectDirect(context, (await context.load()).accounts);
   });
 
-  it('ignores imported invoices whose empty payment date became 1970-01-01', () => {
-    const invoice = new CreditCardInvoice('i', 'card', new Date(2026, 0, 1), 2026, 1, 30, new Date(null as any), 'a', null as any);
-    expect(setup({ invoices: [invoice] }).balance.getBalance('a')).toBe(0);
+  it('says when entries are missing on this device, and does not save', async () => {
+    const context = setup({ entries: history() });
+    context.entriesRepo.online = false;
+    expect((await context.load()).complete).toBe(false);
+    expect(context.store.saves).toEqual([]);
+    context.entriesRepo.online = true;
+    const { accounts, complete } = await context.load();
+    expect(complete).toBe(true);
+    expectDirect(context, accounts);
   });
 
-  it('does not accumulate floating point errors', () => {
-    const registries = Array.from({ length: 1000 }, (_, index) => entry('a', 0.1, new Date(2026, index % 12, 5)));
-    expect(setup({ registries }).balance.getBalance('a', new Date(2026, 11, 31))).toBe(100);
+  it('discards balances that differ when the history is read for another reason', async () => {
+    const context = setup({ entries: history() });
+    await context.load();
+    context.store.balances.a['2025-01'].units = 1;
+    delete context.store.balances.b;
+    const other = setup({ entries: context.entries, store: context.store });
+    expectDirect(other, (await other.load()).accounts);
+    expect(context.store.invalidated).toEqual(['a']);
   });
 
-  it('follows a financial month setting changed at runtime', () => {
-    const { balance, period } = setup({ registries: [entry('a', 50, new Date(2026, 2, 5))] });
-    expect(balance.getBalance('a', new Date(2026, 1, 20))).toBe(0);
-    period.setConfig({ cutOffDay: 10 });
-    expect(balance.getBalance('a', new Date(2026, 1, 20))).toBe(50);
+  it('does not keep what was computed while an entry changed', async () => {
+    const context = setup({ entries: history() });
+    const loading = context.balances.load(ACCOUNTS, NOW, NOW);
+    await Promise.resolve();
+    await Promise.resolve();
+    const past = entry('b', 4, new Date(2025, 3, 3));
+    context.entries.push(past);
+    context.store.change([past]);
+    await loading;
+    expectDirect(context, (await context.load()).accounts);
   });
-});
 
-describe('BalanceService compared with the direct sum of generated data', () => {
-  const DAY = 24 * 60 * 60 * 1000;
-  const cases = [1, 15, 28].flatMap((day) => (['start', 'next'] as const).map((mode) => [day, mode] as const));
+  it('restarts when the financial month changes', async () => {
+    const period = new FinancialMonthPeriod(1);
+    const context = setup({ entries: history(), period });
+    context.store.denied = true;
+    await context.load();
+    period.setConfig({ cutOffDay: 12 });
+    expectDirect(context, (await context.load(new Date(2026, 5, 11))).accounts, new Date(2026, 5, 11));
+  });
 
-  function random(seed: number) {
-    return () => (seed = (seed * 16807) % 2147483647) / 2147483647;
-  }
-
-  it.each(cases)('cut-off day %i (%s)', (day, mode) => {
-    const next = random(day * 7 + mode.length);
-    const pick = (max: number) => Math.floor(next() * max);
-    const names = ['a', 'b', 'c', 'd'];
-    const start = new Date(2023, 10, 1).getTime();
-    const randomDate = () => new Date(start + pick(800 * 24 * 60) * 60 * 1000);
-    const cents = () => (pick(200000) - 100000) / 100;
-
-    const registries: AccountsRegistry[] = Array.from({ length: 600 }, (_, index) => {
-      const item = entry(names[pick(4)], cents(), randomDate(), next() > 0.2);
-      item.id = String(index);
-      return item;
-    });
-    for (let index = 0; index < 40; index++) {
-      const [sourceAccountId, targetAccountId] = index % 2 ? ['a', 'b'] : ['c', 'a'];
-      registries.push(...new TransferTransaction(
-        '', { transferId: String(index), sourceAccountId, targetAccountId }, sourceAccountId, randomDate(), '', Math.abs(cents())
-      ).toTuple());
-    }
-    // Cut-off day, the day before it, and the turn of the year
-    [new Date(2024, 0, day), new Date(new Date(2024, 0, day).getTime() - 1), new Date(2024, 11, 31, 23, 59, 59, 999), new Date(2025, 0, 1)]
-      .forEach((date) => registries.push(entry('a', 1.11, date)));
-    registries.push(entry('a', 5, undefined as unknown as Date));
-    const invoices = Array.from({ length: 30 }, (_, index) => {
-      const paid = index % 4 !== 0;
-      const date = index === 1 ? new Date(start - 90 * DAY) : randomDate();
-      return new CreditCardInvoice(
-        String(index), 'card', date, 2024, 1, Math.abs(cents()), paid ? date : undefined, paid ? names[pick(4)] : undefined, paid ? 1 : undefined
-      );
-    });
-
-    const context = setup({ accounts: { a: 10.1, b: -20.2, c: 0, d: 7 }, registries, invoices, period: new FinancialMonthPeriod(day, mode) });
-    context.accounts[2].includeInTotal = false;
-    context.accounts[3].archived = true;
-
-    const directSum = (ids: string[], date: Date, entryIds = ids) => {
-      const { end } = context.period.getPeriodForDate(date);
-      const paidInvoices = invoices.filter((item) => item.paid).map((item) => new InvoiceTransaction(item, { id: 'card', name: '' } as any));
-      const entries = [...context.registries.filter((item) => item.paid), ...paidInvoices]
-        .filter((item) => item.date <= end && entryIds.includes(item.accountId));
-      return entries.reduce((sum, item) => sum + item.value, 0)
-        + context.accounts.filter(({ id }) => ids.includes(id)).reduce((sum, item) => sum + item.initialBalance, 0);
-    };
-    const check = () => {
-      for (let month = 6; month < 42; month++) {
-        for (const date of [new Date(2023, month, day), new Date(2023, month, day - 1), new Date(2023, month, 20)]) {
-          names.forEach((id) => expect(context.balance.getBalance(id, date)).toBeCloseTo(directSum([id], date), 2));
-          expect(context.balance.getTotalBalance(date)).toBeCloseTo(directSum(['a', 'b', 'd'], date), 2);
-          expect(context.balance.getBalance([], date)).toBeCloseTo(directSum(names, date, ['a', 'b', 'c']), 2);
+  it('puts the last days of every month in exactly one financial month', () => {
+    for (let day = 1; day <= 28; day++) {
+      for (const mode of ['start', 'next'] as const) {
+        const period = new FinancialMonthPeriod(day, mode);
+        for (let offset = 0; offset < 800; offset++) {
+          const date = new Date(2027, 0, 1 + offset, 23, 59, 59, 999);
+          const month = period.getMonthForDate(date);
+          const { start, end } = period.getMonthPeriod(month);
+          expect(date >= start && date <= end).toBe(true);
+          expect(+period.getMonthPeriod(month.plusOneMonth()).start).toBe(+end + 1);
         }
       }
-    };
-    check();
+    }
+    // Days that short months do not have are not accepted
+    [29, 30, 31].forEach((day) => expect(() => new FinancialMonthPeriod(day)).toThrow());
+  });
 
-    // Edited month, account and value, deleted, and received from sync
-    Object.assign(registries[0], { date: new Date(2023, 6, 1), paid: true });
-    registries[1].accountId = registries[1].accountId === 'a' ? 'b' : 'a';
-    registries[2].value += 123.45;
-    registries.splice(3, 1);
-    registries.push(entry('b', 77.7, new Date(2024, 5, 5)));
-    context.balance.invalidateFrom(new Date(2025, 0, 1));
-    check();
+  it('sums the timeline without the entries of archived accounts', async () => {
+    const context = setup({ entries: [entry('a', 5, NOW), entry('b', 7, NOW), entry('c', 9, NOW)] });
+    context.accounts[1].archived = true;
+    context.accounts[2]._deletedAt = NOW;
+    const { accounts } = await context.load();
+    expect(context.balances.sumTimeline(accounts)).toBe(5 + 10.1 + 9);
+  });
+
+  it('watches the changes and stops without leaving listeners', async () => {
+    const context = setup({ entries: history() });
+    const before = context.store.listeners;
+    const seen: number[] = [];
+    const stop = context.balances.watch(() => ACCOUNTS, NOW, ({ accounts }) => seen.push(accounts.get('a')!));
+    await vi.waitFor(() => expect(seen.length).toBeGreaterThan(0));
+    await new Promise((resolve) => setTimeout(resolve, 200));
+    const settled = seen.length;
+    expect(settled).toBeLessThanOrEqual(2);
+
+    const added = entry('a', 30, new Date(2026, 5, 2));
+    context.entries.push(added);
+    context.store.change([added]);
+    await vi.waitFor(() => expect(seen.at(-1)).toBe(context.direct('a', NOW)));
+    await new Promise((resolve) => setTimeout(resolve, 200));
+    expect(seen.length).toBe(settled + 1);
+    stop();
+    expect(context.store.listeners).toBe(before);
+  });
+
+  const SETTINGS = ['America/Sao_Paulo', 'UTC', 'Asia/Tokyo'].flatMap((zone) => [1, 10, 28].flatMap((day) => (
+    (['start', 'next'] as const).map((mode) => [zone, day, mode] as const)
+  )));
+  it.each(SETTINGS)('equals the direct sum after every random change on two devices (%s, day %i, %s)', async (zone, day, mode) => {
+    process.env.TZ = zone;
+    let state = zone.length * 7919 + day * 31 + mode.length;
+    const next = () => (state = (state * 16807) % 2147483647) / 2147483647;
+    const pick = <T,>(items: T[]) => items[Math.floor(next() * items.length)];
+    const randomDate = () => (next() < 0.5
+      ? new Date(2025, 0, 1, 0, Math.floor(next() * 530 * 24 * 60))
+      : new Date(2025, Math.floor(next() * 17), pick([1, day]), 0, Math.floor((next() - 0.5) * 120)));
+    const value = () => Math.round((next() - 0.5) * 200000) / 100;
+
+    const period = new FinancialMonthPeriod(day, mode);
+    const entries: AccountsRegistry[] = [];
+    const invoices: CreditCardInvoice[] = [];
+    const store = new FakeSnapshotStore(period);
+    const devices = [setup({ entries, invoices, period, store }), setup({ entries, invoices, period, store })];
+
+    for (let step = 0; step < 60; step++) {
+      const item = pick(entries);
+      const action = item ? pick(['create', 'edit', 'pay', 'date', 'account', 'transfer', 'invoice', 'delete']) : 'create';
+      const before = item && { accountId: item.accountId, date: item.date };
+      if (action === 'create') {
+        entries.push(entry(pick(ACCOUNTS), value(), randomDate(), next() > 0.2));
+        store.change(entries.slice(-1));
+      } else if (action === 'transfer') {
+        const [sourceAccountId, targetAccountId] = pick([['a', 'b'], ['b', 'c'], ['c', 'a']]);
+        const legs = new TransferTransaction('', { transferId: '', sourceAccountId, targetAccountId }, '', randomDate(), '', Math.abs(value())).toTuple();
+        entries.push(...legs);
+        store.change(legs);
+      } else if (action === 'invoice') {
+        invoices.push(invoice(pick(ACCOUNTS), Math.abs(value()), randomDate()));
+        store.change([{ accountId: invoices.at(-1)!.paymentAccountId!, date: invoices.at(-1)!.paymentDate }]);
+      } else {
+        if (action === 'edit') item.value = value();
+        if (action === 'pay') item.paid = !item.paid;
+        if (action === 'date') item.date = randomDate();
+        if (action === 'account') item.accountId = pick(ACCOUNTS);
+        if (action === 'delete') entries.splice(entries.indexOf(item), 1);
+        store.change([before, item]);
+      }
+      store.online = next() > 0.2;
+      for (const device of devices) {
+        const date = pick([NOW, randomDate()]);
+        expectDirect(device, (await device.load(date)).accounts, date);
+      }
+    }
+    expect(store.saves.length).toBeGreaterThan(0);
+    expect(store.invalidated).toEqual([]);
   });
 });

@@ -54,11 +54,13 @@ export class Account extends DocumentModel {
         },
       },
       required: ["name", "bankId", "type"],
+      clearable: ["color"],
     },
     from: (params, repositories, update) => {
       const { assignId, assignString, assignNumber, assignEnum, assignBoolean, assignColor, ensureUnique, toResult } = new ModelContext(
         repositories.accounts.modelClass,
-        update
+        update,
+        Account.metadata.aiToolCreator.clearable
       );
 
       if (params.name) ensureUnique(["name"], repositories.accounts, [params.name], { ignoreId: update ? params.id : undefined });
@@ -69,7 +71,7 @@ export class Account extends DocumentModel {
       assignEnum("type", Object.values(AccountType), params.type);
       assignBoolean("includeInTotal", params.includeInTotal);
 
-      return toResult();
+      return toResult(() => ({ initialBalance: 0 }));
     },
   };
 }

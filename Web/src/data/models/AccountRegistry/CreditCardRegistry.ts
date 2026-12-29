@@ -68,14 +68,16 @@ export class CreditCardRegistry extends Transaction implements WithInvoiceTime {
         },
       },
       required: ["cardId", "value", "description", "date"],
+      clearable: ["categoryId", "observation"],
     },
     from: (params, repositories, update, oldData) => {
-      const { assignId, assignString, assignNumber, assignDate, toResult, data, errors } = new ModelContext(
+      const { assignId, assignCategory, assignString, assignNumber, assignDate, toResult, data, errors } = new ModelContext(
         repositories.creditCardsTransactions.modelClass,
-        update
+        update,
+        CreditCardRegistry.metadata.aiToolCreator.clearable
       );
       const creditCard = assignId("cardId", repositories.creditCards, params.cardId);
-      assignId("categoryId", repositories.categories, params.categoryId);
+      assignCategory("categoryId", repositories.categories, params.categoryId);
       assignDate("date", params.date)
       const value = assignNumber("value", params.value);
       if (value !== undefined) data.value = toStoredValue(value, true);

@@ -1,5 +1,5 @@
 import { initializeApp } from "firebase/app";
-import { getAnalytics } from "firebase/analytics";
+import { getAnalytics, isSupported } from "firebase/analytics";
 import { connectAuthEmulator, getAuth, User } from "firebase/auth";
 import { connectFunctionsEmulator, getFunctions } from "firebase/functions";
 import { clearIndexedDbPersistence, getFirestore, terminate } from "firebase/firestore";
@@ -22,7 +22,10 @@ const firebaseConfig = {
 };
 
 export const app = initializeApp(firebaseConfig);
-export const analytics = getAnalytics(app);
+// Where it is not supported, as in tests, starting it fails later without anyone to handle the error
+isSupported()
+  .then((supported) => { if (supported) getAnalytics(app); })
+  .catch((error) => console.warn("Analytics not started", error));
 export const functions = getFunctions(app);
 export const auth = getAuth();
 

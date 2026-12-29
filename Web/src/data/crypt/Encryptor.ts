@@ -12,6 +12,11 @@ export default class Encryptor {
     private readonly version: EncryptorVersion = true
   ) {}
 
+  /** Version written in the `encrypted` mark of new documents. */
+  get currentVersion(): EncryptorVersion {
+    return this.version;
+  }
+
   private static ENCRYPTED_PREFIX = '$O';
 
   private secretKeys: Record<string, CryptoKey> = {};
@@ -48,10 +53,23 @@ export default class Encryptor {
 
   /** Numbers have no integrity check: only strings can prove that a key is the right one. */
   async canDecrypt(value: string, version: EncryptorVersion = this.version): Promise<boolean> {
-    if (!value.startsWith(Encryptor.ENCRYPTED_PREFIX) || !this.secretKeys[String(version)]) return false;
+    return await this.decryptText(value, version) !== null;
+  }
+
+  /** A single encrypted string. Null when it is not one or the key is wrong. */
+  async decryptText(value: string, version: EncryptorVersion = this.version): Promise<string | null> {
+    if (!value.startsWith(Encryptor.ENCRYPTED_PREFIX) || !this.secretKeys[String(version)]) return null;
     const failures = { count: 0 };
-    await this.decryptData(value, (v) => v, version, failures);
-    return failures.count === 0;
+    const text = await this.decryptData(value, (v) => v, version, failures);
+    return failures.count === 0 ? text : null;
+  }
+
+  /**
+   * How a number or date is stored under each key in use, for queries. Only these have a
+   * fixed form, which also keeps the order; strings and booleans do not.
+   */
+  encodeForQuery(value: number | Date): number[] {
+    return Object.values(this.numberHandlers).map((handler) => handler.encrypt(value));
   }
 
   private async encryptData(data: any, ignoreKeys: string[] = [], maxDepth?: number): Promise<any> {

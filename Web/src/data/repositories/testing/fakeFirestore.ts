@@ -31,6 +31,21 @@ function compare(actual: any, expected: any): number | null {
   return actual < expected ? -1 : actual > expected ? 1 : 0;
 }
 
+/** increment() and deleteField(), as the SDK creates them. */
+const sentinelOf = (value: any): string | undefined => value?._methodName;
+
+/** Merge of setDoc(): maps field by field, everything else replaced. */
+function mergeData(base: Data | undefined, data: Data): Data {
+  const result: Data = { ...base };
+  for (const [key, value] of Object.entries(data)) {
+    if (sentinelOf(value) === "deleteField") delete result[key];
+    else if (sentinelOf(value) === "increment") result[key] = (typeof result[key] === "number" ? result[key] : 0) + value._operand;
+    else if (value && value.constructor === Object) result[key] = mergeData(result[key]?.constructor === Object ? result[key] : {}, value);
+    else result[key] = value;
+  }
+  return result;
+}
+
 export class FakeFirestore {
   server = new Map<string, Data>();
   local = new Map<string, Data>();
@@ -41,6 +56,9 @@ export class FakeFirestore {
   /** Documents sent by the server to getDocs(), per call. */
   serverReads: number[] = [];
   countQueries = 0;
+  /** Documents that arrived from the server by listeners, and collections asked without any condition. */
+  listenerReads = 0;
+  wholeReads: string[] = [];
   /** Number of operations of each committed batch. */
   batches: number[] = [];
   private pending: { ops: [string, Data | null][]; undo: Map<string, Data | undefined>; resolve: () => void; reject: (e: Error) => void }[] = [];
@@ -61,6 +79,7 @@ export class FakeFirestore {
   /** Sends to the listeners what changed on the server. */
   push() {
     for (const listener of this.listeners) {
+      for (const [path, data] of this.select(this.server, listener.ref)) if (this.local.get(path) !== data) this.listenerReads++;
       this.pull(listener.ref);
       const now = new Map(this.select(this.local, listener.ref));
       const changes: any[] = [];
@@ -72,7 +91,8 @@ export class FakeFirestore {
         if (!now.has(path)) changes.push({ type: "removed", doc: this.docSnap(path, data) });
       });
       listener.known = now;
-      listener.next({ docChanges: () => changes, metadata: { fromCache: false } });
+      const docs = [...now].map(([path, data]) => this.docSnap(path, data));
+      listener.next({ docs, docChanges: () => changes, metadata: { fromCache: !this.online, hasPendingWrites: docs.some((d) => d.metadata.hasPendingWrites) } });
     }
   }
 
@@ -137,7 +157,7 @@ export class FakeFirestore {
     const applied: [string, Data | null][] = ops.map(([path, data, merge]) => {
       if (!undo.has(path)) undo.set(path, this.local.get(path));
       const base = merge ? this.local.get(path) ?? this.server.get(path) ?? {} : {};
-      const next = data && { ...base, ...store(data) };
+      const next = data && mergeData(base, store(data));
       if (next) this.local.set(path, next);
       else this.local.delete(path);
       return [path, next];
@@ -168,9 +188,12 @@ export class FakeFirestore {
         if (result === null) return false;
         if (op === "==") return result === 0;
         if (op === ">") return result > 0;
+        if (op === ">=") return result >= 0;
+        if (op === "<=") return result <= 0;
         throw new Error(`Operator not supported by the fake: ${op}`);
       },
     }),
+    and: (...conditions: Condition[]): Condition => ({ match: (data) => conditions.every((c) => c.match(data)) }),
     or: (...conditions: Condition[]): Condition => ({ match: (data) => conditions.some((c) => c.match(data)) }),
     /** Always descending. */
     orderBy: (field: string): Condition => ({ match: (data) => data[field] !== undefined, order: field }),
@@ -185,6 +208,7 @@ export class FakeFirestore {
     getDocs: async (ref: Ref) => {
       if (this.readError) throw this.readError;
       if (!this.online) return this.snapshot(ref, true);
+      if (ref.conditions.length === 0) this.wholeReads.push(ref.path);
       this.serverReads.push(this.pull(ref));
       return this.snapshot(ref, false);
     },
@@ -197,7 +221,10 @@ export class FakeFirestore {
       }
       return this.docSnap(ref.path, this.local.get(ref.path), !this.online);
     },
-    getDocFromCache: async (ref: DocRef) => this.docSnap(ref.path, this.local.get(ref.path), true),
+    getDocFromCache: async (ref: DocRef) => {
+      if (!this.local.has(ref.path)) throw new Error("Failed to get document from cache.");
+      return this.docSnap(ref.path, this.local.get(ref.path), true);
+    },
     getCountFromServer: async (ref: Ref) => {
       this.countQueries++;
       const count = this.select(this.server, ref).length;
@@ -217,8 +244,31 @@ export class FakeFirestore {
         },
       };
     },
-    onSnapshot: (ref: Ref, next: (snap: any) => void) => {
-      const listener = { ref, next, known: new Map<string, Data>() };
+    /** Online only, over what the server has; the local cache learns it on the next read. */
+    runTransaction: async (_db: unknown, update: (transaction: any) => Promise<any>): Promise<any> => {
+      if (!this.online) throw new Error("unavailable");
+      const writes: [string, Data][] = [];
+      const read = new Map<string, Data | undefined>();
+      const result = await update({
+        get: async (ref: DocRef) => {
+          read.set(ref.path, this.server.get(ref.path));
+          return this.docSnap(ref.path, this.server.get(ref.path));
+        },
+        set: (ref: DocRef, data: Data, options: { merge?: boolean } = {}) => {
+          const written = writes.filter(([path]) => path === ref.path).pop()?.[1] ?? this.server.get(ref.path);
+          writes.push([ref.path, options.merge ? mergeData(written, store(data)) : store(data)]);
+        },
+      });
+      // As the server does: starts again when something it read changed meanwhile
+      if ([...read].some(([path, data]) => this.server.get(path) !== data)) return this.api.runTransaction(_db, update);
+      if (this.writeError) throw this.writeError;
+      if (writes.length > 0) this.batches.push(writes.length);
+      writes.forEach(([path, data]) => this.server.set(path, data));
+      return result;
+    },
+    onSnapshot: (ref: Ref, options: any, callback?: (snap: any) => void) => {
+      const listener = { ref, next: callback && typeof options !== "function" ? callback : options, known: new Map<string, Data>() };
+      if (ref.conditions.length === 0) this.wholeReads.push(ref.path);
       this.listeners.add(listener);
       return () => { this.listeners.delete(listener); };
     },

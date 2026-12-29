@@ -7,14 +7,17 @@ vi.mock("firebase/firestore", async (original) => {
   const api = new Proxy({} as any, { get: (_, name) => holder.fake.api[name] });
   const names = ["getFirestore", "collection", "doc", "where", "or", "query", "getDocs", "getDocsFromCache", "getDoc",
     "getDocFromCache", "getCountFromServer", "setDoc", "deleteDoc", "writeBatch", "onSnapshot",
-    "orderBy", "limit", "addDoc"];
+    "orderBy", "limit", "addDoc", "runTransaction", "and"];
   return {
     ...(await original<object>()),
     ...Object.fromEntries(names.map((name) => [name, (...args: any[]) => api[name](...args)])),
   };
 });
 vi.mock("firebase/functions", () => ({
-  httpsCallable: () => async (data: any) => ({ data: { token: `token:${data.secretHash}` } }),
+  httpsCallable: () => async (data: any) => {
+    if (navigator.onLine === false) throw new Error("internal");
+    return { data: { token: `token:${data.secretHash}` } };
+  },
 }));
 vi.mock("@configs", () => ({ functions: {}, getCurrentUser: () => null }));
 
@@ -75,6 +78,23 @@ describe("unlocking with a password", () => {
     await expect(getEncryptor().encrypt({ name: "x" })).rejects.toThrow("not initialized");
   });
 
+  it("stores the token when the connection is back, unless the account was left", async () => {
+    const TOKEN = `guapp_crypto.token.${UID}`;
+    await seedAccount("right password", true);
+    Object.defineProperty(navigator, "onLine", { value: false, configurable: true });
+    await unlock("right password");
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    expect(localStorage.getItem(TOKEN)).toBeNull();
+
+    Object.defineProperty(navigator, "onLine", { value: true, configurable: true });
+    window.dispatchEvent(new Event("online"));
+    await vi.waitFor(() => expect(localStorage.getItem(TOKEN)).toContain("token:"));
+
+    localStorage.removeItem(TOKEN);
+    await new CryptoPassRepository(UID).saveToken(await Encryptor.createHash("another"));
+    expect(localStorage.getItem(TOKEN)).toBeNull();
+  });
+
   it("accepts the right password after a wrong one", async () => {
     await seedAccount("right password", true);
     await expect(unlock("wrong")).rejects.toThrow(REFUSED);
@@ -112,13 +132,57 @@ describe("unlocking with a password", () => {
     expect(await readUser("right password")).toMatchObject({ fullyMigrated: true });
   });
 
-  it("reports a failed migration and leaves it to be resumed", async () => {
+  it("enters even if the migration fails, and leaves it to be resumed", async () => {
     await seedAccount("right password", false);
-    vi.spyOn(getRepositories().accounts, "saveAll").mockRejectedValueOnce(new Error("unavailable"));
-    await expect(unlock("right password")).rejects.toThrow("unavailable");
+    vi.spyOn(getRepositories().accounts, "reencrypt").mockRejectedValueOnce(new Error("unavailable"));
+    await unlock("right password");
     expect(await readUser("right password")).toMatchObject({ fullyMigrated: false });
     await unlock("right password");
     expect(await readUser("right password")).toMatchObject({ fullyMigrated: true });
+  });
+
+  it("reads documents still under the old key when the app opens with the saved password", async () => {
+    await seedAccount("right password", true);
+    const legacy = await encryptorFor(UID, true);
+    fake.remoteSet(`${USER}/Accounts/old`, await legacy.encrypt({ name: "Antiga", initialBalance: 100.5, _updatedAt: new Date() }));
+    clearRepositories();
+    const { accounts } = await resetRepositories(UID, await Encryptor.createHash("right password"));
+    await accounts.waitUntilReady();
+    expect(accounts.getLocalById("old")).toMatchObject({ name: "Antiga", initialBalance: 100.5 });
+  });
+
+  it("enters offline before the migration is finished", async () => {
+    await seedAccount("right password", false);
+    await getRepositories().user.getUserData();
+    await getRepositories().accounts.getAll().catch(() => {});
+    fake.online = false;
+    Object.defineProperty(navigator, "onLine", { value: false, configurable: true });
+    await unlock("right password");
+    Object.defineProperty(navigator, "onLine", { value: true, configurable: true });
+    expect(await readUser("right password")).toMatchObject({ fullyMigrated: false });
+  });
+
+  it("keeps what is edited while the migration runs", async () => {
+    await seedAccount("right password", false);
+    const legacy = await encryptorFor(UID, true);
+    for (let i = 0; i < 150; i++) {
+      const content = { name: `Conta ${i}`, initialBalance: i, _updatedAt: new Date() };
+      fake.remoteSet(`${USER}/Accounts/x${String(i).padStart(3, "0")}`, await legacy.encrypt(content));
+    }
+    const { accounts } = getRepositories();
+    const reencrypt = accounts.reencrypt.bind(accounts);
+    vi.spyOn(accounts, "reencrypt").mockImplementation(async (ids, onProgress) => {
+      let edited = false;
+      return reencrypt(ids, async (done) => { onProgress?.(done); if (!edited) { edited = true; await edit(); } });
+    });
+    const edit = () => accounts.set({ id: "x140", name: "Editada", initialBalance: 999 } as any, true);
+
+    await unlock("right password");
+    await vi.waitFor(async () => {
+      const stored = await (await encryptorFor("right password")).decrypt(fake.server.get(`${USER}/Accounts/x140`)!);
+      expect(stored).toMatchObject({ name: "Editada", initialBalance: 999 });
+    });
+    expect([...fake.server].filter(([path, data]) => path.includes("/Accounts/") && data.encrypted !== 1)).toEqual([]);
   });
 
   it("leaves a document of an unknown key untouched while migrating", async () => {

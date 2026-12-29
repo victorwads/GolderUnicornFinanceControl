@@ -11,7 +11,9 @@ export class CreditCardInvoice extends DocumentModel {
     public paymentDate?: Date,
     public paymentAccountId?: string,
     public paidValue?: number,
-    public importInfo?: string
+    public importInfo?: string,
+    /** False after the person reopened it. A saved invoice without this field is closed. */
+    public closed?: boolean
   ) {
     super(id);
   }
@@ -22,6 +24,14 @@ export class CreditCardInvoice extends DocumentModel {
 
   public get paid(): boolean {
     return this.paidValue !== undefined && !!this.paymentAccountId && !!this.paymentDate;
+  }
+
+  /**
+   * What left the account. Invoices saved before partial payments, which do not have `closed`, always
+   * counted their whole value: their paidValue may come from an import and was never used.
+   */
+  public get paidAmount(): number {
+    return this.closed === undefined ? this.value : this.paidValue ?? 0;
   }
 
   public static nowName(): string {

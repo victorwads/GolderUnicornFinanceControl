@@ -20,11 +20,18 @@ import RepositoryWithCrypt from "./RepositoryWithCrypt";
 import CryptoPassRepository from "./CryptoPassRepository";
 import AiCallsRepository from "./AiCallsRepository";
 import RecurrentTransactionsRepository from "./RecurrentRegistryRepository";
+import BalanceSnapshotsRepository from "./BalanceSnapshotsRepository";
 export { default as AiCallsRepository } from './AiCallsRepository';
 export { default as CryptoPassRepository } from './CryptoPassRepository';
 export { default as RepositoryWithCrypt } from './RepositoryWithCrypt';
 export { default as BaseRepository } from './BaseRepository';
 export type { WriteState } from './BaseRepository';
+export type { AccountBalances, BalanceChange } from './BalanceSnapshotsRepository';
+export type { DateRange, LoadResult, WalkOptions, WalkVisitor } from './PeriodRepository';
+export type { FinancialMonthConfig } from './financialMonth';
+export { readLocalFinancialMonth } from './financialMonth';
+export { addWriteRejectionListener } from './writeRejections';
+export type { WriteRejection } from './writeRejections';
 
 export class Repositories {
   constructor(
@@ -53,6 +60,8 @@ export type RepositoriesInstance = {
   uid: string;
   instances: Repositories
   encryptor: Encryptor;
+  /** Derived data: outside of Repositories so it is not in backups or in the re-encryption. */
+  balanceSnapshots: BalanceSnapshotsRepository;
 }
 let repositorieInstances: RepositoriesInstance | null = null;
 
@@ -81,7 +90,14 @@ export async function resetRepositories(uid: string, secretHash?: Hash | null): 
   )
 
   const encryptor = new Encryptor(CryptoPassRepository.ENCRYPTION_VERSION);
-  repositorieInstances = { uid, instances, encryptor };
+  const { accounts, accountTransactions, creditCardsInvoices, user } = instances;
+  const balanceSnapshots = new BalanceSnapshotsRepository(uid, encryptor);
+  accountTransactions.setBalanceSnapshots(balanceSnapshots);
+  creditCardsInvoices.setBalanceSnapshots(balanceSnapshots);
+  accounts.setBalanceSnapshots(balanceSnapshots);
+  user.setBalanceSnapshots(balanceSnapshots);
+  repositorieInstances?.balanceSnapshots.stop();
+  repositorieInstances = { uid, instances, encryptor, balanceSnapshots };
 
   // Documents older than the password use a key made from the uid (version `true`).
   // It is always loaded, so an interrupted migration can still read them.
@@ -98,6 +114,7 @@ export async function resetRepositories(uid: string, secretHash?: Hash | null): 
   });
   
   await Promise.all(toWait);
+  balanceSnapshots.start();
 
   return instances;
 }
@@ -107,8 +124,14 @@ export function getEncryptor(): Encryptor {
   return repositorieInstances?.encryptor;
 }
 
+export function getBalanceSnapshots(): BalanceSnapshotsRepository {
+  if (!repositorieInstances) throw new Error('getBalanceSnapshots not initialized. Call resetRepositories() first.');
+  return repositorieInstances.balanceSnapshots;
+}
+
 export function clearRepositories(): void {
   resetWaiter.reset();
+  repositorieInstances?.balanceSnapshots.stop();
   repositorieInstances = null;
 }
 

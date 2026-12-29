@@ -1,15 +1,17 @@
 import {
-  doc, DocumentData,
-  or, query, Query, where,
-  writeBatch,
+  deleteField, doc, DocumentData, DocumentReference, FieldValue, getDoc, getDocFromCache,
+  or, query, Query, runTransaction, Timestamp, where,
 } from "firebase/firestore";
 
 import { DocumentModel } from "@models";
 import { ProjectStorage } from '@utils/ProjectStorage';
 
 import Encryptor from "../crypt/Encryptor";
-import BaseRepository, { MAX_BATCH_WRITES } from "./BaseRepository";
+import BaseRepository, { DocumentWrite } from "./BaseRepository";
 import { addResourceUse } from "./ResourcesUseRepositoryShared";
+
+/** Documents re-encrypted per transaction. */
+const REENCRYPT_CHUNK = 100;
 
 export default abstract class RepositoryWithCrypt<Model extends DocumentModel> extends BaseRepository<Model> {
 
@@ -59,20 +61,17 @@ export default abstract class RepositoryWithCrypt<Model extends DocumentModel> e
   protected override async fromFirestore(id: string, data: DocumentData): Promise<Model> {
     if (!this.encryptor) throw new Error('Encryptor not initialized');
 
-    if (data && data.encrypted) {
-      // When something cannot be decrypted, the result keeps the `encrypted` mark
-      const newData = await this.encryptor.decrypt(data);
-      return await super.fromFirestore(id, newData);
-    }
-    const model = await super.fromFirestore(id, data);
+    // When something cannot be decrypted, the result keeps the `encrypted` mark
+    const content = data && data.encrypted ? await this.encryptor.decrypt(data) : data;
+    const model = await super.fromFirestore(id, content);
 
-    if (!this.encryptionDisabled()) {
+    if (!this.encryptionDisabled() && !content?.encrypted && !this.isCurrentFormat(data ?? {})) {
       this.encryptQueeue.set(id, model);
     }
     return model;
   }
 
-  protected override async toFirestore(model: Model): Promise<DocumentData> {
+  protected override async toFirestore(model: Model | DocumentData): Promise<DocumentData> {
     if (!this.encryptor) throw new Error('Encryptor not initialized');
 
     const data = await super.toFirestore(model);
@@ -96,29 +95,51 @@ export default abstract class RepositoryWithCrypt<Model extends DocumentModel> e
   private encryptQueeue: Map<string, Model> = new Map();
   private encryptingQueue = false;
 
-  /** Encrypts the documents that were read in plain text. */
+  /**
+   * Stores under the current key the documents that are in plain text or under an older one.
+   * In a transaction, from what the server has at that moment: writing what was read before
+   * could undo an edit made meanwhile, here or on another device. Needs a connection.
+   */
+  public async reencrypt(ids: string[], onProgress?: (done: number) => void): Promise<void> {
+    for (let start = 0; start < ids.length; start += REENCRYPT_CHUNK) {
+      const chunk = ids.slice(start, start + REENCRYPT_CHUNK);
+      const writes = await runTransaction(this.db, async (transaction) => {
+        const snaps = await Promise.all(chunk.map((id) => transaction.get(doc(this.ref, id))));
+        let count = 0;
+        for (const snap of snaps) {
+          const data = snap.data();
+          if (!data || this.isCurrentFormat(data)) continue;
+          const upgraded = await this.toCurrentFormat(data);
+          if (!upgraded) continue;
+          // The date is what makes the other devices read it again
+          transaction.set(snap.ref, { ...upgraded, _updatedAt: new Date() });
+          count++;
+        }
+        return count;
+      });
+      addResourceUse({ db: { remote: { docReads: chunk.length, writes } } });
+      onProgress?.(start + chunk.length);
+    }
+  }
+
+  /** The screens may build a new model for an existing id, without the mark of what was not decrypted. */
+  public override async set(model: Model | DocumentData, merge: boolean = false, update?: boolean): Promise<DocumentReference<Model>> {
+    const stored = !merge && model.id ? this.getStored(model.id) ?? (await this.readStored(model.id))?.model : undefined;
+    if ((stored as { encrypted?: unknown } | undefined)?.encrypted) {
+      throw new Error(`${this.entityName} ${model.id} could not be decrypted and was not changed`);
+    }
+    return super.set(model, merge, update);
+  }
+
+  /** Runs after each read, on what was queued by fromFirestore(). */
   private async proccessEncryptionQueue() {
-    if (this.encryptingQueue || this.encryptQueeue.size === 0) return;
+    if (this.encryptingQueue || this.encryptQueeue.size === 0 || navigator.onLine === false) return;
     this.encryptingQueue = true;
 
-    const taken = [...this.encryptQueeue].slice(0, MAX_BATCH_WRITES);
+    const taken = [...this.encryptQueeue].slice(0, REENCRYPT_CHUNK);
+    taken.forEach(([id]) => this.encryptQueeue.delete(id));
     try {
-      const batch = writeBatch(this.db);
-      let writes = 0;
-      for (const [id] of taken) {
-        this.encryptQueeue.delete(id);
-        // Uses what is in memory now: the document may have been edited or removed since
-        const model = this.getStored(id);
-        if (!model) continue;
-        batch.set(doc(this.ref, id), await this.toFirestore(model));
-        writes++;
-      }
-      if (writes === 0) return;
-
-      await batch.commit();
-      addResourceUse({
-        db: { remote: { writes } }
-      });
+      await this.reencrypt(taken.map(([id]) => id));
     } catch (error) {
       // Kept for the next read
       for (const [id, model] of taken) {
@@ -130,5 +151,77 @@ export default abstract class RepositoryWithCrypt<Model extends DocumentModel> e
     }
 
     if (this.encryptQueeue.size > 0) await this.proccessEncryptionQueue();
+  }
+
+  /** Whether the document is stored the way this repository writes now. */
+  private isCurrentFormat(data: DocumentData): boolean {
+    return this.encryptionDisabled() ? !data.encrypted : data.encrypted === this.encryptor?.currentVersion;
+  }
+
+  /** The whole document under the current key. Null when it cannot be decrypted. */
+  private async toCurrentFormat(data: DocumentData): Promise<DocumentData | null> {
+    if (!this.encryptor) throw new Error('Encryptor not initialized');
+    const plain = data.encrypted ? await this.encryptor.decrypt(data) : { ...data };
+    if (plain.encrypted) return null;
+    delete plain.encrypted;
+    const content = toDates(plain);
+    return this.encryptionDisabled() ? content : this.encryptor.encrypt(content);
+  }
+
+  /**
+   * A merge leaves the other fields as they are but replaces the mark that tells their key,
+   * so it can only go over a document in the current format. Otherwise the whole document is
+   * rewritten first, in the same batch.
+   */
+  protected override async prepareWrites(id: string, model: Model | DocumentData, merge: boolean): Promise<DocumentWrite[]> {
+    const writes = await super.prepareWrites(id, model, merge);
+    if (!merge) return writes;
+    if (!this.encryptionDisabled()) refuseValueTransforms(writes[0].data, this.entityName);
+
+    const { data, known } = await this.readRaw(id);
+    if (!known) throw new Error(`${this.entityName} ${id} is not on this device: connect to the internet to change it`);
+    if (!data || this.isCurrentFormat(data)) return writes;
+
+    // Rare and rewrites everything, so it starts from the newest version when possible
+    const newest = navigator.onLine === false ? data : (await getDoc(doc(this.ref, id)).catch(() => null))?.data() ?? data;
+    return [...await this.prepareUpgrade(id, newest), ...writes];
+  }
+
+  /** What has to be written before a merge over the document, in the same commit. */
+  protected async prepareUpgrade(id: string, data: DocumentData): Promise<DocumentWrite[]> {
+    if (this.isCurrentFormat(data)) return [];
+    const upgraded = await this.toCurrentFormat(data);
+    if (!upgraded) throw new Error(`${this.entityName} ${id} could not be decrypted and was not changed`);
+    return [{ data: upgraded, merge: false }];
+  }
+
+  /** The stored document, pending writes included. `known` is false when it cannot be told if it exists. */
+  private async readRaw(id: string): Promise<{ data?: DocumentData; known: boolean }> {
+    const ref = doc(this.ref, id);
+    const local = await getDocFromCache(ref).catch(() => null);
+    if (local?.exists()) return { data: local.data(), known: true };
+    if (navigator.onLine === false) return { known: local !== null };
+    const remote = await getDoc(ref).catch(() => null);
+    return { data: remote?.data(), known: remote !== null };
+  }
+}
+
+/** Firestore dates become Dates, which are encrypted; Timestamps are not. */
+function toDates(value: any): any {
+  if (value instanceof Timestamp) return value.toDate();
+  if (Array.isArray(value)) return value.map(toDates);
+  if (value?.constructor === Object)
+    return Object.fromEntries(Object.entries(value).map(([key, item]) => [key, toDates(item)]));
+  return value;
+}
+
+/** The server would add or join plain values with encrypted ones. Removing a field is fine. */
+function refuseValueTransforms(value: any, entityName: string): void {
+  if (value instanceof FieldValue) {
+    if (!value.isEqual(deleteField())) throw new Error(`${entityName} is encrypted: increment and array operations are not possible`);
+  } else if (Array.isArray(value)) {
+    value.forEach((item) => refuseValueTransforms(item, entityName));
+  } else if (value?.constructor === Object) {
+    Object.values(value).forEach((item) => refuseValueTransforms(item, entityName));
   }
 }

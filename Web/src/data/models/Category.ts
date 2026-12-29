@@ -36,11 +36,13 @@ export class Category extends DocumentModel {
         },
       },
       required: ["name", "icon", "color"],
+      clearable: ["parentId"],
     },
     from: (params, repositories, update, oldData) => {
-      const { assignId, assignString, assignColor, ensureUnique, toResult, errors } = new ModelContext(
+      const { assignCategory, assignString, assignColor, ensureUnique, toResult, errors } = new ModelContext(
         repositories.categories.modelClass,
-        update
+        update,
+        Category.metadata.aiToolCreator.clearable
       );
 
       if (params.name !== undefined || params.parentId !== undefined) {
@@ -58,7 +60,7 @@ export class Category extends DocumentModel {
       if (update && params.parentId && String(params.parentId) === String(params.id)) {
         errors.push("A category cannot be its own parent.");
       }
-      assignId("parentId", repositories.categories, params.parentId);
+      assignCategory("parentId", repositories.categories, params.parentId);
       assignString("name", params.name);
       assignString("icon", params.icon);
       assignColor("color", params.color);

@@ -7,7 +7,7 @@ vi.mock("firebase/firestore", async (original) => {
   const api = new Proxy({} as any, { get: (_, name) => holder.fake.api[name] });
   const names = ["getFirestore", "collection", "doc", "where", "or", "query", "getDocs", "getDocsFromCache", "getDoc",
     "getDocFromCache", "getCountFromServer", "setDoc", "deleteDoc", "writeBatch", "onSnapshot",
-    "orderBy", "limit", "addDoc"];
+    "orderBy", "limit", "addDoc", "runTransaction", "and"];
   return {
     ...(await original<object>()),
     ...Object.fromEntries(names.map((name) => [name, (...args: any[]) => api[name](...args)])),
@@ -15,8 +15,10 @@ vi.mock("firebase/firestore", async (original) => {
 });
 vi.mock("./ResourcesUseRepositoryShared", () => ({ addResourceUse: vi.fn() }));
 
+import { arrayUnion, deleteField, increment } from "firebase/firestore";
 import BaseRepository from "./BaseRepository";
 import RepositoryWithCrypt from "./RepositoryWithCrypt";
+import { addWriteRejectionListener } from "./writeRejections";
 import { DocumentModel } from "../models/DocumentModel";
 import Encryptor from "../crypt/Encryptor";
 
@@ -101,6 +103,28 @@ describe("sync cursor", () => {
 
     expect(await (await open()).getAll()).toHaveLength(51);
     expect(fake.serverReads).toEqual([50, 1]);
+  });
+
+  it("reads an import again only once, and still finds late changes", async () => {
+    vi.useFakeTimers({ toFake: ["Date"], now: new Date("2026-07-20T12:00:00") });
+    const at = (hours: number) => new Date(new Date("2026-07-20T12:00:00").getTime() + hours * 3_600_000);
+    for (let i = 0; i < 100; i++) fake.remoteSet(path(`i${i}`), { _updatedAt: at(0) });
+    await (await open()).getAll();
+    const reads: number[] = [];
+    for (const hours of [3, 6, 12, 25, 28]) {
+      vi.setSystemTime(at(hours));
+      fake.serverReads = [];
+      await (await open()).getAll();
+      reads.push(fake.serverReads.reduce((a, b) => a + b, 0));
+    }
+    // The first time it still falls in the short overlap, as it had just been made
+    // Nor on the next day: the server tells that there is nothing else
+    expect(reads).toEqual([100, 0, 0, 0, 0]);
+
+    // Made two days before by a device that was offline until now
+    vi.setSystemTime(at(72));
+    fake.remoteSet(path("late"), { _updatedAt: at(24) });
+    expect(ids(await (await open()).getAll())).toContain("late");
   });
 
   it("does a full sync when the disk cache was dropped but the cursor was not", async () => {
@@ -257,6 +281,8 @@ describe("writes", () => {
     await repo.set(new Item("a", 1));
     const rejected = vi.fn();
     repo.addWriteRejectedListener(rejected);
+    const anywhere = vi.fn();
+    const stop = addWriteRejectionListener(anywhere);
     setOnline(false);
     await expect(repo.saveAll([new Item("a", 2), new Item("b", 3)])).resolves.toBe("pending");
     expect(repo.getLocalById("a")?.value).toBe(2);
@@ -266,6 +292,8 @@ describe("writes", () => {
     expect(repo.getLocalById("a")?.value).toBe(1);
     expect(repo.getLocalById("b")).toBeUndefined();
     expect(rejected).toHaveBeenCalledWith(["a", "b"], fake.writeError);
+    expect(anywhere).toHaveBeenCalledWith({ entityName: "Item", ids: ["a", "b"], error: fake.writeError });
+    stop();
   });
 
   it("does not wait forever when the server does not answer", async () => {
@@ -319,13 +347,120 @@ describe("writes", () => {
   });
 });
 
+describe("documents under an older key", () => {
+  // Written by the code before the per-version keys (commit 6af2bfe), with the uid "user-1"
+  const LEGACY = {"name":"$O5nzVmDsSccWkpBYs:9Nziruhr8sQ4L/mX0TwESMAjqcJ+8UQFnIQ8OA==","initialBalance":404049,"archived":36505025142,"opened":7039748162543,"tags":["$OyNzpHV/YbPOkmCWb:Ac+uNRkEeM+wi8kgeawkIHI=","$OpdFqNwNiA6NMRWVA:L9SH04Mxlm9iwEEsF9r/gYQ="],"_updatedAt":7039748162543,"nested":{"amount":-46951,"note":"$OVwcMSxYNHmueiMEc:GvHk6dK9msvgHic8izaNVJ5S","encrypted":true},"encrypted":true};
+  const OTHER_KEY = {"name":"$OpvN61z9kOmvyIfgQ:AofAgXkZgLlrnfJO54HGRGxlC6fsND8kbp1IMA==","initialBalance":455249,"archived":365070047602,"opened":7039748213743,"tags":["$OK4jF4YwfbfYEFzCr:eojK+lwHY8h5gsDy+1QNXU4=","$O7+Jkr5S9wCX2/wfs:QWX5+JkxhGZdr+QUr/+EqN4="],"_updatedAt":7039748213743,"nested":{"amount":4249,"note":"$OZE3M3XvlhxJM5X0J:7k2XYl3mNVpRVZ8dj6CPfv6J","encrypted":true},"encrypted":true};
+  const CONTENT = {
+    name: "Conta antiga", initialBalance: 100.5, archived: true, opened: new Date("2025-10-08T15:24:00.123Z"),
+    tags: ["a", "b"], nested: { amount: -12.25, note: "é" },
+  };
+  const read = async (id = "old") => encryptor.decrypt(fake.server.get(secretPath(id))!);
+  /** Loaded in memory and in the local cache, without the queue having run. */
+  const cached = (id: string, data: any) => { fake.remoteSet(secretPath(id), data); fake.local.set(secretPath(id), fake.server.get(secretPath(id))!); };
+
+  beforeEach(async () => { await encryptor.initWithPass("user-1", true); });
+
+  it.each(["set", "saveAll"])("keeps every field in a partial %s", async (method) => {
+    cached("old", LEGACY);
+    const repo: any = await openSecret();
+    if (method === "set") await repo.set({ id: "old", name: "Nova" }, true);
+    else await repo.saveAll([{ id: "old", name: "Nova" }], { merge: true });
+    expect(await read()).toMatchObject({ ...CONTENT, name: "Nova" });
+    expect(fake.server.get(secretPath("old"))!.encrypted).toBe(1);
+    expect(repo.getLocalById("old")).toMatchObject({ ...CONTENT, name: "Nova" });
+    expect(fake.batches).toEqual([2]);
+  });
+
+  it("keeps every field when deleting, offline and for plain documents", async () => {
+    cached("old", LEGACY);
+    cached("plain", { ...CONTENT, _updatedAt: new Date() });
+    const repo = await openSecret();
+    setOnline(false);
+    await repo.deleteMany(["old", "plain"]);
+    setOnline(true);
+    expect(await read("old")).toMatchObject({ ...CONTENT, _deletedAt: expect.any(Date) });
+    expect(await read("plain")).toMatchObject({ ...CONTENT, _deletedAt: expect.any(Date) });
+  });
+
+  it("reads from the server a document this device does not have", async () => {
+    fake.remoteSet(secretPath("old"), LEGACY);
+    await (await openSecret()).set({ id: "old", name: "Nova" }, true);
+    expect(await read()).toMatchObject({ ...CONTENT, name: "Nova" });
+
+    fake.remoteSet(secretPath("unseen"), LEGACY);
+    setOnline(false);
+    await expect((await openSecret()).set({ id: "unseen", name: "x" }, true)).rejects.toThrow("not on this device");
+  });
+
+  it("starts from the newest version on the server", async () => {
+    cached("old", LEGACY);
+    fake.remoteSet(secretPath("old"), await encryptor.encrypt({ ...CONTENT, initialBalance: 7, _updatedAt: new Date() }));
+    await (await openSecret()).set({ id: "old", name: "Nova" }, true);
+    expect(await read()).toMatchObject({ ...CONTENT, name: "Nova", initialBalance: 7 });
+  });
+
+  it("refuses to change what it cannot decrypt, and never queues it", async () => {
+    cached("bad", OTHER_KEY);
+    const before = fake.server.get(secretPath("bad"));
+    const repo = await openSecret();
+    await expect(repo.set({ id: "bad", name: "x" }, true)).rejects.toThrow("was not changed");
+    await expect(repo.delete("bad")).rejects.toThrow("was not changed");
+    await repo.getAll();
+    await flush();
+    expect(fake.server.get(secretPath("bad"))).toBe(before);
+    expect(fake.batches).toEqual([]);
+  });
+
+  it("refuses to replace it by id, whether or not it is in memory, unless in a restore", async () => {
+    cached("bad", OTHER_KEY);
+    const before = fake.server.get(secretPath("bad"));
+    for (const load of [false, true]) {
+      const repo = await openSecret();
+      if (load) await repo.getAll();
+      await expect(repo.set(new Item("bad", 1, "Nova"))).rejects.toThrow("was not changed");
+      expect(fake.server.get(secretPath("bad"))).toBe(before);
+    }
+    await (await openSecret()).saveAll([new Item("bad", 1, "Do backup")]);
+    expect(await read("bad")).toMatchObject({ name: "Do backup" });
+  });
+
+  it("removes a field and refuses operations on encrypted values", async () => {
+    cached("old", LEGACY);
+    const repo = await openSecret();
+    await repo.set({ id: "old", tags: deleteField() }, true);
+    const { tags, ...others } = CONTENT;
+    const stored = await read();
+    expect(stored).toMatchObject(others);
+    expect(stored).not.toHaveProperty("tags");
+    await expect(repo.set({ id: "old", initialBalance: increment(1) }, true)).rejects.toThrow("not possible");
+    await expect(repo.set({ id: "old", tags: arrayUnion("c") }, true)).rejects.toThrow("not possible");
+  });
+
+  it("re-encrypts after reading, without undoing an edit made meanwhile", async () => {
+    fake.remoteSet(secretPath("old"), LEGACY);
+    fake.remoteSet(secretPath("edited"), LEGACY);
+    const repo = await openSecret();
+    const run = fake.api.runTransaction;
+    fake.api.runTransaction = async (db, update) => {
+      fake.api.runTransaction = run;
+      await repo.set({ id: "edited", name: "Editada aqui" }, true);
+      return run(db, update);
+    };
+    await repo.getAll();
+    await vi.waitFor(() => expect(fake.server.get(secretPath("old"))!.encrypted).toBe(1));
+    expect(await read("old")).toMatchObject(CONTENT);
+    expect(await read("edited")).toMatchObject({ ...CONTENT, name: "Editada aqui" });
+  });
+});
+
 describe("encryption", () => {
   it("encrypts every plain document found, over several batches", async () => {
     for (let i = 0; i < 450; i++) fake.remoteSet(secretPath(`i${i}`), { value: i, _updatedAt: new Date() });
     await (await openSecret()).getAll();
     await vi.waitFor(() =>
       expect([...fake.server.values()].filter((data) => data.encrypted === 1)).toHaveLength(450), 5000);
-    expect(fake.batches).toEqual([400, 50]);
+    expect(fake.batches).toEqual([100, 100, 100, 100, 50]);
   });
 
   it("tries again to encrypt after a refused batch", async () => {

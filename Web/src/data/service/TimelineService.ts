@@ -1,4 +1,4 @@
-import { CreditCard, CreditCardInvoice, InvoiceTransaction, RegistryWithDetails } from "@models";
+import { AccountsRegistry, CreditCard, CreditCardInvoice, InvoiceTransaction, RegistryWithDetails } from "@models";
 import { Repositories } from "@repositories";
 import FinancialMonthPeriod from "../utils/FinancialMonthPeriod";
 import searchScore from "../utils/SearchScore";
@@ -27,27 +27,104 @@ export default class TimelineService {
     public readonly period = new FinancialMonthPeriod(1)
   ) {}
 
-  public getFirstRegistryDate(): Date {
-    const accountsRegistry = this.repositories.accountTransactions.firstRegistryDate;
-    const invoicesRegistry = new Date() // this.repositories.creditCardsInvoices.firstRegistryDate;
-    return accountsRegistry < invoicesRegistry ? accountsRegistry : invoicesRegistry;
+  /** Keeps a period in memory until the returned function is called. */
+  public holdPeriod(period: TimelineFilterPeriod): () => void {
+    const releases = this.sources.map((source) => source.hold(period));
+    return () => releases.forEach((release) => release());
   }
 
-  public getAccountItems({
+  /**
+   * Makes the items of a period available to getAccountItems().
+   * @returns false when part of them is not on this device and could not be read.
+   */
+  public async loadPeriod(period: TimelineFilterPeriod, onLocal?: () => void): Promise<boolean> {
+    let waiting = this.sources.length;
+    const onSourceLocal = () => { if (--waiting === 0) onLocal?.(); };
+    const results = await Promise.all(this.sources.map((source) => source.loadPeriod(period, { onLocal: onSourceLocal })));
+    return results.every(({ complete }) => complete);
+  }
+
+  /**
+   * Items of any date, without keeping the history in memory: only what matches the filters.
+   * @param options.localOnly does not download what is missing on this device.
+   * @returns the items, and whether nothing was left out.
+   */
+  public async findAccountItems(
+    filters: TimelineFilterParams,
+    { signal, localOnly = false, onProgress, onVisit }: {
+      signal?: AbortSignal;
+      localOnly?: boolean;
+      onProgress?: (items: RegistryWithDetails[]) => void;
+      /** Called with the oldest date read so far. */
+      onVisit?: (date: Date) => void;
+    } = {}
+  ): Promise<{ items: RegistryWithDetails[]; complete: boolean }> {
+    const { period: range, limit } = filters;
+    const { accountTransactions, creditCardsInvoices } = this.repositories;
+    const found: RegistryWithDetails[] = [];
+    const getItems = () => this.arrange(found, filters);
+
+    // The newest come first, so each collection stops when it has enough
+    const visitor = <Model>(select: (items: Model[]) => RegistryWithDetails[]) => {
+      const visit = { count: 0, enough: false };
+      return {
+        visit,
+        onItems: (items: Model[]) => {
+          const selected = select(items);
+          found.push(...selected);
+          visit.count += selected.length;
+          if (selected.length > 0 && !signal?.aborted) onProgress?.(getItems());
+          visit.enough = !!limit && visit.count >= limit;
+          if (visit.enough) return false;
+        },
+      };
+    };
+    const entries = visitor<AccountsRegistry>((items) => {
+      const oldest = items[items.length - 1]?.date;
+      if (oldest) onVisit?.(oldest);
+      return this.applySearch(this.selectEntries(items, filters), filters.search);
+    });
+    const invoices = visitor<CreditCardInvoice>((items) => this.applySearch(this.selectInvoices(items, filters), filters.search));
+
+    const method = localOnly ? "walkLocal" : "walk";
+    const [entriesResult, invoicesResult] = await Promise.all([
+      accountTransactions[method]({ range, signal }, entries.onItems),
+      creditCardsInvoices[method]({ range, signal }, invoices.onItems),
+    ]);
+    return {
+      items: getItems(),
+      complete: (entriesResult.complete || entries.visit.enough) && (invoicesResult.complete || invoices.visit.enough),
+    };
+  }
+
+  /** Items of the entries in memory: see loadPeriod(). */
+  public getAccountItems(filters: TimelineFilterParams = {}): RegistryWithDetails[] {
+    const { accountTransactions, creditCardsInvoices } = this.repositories;
+    const items = [
+      ...this.selectEntries(accountTransactions.getCache(), filters),
+      ...this.selectInvoices(creditCardsInvoices.getCache(), filters),
+    ];
+    return this.arrange(this.applySearch(items, filters.search), filters);
+  }
+
+  private get sources() {
+    const { accountTransactions, creditCardsInvoices } = this.repositories;
+    return [accountTransactions, creditCardsInvoices];
+  }
+
+  private selectEntries(entries: AccountsRegistry[], {
     period: periodData,
     categoryIds = [],
     tags = [],
     accountIds = [],
-    limit,
     showArchived = false,
     light = false,
-    paid,
-    search
-  }: TimelineFilterParams = {}): RegistryWithDetails[] {
-    const { accounts, categories, accountTransactions: accountRegistries, creditCards, creditCardsInvoices } = this.repositories;
+    paid
+  }: TimelineFilterParams): RegistryWithDetails[] {
+    const { accounts, categories } = this.repositories;
     const period = periodData && TimelineFilterPeriodImpl.fromData(periodData);
 
-    const debit = accountRegistries.getCache()
+    return entries
       .filter(r => 
         // Paid
         (paid === undefined || r.paid === paid) &&
@@ -69,8 +146,22 @@ export default class TimelineService {
         sourceName: accounts.getLocalById(registry.accountId)?.name || 'Unknown Source',
       }));
 
-    const credit = categoryIds.length === 0 || categoryIds.includes(InvoiceTransaction.categoryId)
-      ? creditCardsInvoices.getCache()
+  }
+
+  private selectInvoices(invoices: CreditCardInvoice[], {
+    period: periodData,
+    categoryIds = [],
+    tags = [],
+    accountIds = [],
+    showArchived = false,
+    light = false,
+    paid
+  }: TimelineFilterParams): RegistryWithDetails[] {
+    const { accounts, categories, creditCards } = this.repositories;
+    const period = periodData && TimelineFilterPeriodImpl.fromData(periodData);
+
+    return categoryIds.length === 0 || categoryIds.includes(InvoiceTransaction.categoryId)
+      ? invoices
       .filter(r => 
         // Only paid invoices are account entries
         !!r.paymentDate && !!r.paymentAccountId &&
@@ -96,15 +187,16 @@ export default class TimelineService {
         sourceName: accounts.getLocalById(invoice.paymentAccountId)?.name || 'Unknown Source',
       }))
       : [];
-
-    const registries = ([...debit, ...credit])
-      .sort((a, b) => sortableTime(b.registry.date) - sortableTime(a.registry.date));
-
-    const filtered = search ? this.applySearch(registries, search) : registries;
-    return limit && limit > 0 ? filtered.slice(0, limit) : filtered;
   }
 
-  private applySearch(registries: RegistryWithDetails[], query: string): RegistryWithDetails[] {
+  /** By date, or by relevance when searching. */
+  private arrange(items: RegistryWithDetails[], { limit, search }: TimelineFilterParams): RegistryWithDetails[] {
+    const sorted = [...items].sort((a, b) => sortableTime(b.registry.date) - sortableTime(a.registry.date));
+    const arranged = this.applySearch(sorted, search);
+    return limit && limit > 0 ? arranged.slice(0, limit) : arranged;
+  }
+
+  private applySearch(registries: RegistryWithDetails[], query: string = ""): RegistryWithDetails[] {
     const trimmed = query.trim();
     if (!trimmed) return registries;
 

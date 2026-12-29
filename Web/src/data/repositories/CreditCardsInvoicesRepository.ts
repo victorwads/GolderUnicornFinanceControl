@@ -1,7 +1,8 @@
 import { WithInvoiceTime, CreditCardInvoice } from "@models";
 
 import getRepositories from ".";
-import RepositoryWithCrypt from './RepositoryWithCrypt';
+import type { WriteState } from "./BaseRepository";
+import BalanceAffectingRepository, { BalanceEffect } from './BalanceAffectingRepository';
 import { Collections } from "../firebase/Collections";
 import { Month } from "@utils/FinancialMonthPeriod";
 
@@ -11,13 +12,32 @@ const monthIndex = ({ year, month }: WithInvoiceTime) => year * 12 + month - 1;
 /** Longest run of months filled without gaps. */
 const MAX_VIRTUAL_MONTHS = 240;
 
-export default class CreditCardInvoicesRepository extends RepositoryWithCrypt<CreditCardInvoice> {
+export default class CreditCardInvoicesRepository extends BalanceAffectingRepository<CreditCardInvoice> {
   constructor() {
     super(
       "Credit Card Invoice",
       `${Collections.Users}/{userId}/${Collections.CreditCardInvoices}`,
       CreditCardInvoice,
     );
+  }
+
+  protected override readonly dateField = 'paymentDate';
+  protected override readonly balanceFields = ['paymentAccountId', 'paymentDate', 'paidValue', 'value', '_deletedAt'];
+
+  protected override getBalanceEffect(invoice: CreditCardInvoice): BalanceEffect {
+    // The balance uses the value of the invoice; paidValue only tells that it was paid
+    const { paymentAccountId, paymentDate, paidValue, value } = invoice;
+    return { accountId: paymentAccountId, date: paymentDate, value, paid: paidValue !== undefined };
+  }
+
+  /**
+   * Changes an invoice from its version on the server, or from the one of this device while
+   * offline, writing only the fields that became different. See change().
+   */
+  public async changeInvoice(
+    id: string, change: (current: CreditCardInvoice | undefined) => CreditCardInvoice
+  ): Promise<WriteState> {
+    return this.change(id, change);
   }
 
   public getNextInvoice(cardId: string): CreditCardInvoice {

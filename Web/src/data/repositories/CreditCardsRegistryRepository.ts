@@ -1,9 +1,11 @@
 import { CreditCardInvoice, CreditCardRegistry } from "@models";
 
-import RepositoryWithCrypt from "./RepositoryWithCrypt";
+import PeriodRepository from "./PeriodRepository";
 import { Collections } from "../firebase/Collections";
 
-export default class CreditCardsRegistryRepository extends RepositoryWithCrypt<CreditCardRegistry> {
+export default class CreditCardsRegistryRepository extends PeriodRepository<CreditCardRegistry> {
+  protected override readonly dateField = 'date';
+
   constructor() {
     super(
       "Credit Card Registry",

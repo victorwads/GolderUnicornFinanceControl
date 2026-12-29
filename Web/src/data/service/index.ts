@@ -1,14 +1,15 @@
 import { getCurrentUser } from "@configs";
-import { ProjectStorage } from '@utils/ProjectStorage';
-import getRepositories, { Repositories } from "@repositories";
+import getRepositories, { getBalanceSnapshots, readLocalFinancialMonth, Repositories } from "@repositories";
 
-import { BalanceService } from "./BalanceService";
+import { BalanceService, BalanceSnapshotStore } from "./BalanceService";
+import { InvoiceService } from "./InvoiceService";
 import TimelineService from "./TimelineService";
 import FinancialMonthPeriod from "../utils/FinancialMonthPeriod";
 
 export type Services = {
   timeline: TimelineService;
   balance: BalanceService;
+  invoices: InvoiceService;
 }
 
 export type ServiceName = keyof Services;
@@ -21,43 +22,37 @@ export type ServicesInstance = {
   instances: Services
 }
 let servicesInstances: ServicesInstance | null = null;
-let unsubscribeAll: (() => void) | null = null;
 
-export function resetServices(uid: string, repositories: Repositories): Services {
+export function resetServices(
+  uid: string, repositories: Repositories, snapshots: BalanceSnapshotStore = getBalanceSnapshots()
+): Services {
   if (servicesInstances?.uid === uid) return servicesInstances.instances;
+  clearServices();
 
-  const cutOff = parseInt(ProjectStorage.get('financeDay') || '1');
-  const mode = (ProjectStorage.get('financeMode') as "start" | "next") || 'start';
-  const period = new FinancialMonthPeriod(cutOff, mode);
+  const { day, mode } = readLocalFinancialMonth();
+  const period = new FinancialMonthPeriod(day, mode);
+  const { accounts, accountTransactions, creditCardsInvoices, creditCardsTransactions, user } = repositories;
 
-  const timeline = new TimelineService(repositories, period);
-  const instances: Services = {
-    timeline,
-    balance: new BalanceService(repositories.accounts, timeline, period),
+  // The balances wait for the financial month of the person, and follow it when it changes
+  const userPeriod = user.getFinancialMonth()
+    .catch((error) => console.warn("Could not read the financial month", error));
+  const syncPeriod = async () => {
+    await userPeriod;
+    const { day: cutOffDay, mode: displayType } = readLocalFinancialMonth();
+    period.setConfig({ cutOffDay, displayType });
   };
 
-  // Repositories notify after their cache changed: local edits, deletions and synced documents.
-  // The balance is rebuilt in a single pass on the next read, whatever month or account changed.
-  const invalidateFrom = () => {
-    instances.balance.invalidateFrom();
-  }
-  const subscriptions = [
-    repositories.accounts.addUpdatedEventListenner(invalidateFrom),
-    repositories.accountTransactions.addUpdatedEventListenner(invalidateFrom),
-    repositories.creditCardsInvoices.addUpdatedEventListenner(invalidateFrom),
-  ]
-
+  const instances: Services = {
+    timeline: new TimelineService(repositories, period),
+    balance: new BalanceService(accounts, accountTransactions, creditCardsInvoices, snapshots, period, syncPeriod),
+    invoices: new InvoiceService(creditCardsInvoices, creditCardsTransactions),
+  };
   servicesInstances = { uid, instances };
-  unsubscribeAll = () => {
-    subscriptions.forEach((un) => un());
-    unsubscribeAll = null;
-  }
   return instances;
 }
 
 export function clearServices(): void {
   servicesInstances = null;
-  unsubscribeAll?.();
 }
 
 export function getServices(): Services {
@@ -70,3 +65,6 @@ export function getServices(): Services {
 }
 
 export type * from "./TimelineService";
+export { sumBalances } from "./BalanceService";
+export { getCurrentInvoiceMonth, getInvoiceDay } from "./invoiceRules";
+export type { InvoiceMonth, InvoiceSummary } from "./invoiceRules";

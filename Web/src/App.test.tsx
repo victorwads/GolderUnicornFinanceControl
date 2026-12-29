@@ -4,10 +4,10 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { FakeFirestore } from "./data/repositories/testing/fakeFirestore";
 
 const UID = "user-1";
-const holder = vi.hoisted(() => ({ fake: null as any, user: { uid: "user-1" }, starts: 0 }));
+const holder = vi.hoisted(() => ({ fake: null as any, user: { uid: "user-1" }, starts: 0, setUser: (_user: unknown) => {} }));
 vi.mock("firebase/firestore", async (original) => {
   const names = ["getFirestore", "collection", "doc", "where", "or", "query", "getDocs", "getDocsFromCache", "getDoc",
-    "getDocFromCache", "getCountFromServer", "setDoc", "deleteDoc", "writeBatch", "onSnapshot"];
+    "getDocFromCache", "getCountFromServer", "setDoc", "deleteDoc", "writeBatch", "onSnapshot", "runTransaction", "and", "limit"];
   return {
     ...(await original<object>()),
     ...Object.fromEntries(names.map((name) => [name, (...args: any[]) => holder.fake.api[name](...args)])),
@@ -18,7 +18,10 @@ vi.mock("firebase/functions", () => ({
     data: name === "cryptoPassEncrypt" ? { token: btoa(data.secretHash) } : { secretHash: atob(data.token) },
   }),
 }));
-vi.mock("firebase/auth", () => ({ getAuth: () => ({}), onAuthStateChanged: () => () => {} }));
+vi.mock("firebase/auth", () => ({
+  getAuth: () => ({}),
+  onAuthStateChanged: (_: unknown, listener: (user: unknown) => void) => { holder.setUser = listener; return () => {}; },
+}));
 vi.mock("@configs", () => ({ functions: {}, getCurrentUser: () => holder.user, saveUser: () => {} }));
 vi.mock("@services", () => ({ resetServices: () => { holder.starts++; }, clearServices: () => {} }));
 vi.mock("@features/routes", () => ({ privateRouter: {}, publicRouter: {} }));
@@ -164,6 +167,35 @@ describe("encryption key download", () => {
     await screen.findByText("Senha de criptografia inválida.");
     await unlock(PASSWORD);
     await screen.findByText("home");
+  });
+
+  it("ignores the start of an account that was left before it finished", async () => {
+    const { default: Encryptor } = await import("./data/crypt/Encryptor");
+    for (const uid of [UID, "user-2"]) {
+      const { hex } = await Encryptor.createHash(`password of ${uid}`);
+      const encryptor = new Encryptor(1);
+      await encryptor.initWithPass(`password of ${uid}`);
+      holder.fake.remoteSet(`Users/${uid}`, await encryptor.encrypt({ privateHash: hex, fullyMigrated: true }));
+      localStorage.setItem(`guapp_crypto.token.${uid}`, btoa(hex));
+    }
+    const getDoc = holder.fake.api.getDoc;
+    let release = () => {};
+    holder.fake.api.getDoc = async (ref: any) => {
+      if (ref.path === `Users/${UID}`) await new Promise<void>((resolve) => { release = resolve; });
+      return getDoc(ref);
+    };
+
+    cleanup();
+    vi.resetModules();
+    const { default: App } = await import("./App");
+    await act(async () => { render(<App />); });
+    await act(async () => { holder.setUser({ uid: "user-2" }); });
+    await screen.findByText("home");
+    await act(async () => { release(); await new Promise((resolve) => setTimeout(resolve, 50)); });
+
+    const { getCurrentRepositoryUserId } = await import("./data/repositories");
+    expect(getCurrentRepositoryUserId()).toBe("user-2");
+    expect(sessionStorage.getItem(`guapp_crypto.secretHash.${UID}`)).toBeNull();
   });
 
   it("discards a saved key that is not the one of the account", async () => {

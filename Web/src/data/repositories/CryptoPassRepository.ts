@@ -13,7 +13,6 @@ import getRepositories, { getEncryptor, RepoName, waitUntilReady } from './';
 const encryptCallable = httpsCallable<EncryptPayload, DecryptPayload>(functions, 'cryptoPassEncrypt');
 const decryptCallable = httpsCallable<DecryptPayload, EncryptPayload>(functions, 'cryptoPassDecrypt');
 
-const CHUNK_SIZE = 100;
 const SESSION_SECRET_KEY = 'crypto.secretHash.'
 const TOKEN_KEY = 'crypto.token.';
 const BACKUP_PENDING_KEY = 'crypto.backupPending.';
@@ -151,11 +150,27 @@ export default class CryptoPassRepository {
 
     // The password is right from here on: a failed migration resumes on the next start
     this.rememberHash(secretHash);
-    this.encryptPassword(secretHash.hex)
-      .then(token => ProjectStorage.set(this.STORAGE_TOKEN_KEY, token))
-      .catch(error => console.error('Failed to store the encryption token', error));
+    void this.saveToken(secretHash);
 
-    if (!fullyMigrated) await this.updateEncryption(secretHash);
+    if (!fullyMigrated) {
+      // Needs a connection. It goes on when the app is opened again
+      await this.updateEncryption(secretHash)
+        .catch(error => console.error('Encryption migration interrupted', error));
+    }
+  }
+
+  /** Creates the token that unlocks the next session. Offline, it waits for the connection. */
+  public async saveToken(secretHash: Hash): Promise<void> {
+    // Another password or account may be in use by the time the connection is back
+    const isCurrent = () => CryptoPassRepository.getSyncHash(this.uid)?.hex === secretHash.hex;
+    if (!isCurrent()) return;
+    try {
+      const token = await this.encryptPassword(secretHash.hex);
+      if (isCurrent()) ProjectStorage.set(this.STORAGE_TOKEN_KEY, token);
+    } catch (error) {
+      console.error('Failed to store the encryption token', error);
+      window.addEventListener('online', () => void this.saveToken(secretHash), { once: true });
+    }
   }
 
   private async encryptPassword(secretHash: string): Promise<string> {
@@ -204,19 +219,18 @@ export default class CryptoPassRepository {
       await waitUntilReady(key as RepoName);
 
       // Deleted documents too, or they would stay under the old key
-      const cached: unknown[] = (repo as any).getCache(true);
+      const cached: { id: string; encrypted?: unknown }[] = (repo as any).getCache(true);
       // What could not be decrypted keeps the mark and must stay as it is
-      const all = cached.filter(i => !(i as any).encrypted);
+      const all = cached.filter(i => !i.encrypted);
       if (all.length < cached.length)
         console.error(`${cached.length - all.length} documents of ${key} could not be decrypted and were left untouched`);
-      prog.sub = { current: 0, max: all.length };
-      
-      while (prog.sub.current < all.length) {
-        const chunk = all.slice(prog.sub.current, prog.sub.current + CHUNK_SIZE);
-        await (repo as RepositoryWithCrypt<any>).saveAll(chunk as any[]);
-        prog.sub.current += chunk.length;
+      const sub = { current: 0, max: all.length };
+      prog.sub = sub;
+      // From the server, not from this list: the person may be editing meanwhile
+      await (repo as RepositoryWithCrypt<any>).reencrypt(all.map(i => i.id), done => {
+        sub.current = done;
         progress({ ...prog });
-      }
+      });
       prog.current += 1;
       delete prog.sub;
       progress({ ...prog });

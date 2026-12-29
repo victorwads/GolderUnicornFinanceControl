@@ -7,20 +7,24 @@ import {
   // Actions
   getDocsFromCache, getDocs, setDoc, writeBatch, getDoc, getDocFromCache,
   getCountFromServer,
-  collection, doc, query, where,
+  collection, deleteField, doc, query, where,
   onSnapshot,
-  deleteDoc,
 } from "firebase/firestore";
 
 import { DocumentModel } from "@models";
 import { ProjectStorage } from "@utils/ProjectStorage";
 import { addResourceUse } from "./ResourcesUseRepositoryShared";
-import { readSyncState, SYNC_OVERLAP_MS, SyncState, syncStateKey } from "./syncState";
+import { notifyWriteRejection } from "./writeRejections";
+import { getRecentSince, readSyncState, SHORT_OVERLAP_MS, SyncState, syncStateKey } from "./syncState";
 
 const queryField: keyof DocumentModel = "_updatedAt";
 
 /** Kept below the 500 operations a Firestore batch has historically accepted. */
 export const MAX_BATCH_WRITES = 400;
+/** A merge may need to rewrite the document first (see DocumentWrite). */
+const MAX_MERGE_WRITES = 2;
+/** Previous versions read from the server, one by one, in a single call. */
+const MAX_LOOKUPS = 20;
 /** How long a write may wait for the server before it is treated as queued. */
 export const WRITE_ACK_TIMEOUT_MS = 5000;
 
@@ -28,10 +32,18 @@ export const WRITE_ACK_TIMEOUT_MS = 5000;
 export type WriteState = "synced" | "pending";
 type WriteRejectedListener = (ids: string[], error: Error) => void;
 
+/** Below this, reading costs about the same as asking how many there are. */
+const MIN_DOCS_TO_COUNT = 20;
 /** Documents decrypted at the same time: much faster than one by one, with bounded memory. */
 const DECODE_BATCH = 500;
 
 type SyncResult = { snap: QuerySnapshot<any>; at: number; full: boolean; pruned: boolean };
+
+/** One step of the write of a document. The steps are applied in order, in the same batch. */
+export type DocumentWrite = { data: DocumentData; merge: boolean };
+type Change<Model> = { id: string; next: Model | null };
+type ChangeBatch<T> = { items: T[]; related: Set<string> };
+const countDocuments = (keys: Set<string>) => new Set([...keys].map((key) => key.split("/")[0])).size;
 
 const isOffline = () => typeof navigator !== "undefined" && navigator.onLine === false;
 
@@ -45,15 +57,20 @@ export default abstract class BaseRepository<Model extends DocumentModel> {
   private listenners: ((repository: BaseRepository<Model>) => void)[] = [];
   protected waitFinished: boolean = false;
   private unsubscribeSnapshot?: () => void;
+  /** State of the last snapshot of the listener, and the decryption of what it brought. */
+  private listenerState = { confirmed: false, pending: false };
+  private decoding: Promise<unknown> = Promise.resolve();
   private writeRejectedListeners: Set<WriteRejectedListener> = new Set();
   /** Ids in the memory cache that came from (or were written to) Firestore. */
-  private storedIds: Set<string> = new Set();
+  protected storedIds: Set<string> = new Set();
+  /** Ids made here: their documents cannot exist before they are written. */
+  protected createdIds: Set<string> = new Set();
   /** Logical clock: stops slow decryption of an old snapshot from replacing newer data. */
-  private clock = 0;
+  protected clock = 0;
   private touchedAt: Map<string, number> = new Map();
   private syncInFlight: { full: boolean; promise: Promise<SyncResult> } | null = null;
   /** Same lower bound for the whole session, so Firestore can resume the query. */
-  private recentSince: Date | null = null;
+  private recentSince: Promise<{ since: Date; isWide: boolean }> | null = null;
   private countVerified: boolean = false;
 
   constructor(
@@ -79,6 +96,7 @@ export default abstract class BaseRepository<Model extends DocumentModel> {
     if (this.listenners.length === 0 && this.unsubscribeSnapshot) {
       this.unsubscribeSnapshot();
       this.unsubscribeSnapshot = undefined;
+      this.listenerState = { confirmed: false, pending: false };
     }
   }
 
@@ -88,12 +106,43 @@ export default abstract class BaseRepository<Model extends DocumentModel> {
     return () => { this.writeRejectedListeners.delete(listener); };
   }
 
-  /** Id for a document that has not been written yet. */
-  public newId(): string {
-    return doc(this.ref).id;
+  /**
+   * True when the listener is connected, everything the server sent is already in
+   * getCache() and no local change is waiting to be sent.
+   */
+  public async isLive(): Promise<boolean> {
+    await this.decoding;
+    return !!this.unsubscribeSnapshot && this.listenerState.confirmed && !this.listenerState.pending;
   }
 
-  private callEventListenners() {
+  /** Whether the listener is connected, even with local changes waiting to be sent. */
+  protected isConfirmed(): boolean {
+    return !!this.unsubscribeSnapshot && this.listenerState.confirmed;
+  }
+
+  /** Reads a document of the persistent cache, which may not be in memory. */
+  protected async readStored(id: string): Promise<{ model: Model; isPending: boolean } | undefined> {
+    const snap = await getDocFromCache(doc(this.ref, id)).catch(() => null);
+    if (!snap?.exists()) return undefined;
+    return { model: await this.fromFirestore(snap.id, snap.data()), isPending: snap.metadata.hasPendingWrites };
+  }
+
+  /** Undefined when it does not exist, null when the server did not answer. */
+  protected async readFromServer(id: string): Promise<Model | undefined | null> {
+    const snap = await getDoc(doc(this.ref, id)).catch(() => null);
+    if (!snap || snap.metadata.fromCache) return null;
+    addResourceUse({ db: { remote: { docReads: 1 } } });
+    return snap.exists() ? this.fromFirestore(snap.id, snap.data()) : undefined;
+  }
+
+  /** Id for a document that has not been written yet. */
+  public newId(): string {
+    const { id } = doc(this.ref);
+    this.createdIds.add(id);
+    return id;
+  }
+
+  protected callEventListenners() {
     this.listenners.forEach(l => {
       try {
         l(this);
@@ -109,6 +158,12 @@ export default abstract class BaseRepository<Model extends DocumentModel> {
 
   public get isReady(): boolean {
     return this.waitFinished;
+  }
+
+  /** Documents of this collection with changes the server has not confirmed yet, from any tab. */
+  public async countPendingWrites(): Promise<number> {
+    const local = await getDocsFromCache(this.ref);
+    return local.docs.filter((document) => document.metadata.hasPendingWrites).length;
   }
 
   public async waitUntilReady(): Promise<void> {
@@ -186,13 +241,82 @@ export default abstract class BaseRepository<Model extends DocumentModel> {
     return result;
   }
 
+  /** Whether the persistent cache has the whole collection, apart from recent changes. */
+  protected hasAllLocally(): boolean {
+    return this.readState() !== null;
+  }
+
+  protected readState(now: number = Date.now()): SyncState | null {
+    return readSyncState(syncStateKey(this.collectionName), now);
+  }
+
+  /** The same for the whole session. `isWide` when it does the work of the large overlap. */
+  protected getRecentSince(): Promise<{ since: Date; isWide: boolean }> {
+    this.recentSince ??= this.chooseRecentSince();
+    return this.recentSince;
+  }
+
+  /**
+   * After an import the large overlap has thousands of documents that are already here. For
+   * 1 read per 1000 the server tells whether there is any other. This does not see a second
+   * change to a document of that time, made by a device that was offline.
+   */
+  private async chooseRecentSince(): Promise<{ since: Date; isWide: boolean }> {
+    const now = Date.now();
+    const state = this.readState();
+    if (!state) return { since: new Date(now - SHORT_OVERLAP_MS), isWide: false };
+
+    const { short, wide } = getRecentSince(state, now);
+    if (!wide) return { since: short, isWide: false };
+    const since = new Date(Math.max(wide.getTime(), this.getOldestChange(state)));
+    try {
+      const source = await this.createUpdatedSinceQuery(since);
+      const local = await getDocsFromCache(source);
+      if (isOffline() || local.docs.length < MIN_DOCS_TO_COUNT || local.docs.some((item) => item.metadata.hasPendingWrites)) {
+        return { since, isWide: true };
+      }
+      const { count } = (await getCountFromServer(source)).data();
+      addResourceUse({ db: { remote: { queryReads: 1, docReads: Math.max(1, Math.ceil(count / 1000)) } } });
+      return { since: count === local.docs.length ? short : since, isWide: true };
+    } catch {
+      return { since, isWide: true };
+    }
+  }
+
+  /** Changes before this moment were read together with the documents. */
+  protected getOldestChange(_state: SyncState): number {
+    return 0;
+  }
+
+  /** The server confirmed that the persistent cache has the whole collection. */
+  protected onFullSync(): void { }
+
+  /** A document changed by another device. `before` only when it was in memory. */
+  protected onRemoteChange(_before: Model | undefined, _after: Model): void { }
+
+  /** Whether a document that arrived without being asked for should stay in memory. */
+  protected shouldKeep(_model: Model): boolean {
+    return true;
+  }
+
+  /** Decrypts in batches, keeping the order. */
+  protected async decode(docs: { id: string; data(): DocumentData }[]): Promise<Model[]> {
+    const models: Model[] = [];
+    for (let start = 0; start < docs.length; start += DECODE_BATCH) {
+      models.push(...await Promise.all(docs.slice(start, start + DECODE_BATCH)
+        .map((snap) => this.fromFirestore(snap.id, snap.data()))));
+    }
+    return models;
+  }
+
   /**
    * Reads the persistent cache. The first read of a session waits for the server;
    * later ones return at once and publish what the server sends when it arrives.
    */
   private async readSynced(fieldsFilter?: Partial<Model>) {
     let result: SyncResult | undefined;
-    const sync = this.syncWithServer();
+    // Reading everything needs everything on the device
+    const sync = this.syncWithServer(!this.hasAllLocally());
     if (this.inited || isOffline()) {
       this.publishInBackground(sync);
     } else {
@@ -216,13 +340,9 @@ export default abstract class BaseRepository<Model extends DocumentModel> {
     const { local, at } = await this.readSynced(fieldsFilter);
 
     const items: Model[] = [];
-    for (let start = 0; start < local.docs.length; start += DECODE_BATCH) {
-      const models = await Promise.all(local.docs.slice(start, start + DECODE_BATCH)
-        .map((snap) => this.fromFirestore(snap.id, snap.data())));
-      for (const model of models) {
-        const item = this.applyToCache(model, at) ? model : this.getStored(model.id);
-        if (item) items.push(item);
-      }
+    for (const model of await this.decode(local.docs)) {
+      const item = this.applyToCache(model, at) ? model : this.getStored(model.id);
+      if (item) items.push(item);
     }
     this.postQueryProcess(items);
     if (!fieldsFilter) this.verifyLocalCount(local);
@@ -249,7 +369,7 @@ export default abstract class BaseRepository<Model extends DocumentModel> {
   }
 
   /** Stores data read or written at logical time `at`, unless something newer is already there. */
-  private applyToCache(model: Model, at: number = ++this.clock): boolean {
+  protected applyToCache(model: Model, at: number = ++this.clock): boolean {
     if ((this.touchedAt.get(model.id) ?? 0) > at) return false;
     this.touchedAt.set(model.id, at);
     this.storedIds.add(model.id);
@@ -262,7 +382,7 @@ export default abstract class BaseRepository<Model extends DocumentModel> {
     return this.cache[id] as Model | undefined;
   }
 
-  private removeFromCache(id: string, at: number = ++this.clock): boolean {
+  protected removeFromCache(id: string, at: number = ++this.clock): boolean {
     if ((this.touchedAt.get(id) ?? 0) > at) return false;
     this.touchedAt.set(id, at);
     this.storedIds.delete(id);
@@ -284,7 +404,7 @@ export default abstract class BaseRepository<Model extends DocumentModel> {
    * happens offline. The write is already queued on disk, so stop waiting after a
    * while; if the server rejects it later, the local state is restored.
    */
-  private async settleWrite(write: Promise<unknown>, ids: string[]): Promise<WriteState> {
+  private async settleWrite(write: Promise<unknown>, ids: string[], related: Set<string>): Promise<WriteState> {
     let timer: ReturnType<typeof setTimeout> | undefined;
     const timeout = new Promise<WriteState>(resolve => {
       timer = setTimeout(() => resolve("pending"), isOffline() ? 0 : WRITE_ACK_TIMEOUT_MS);
@@ -295,8 +415,10 @@ export default abstract class BaseRepository<Model extends DocumentModel> {
         write.catch(async (error) => {
           console.error(`Queued write rejected in ${this.collectionName}: `, error);
           for (const id of ids) await this.refreshFromLocal(id);
+          this.onRelatedChange(related);
           this.callEventListenners();
           this.writeRejectedListeners.forEach((listener) => listener(ids, error));
+          notifyWriteRejection({ entityName: this.entityName, ids, error });
         });
       }
       return state;
@@ -312,34 +434,56 @@ export default abstract class BaseRepository<Model extends DocumentModel> {
   public async delete(id: string, soft: boolean = true): Promise<WriteState> {
     if (soft) return this.deleteMany([id]);
 
-    const state = await this.settleWrite(deleteDoc(doc(this.ref, id)), [id]);
-    this.removeFromCache(id);
-    this.callEventListenners();
-    return state;
+    const related = new Set(await this.getRelatedKeys(id, null, false, { remaining: 1 }));
+    return this.track(related, async () => {
+      const state = await this.settleWrite(
+        this.commit(related, (batch) => batch.delete(doc(this.ref, id))), [id], related
+      );
+      this.removeFromCache(id);
+      return state;
+    }).finally(() => this.callEventListenners());
   }
 
-  /** Soft deletes, atomically up to MAX_BATCH_WRITES ids. */
+  /** Soft deletes, atomically up to half of MAX_BATCH_WRITES. */
   public async deleteMany(ids: string[]): Promise<WriteState> {
+    return this.mergeMany(ids.map((id) => ({ id, next: null })), () => ({ _deletedAt: new Date() }));
+  }
+
+  /** Undoes deleteMany(), atomically up to the same number of ids. */
+  public async restore(ids: string[]): Promise<WriteState> {
+    const restored = { _deletedAt: deleteField() };
+    return this.mergeMany(ids.map((id) => ({ id, next: restored as unknown as Model })), () => restored);
+  }
+
+  /** Merges prepared fields into one document. */
+  protected async writeMerge(id: string, writes: DocumentWrite[], related: Set<string>): Promise<WriteState> {
+    try {
+      return await this.track(related, async () => {
+        const state = await this.settleWrite(this.commit(related, (batch) => this.addWrites(batch, id, writes)), [id], related);
+        await this.refreshFromLocal(id);
+        addResourceUse({ db: { remote: { writes: 1 }, local: { writes: 1 } } });
+        return state;
+      });
+    } finally {
+      this.callEventListenners();
+    }
+  }
+
+  private async mergeMany(changes: Change<Model>[], getData: () => DocumentData): Promise<WriteState> {
     let state: WriteState = "synced";
     try {
-      for (let start = 0; start < ids.length; start += MAX_BATCH_WRITES) {
-        const chunk = ids.slice(start, start + MAX_BATCH_WRITES);
-        const now = new Date();
-        const batch = writeBatch(this.db);
-        for (const id of chunk) {
-          const data = await this.toFirestore({ _deletedAt: now });
-          batch.set(doc(this.ref, id), data, { merge: true });
-        }
-        if (await this.settleWrite(batch.commit(), chunk) === "pending") state = "pending";
+      for (const { items, related } of await this.splitInBatches(changes, true, MAX_MERGE_WRITES)) {
+        const writes = await Promise.all(items.map(({ id }) => this.prepareWrites(id, getData(), true)));
+        await this.track(related, async () => {
+          const commit = this.commit(related, (batch) =>
+            items.forEach(({ id }, index) => this.addWrites(batch, id, writes[index])));
+          if (await this.settleWrite(commit, items.map(({ id }) => id), related) === "pending") state = "pending";
 
-        for (const id of chunk) {
-          const current = this.cache[id];
-          if (!current) continue;
-          this.applyToCache(Object.assign(
-            Object.create(Object.getPrototypeOf(current)), current, { _deletedAt: now, _updatedAt: now }
-          ));
-        }
-        addResourceUse({ db: { remote: { writes: chunk.length }, local: { writes: chunk.length } } });
+          for (const { id } of items) {
+            if (this.cache[id]) await this.refreshFromLocal(id);
+          }
+        });
+        addResourceUse({ db: { remote: { writes: items.length }, local: { writes: items.length } } });
       }
     } finally {
       this.callEventListenners();
@@ -352,28 +496,35 @@ export default abstract class BaseRepository<Model extends DocumentModel> {
    * because the sync cursor does not depend on locally written documents.
    */
   public async set(model: Model|DocumentData, merge: boolean = false, _update: boolean = true): Promise<DocumentReference<Model>> {
-    const data = await this.toFirestore(model) as Model;
     const isNew = !model.id;
-    const result: DocumentReference<any> = isNew ? doc(this.ref) : doc(this.ref, model.id);
+    const result: DocumentReference<any> = doc(this.ref, isNew ? this.newId() : model.id);
+    const writes = await this.prepareWrites(result.id, model, !isNew && merge);
+    const { data } = writes[writes.length - 1];
     if (!isNew) data._updatedAt = new Date();
 
-    const state = await this.settleWrite(setDoc(result, data, isNew ? {} : { merge }), [result.id])
-      .catch(this.getErrorHanlder(isNew ? "adding" : "setting", model, data));
-    const acknowledged = state === "synced";
-    if (isNew) (model as any).id = result.id;
+    const related = new Set(await this.getRelatedKeys(result.id, model, !isNew && merge, { remaining: 1 }));
+    const acknowledged = await this.track(related, async () => {
+      const write = related.size === 0 && writes.length === 1
+        ? setDoc(result, data, isNew ? {} : { merge })
+        : this.commit(related, (batch) => this.addWrites(batch, result.id, writes));
+      const state = await this.settleWrite(write, [result.id], related)
+        .catch(this.getErrorHanlder(isNew ? "adding" : "setting", model, data));
+      if (isNew) (model as any).id = result.id;
 
-    const cached = this.cache[result.id];
-    if (model instanceof this.modelClass) {
-      // A merge may carry only some fields: the stored document is the complete one
-      if (merge && cached && cached !== model) await this.refreshFromLocal(result.id);
-      else this.applyToCache(model);
-    } else if (acknowledged) {
-      const at = ++this.clock;
-      const snap = await getDoc(result);
-      if (snap.exists()) this.applyToCache(await this.fromFirestore(snap.id, snap.data()), at);
-    } else {
-      await this.refreshFromLocal(result.id);
-    }
+      const cached = this.cache[result.id];
+      if (model instanceof this.modelClass) {
+        // A merge may carry only some fields: the stored document is the complete one
+        if (merge && cached && cached !== model) await this.refreshFromLocal(result.id);
+        else this.applyToCache(model);
+      } else if (state === "synced") {
+        const at = ++this.clock;
+        const snap = await getDoc(result);
+        if (snap.exists()) this.applyToCache(await this.fromFirestore(snap.id, snap.data()), at);
+      } else {
+        await this.refreshFromLocal(result.id);
+      }
+      return state === "synced";
+    });
 
     addResourceUse({
       db: {
@@ -386,25 +537,101 @@ export default abstract class BaseRepository<Model extends DocumentModel> {
     return result;
   }
 
+  /** What to write to the document. Rejects when it cannot be changed safely. */
+  protected async prepareWrites(_id: string, model: Model | DocumentData, merge: boolean): Promise<DocumentWrite[]> {
+    return [{ data: await this.toFirestore(model), merge }];
+  }
+
+  private addWrites(batch: WriteBatch, id: string, writes: DocumentWrite[]): void {
+    writes.forEach(({ data, merge }) => batch.set(doc(this.ref, id), data, { merge }));
+  }
+
+  /**
+   * Other documents to write together with a change, as "document/detail" keys.
+   * Called before the change, while the memory still has the previous version.
+   * @param next what will be written; null when the document will be deleted.
+   * @param lookups how many documents may still be read from the server in this call.
+   */
+  protected async getRelatedKeys(
+    _id: string, _next: Model | DocumentData | null, _merge: boolean, _lookups: { remaining: number }
+  ): Promise<string[]> {
+    return [];
+  }
+
+  protected addRelatedWrites(_batch: WriteBatch, _keys: Set<string>): void { }
+
+  /** Whether the server is known to accept the related documents. Without them the change is written alone. */
+  protected canWriteRelated(): boolean {
+    return false;
+  }
+
+  /**
+   * Called before the write and again when getCache() reflects its result, confirmed or not:
+   * what was computed in between may have only part of the change.
+   */
+  protected onRelatedChange(_keys: Set<string>): void { }
+
+  /** The server took the change but refused the related documents. */
+  protected onRelatedRefused(): void { }
+
+  protected async track<T>(related: Set<string>, write: () => Promise<T>): Promise<T> {
+    this.onRelatedChange(related);
+    try {
+      return await write();
+    } finally {
+      this.onRelatedChange(related);
+    }
+  }
+
+  /** Commits a batch together with its related documents. */
+  protected async commit(related: Set<string>, fill: (batch: WriteBatch) => void): Promise<void> {
+    const batch = writeBatch(this.db);
+    fill(batch);
+    if (related.size === 0 || !this.canWriteRelated()) return batch.commit();
+
+    this.addRelatedWrites(batch, related);
+    try {
+      await batch.commit();
+      addResourceUse({ db: { remote: { writes: countDocuments(related) } } });
+    } catch (error) {
+      if ((error as { code?: string })?.code !== "permission-denied") throw error;
+      // The related collection may have left the published rules: the data of the person
+      // comes first. If the denial is about the data, this one fails as well.
+      const plain = writeBatch(this.db);
+      fill(plain);
+      await plain.commit();
+      this.onRelatedRefused();
+      console.error(`Related documents of ${this.collectionName} were refused by the server`, error);
+    }
+  }
+
   /** Models that must be written atomically, in the same batch, return the same key. */
   protected getAtomicKey(_model: Model): string | undefined {
     return undefined;
   }
 
-  private splitInBatches(models: Model[]): Model[][] {
-    const groups = new Map<unknown, Model[]>();
-    for (const model of models) {
-      const key = this.getAtomicKey(model) ?? model;
-      const group = groups.get(key);
-      if (group) group.push(model);
-      else groups.set(key, [model]);
+  /** Groups changes in batches within the limit, counting the related documents. */
+  private async splitInBatches<T extends Change<Model>>(changes: T[], merge = false, writesEach = 1): Promise<ChangeBatch<T>[]> {
+    const lookups = { remaining: MAX_LOOKUPS };
+    const groups = new Map<unknown, { items: T[]; related: Set<string> }>();
+    for (const change of changes) {
+      const key = (change.next && this.getAtomicKey(change.next)) ?? change;
+      let group = groups.get(key);
+      if (!group) groups.set(key, group = { items: [], related: new Set() });
+      group.items.push(change);
+      for (const related of await this.getRelatedKeys(change.id, change.next, merge, lookups)) group.related.add(related);
     }
 
-    const batches: Model[][] = [];
+    const batches: ChangeBatch<T>[] = [];
     for (const group of groups.values()) {
       const last = batches[batches.length - 1];
-      if (last && last.length + group.length <= MAX_BATCH_WRITES) last.push(...group);
-      else batches.push([...group]);
+      const joined = last && new Set([...last.related, ...group.related]);
+      if (last && (last.items.length + group.items.length) * writesEach + countDocuments(joined!) <= MAX_BATCH_WRITES) {
+        last.items.push(...group.items);
+        last.related = joined!;
+      } else {
+        batches.push(group);
+      }
     }
     return batches;
   }
@@ -416,22 +643,20 @@ export default abstract class BaseRepository<Model extends DocumentModel> {
   public async saveAll(models: Model[], { merge = false }: { merge?: boolean } = {}): Promise<WriteState> {
     let state: WriteState = "synced";
     try {
-      for (const items of this.splitInBatches(models)) {
-        const batch: WriteBatch = writeBatch(this.db);
-        const refs: [Model, DocumentReference<any>][] = [];
-        for (const model of items) {
-          const ref = model.id ? doc(this.ref, model.id) : doc(this.ref);
-          batch.set(ref, await this.toFirestore(model), { merge });
-          refs.push([model, ref]);
-        }
+      const changes = models.map((model) => ({ id: model.id || this.newId(), next: model }));
+      for (const { items, related } of await this.splitInBatches(changes, merge, merge ? MAX_MERGE_WRITES : 1)) {
+        const writes = await Promise.all(items.map(({ id, next }) => this.prepareWrites(id, next, merge)));
+        await this.track(related, async () => {
+          const commit = this.commit(related, (batch) =>
+            items.forEach(({ id }, index) => this.addWrites(batch, id, writes[index])));
+          if (await this.settleWrite(commit, items.map(({ id }) => id), related) === "pending") state = "pending";
 
-        const ids = refs.map(([, ref]) => ref.id);
-        if (await this.settleWrite(batch.commit(), ids) === "pending") state = "pending";
-        for (const [model, ref] of refs) {
-          model.id = ref.id;
-          if (merge && this.cache[ref.id] !== model) await this.refreshFromLocal(ref.id);
-          else this.applyToCache(model);
-        }
+          for (const { id, next: model } of items) {
+            model.id = id;
+            if (merge && this.cache[id] !== model) await this.refreshFromLocal(id);
+            else this.applyToCache(model);
+          }
+        });
         addResourceUse({
           db: {
             remote: { writes: items.length },
@@ -523,7 +748,7 @@ export default abstract class BaseRepository<Model extends DocumentModel> {
    * `_updatedAt` in the cache: that one advances with local writes and with clocks
    * ahead of time, hiding older changes made by other devices.
    */
-  private syncWithServer(full: boolean = false): Promise<SyncResult> {
+  protected syncWithServer(full: boolean = false): Promise<SyncResult> {
     const current = this.syncInFlight;
     if (current && (current.full || !full)) return current.promise;
 
@@ -542,13 +767,15 @@ export default abstract class BaseRepository<Model extends DocumentModel> {
     const startedAt = Date.now();
     const at = ++this.clock;
     const known = [...this.storedIds];
-    const state = readSyncState(stateKey, startedAt);
+    const state = this.readState(startedAt);
     const full = forceFull || !state;
 
     let source: Query<any, DocumentData> = ref;
+    let isWide = false;
     if (!full) {
-      this.recentSince ??= new Date(state!.syncedAt - SYNC_OVERLAP_MS);
-      source = await this.createUpdatedSinceQuery(this.recentSince);
+      const recent = await this.getRecentSince();
+      isWide = recent.isWide;
+      source = await this.createUpdatedSinceQuery(recent.since);
     }
 
     const snap = await getDocs(source).catch(this.getErrorHanlder("listing"));
@@ -559,8 +786,14 @@ export default abstract class BaseRepository<Model extends DocumentModel> {
     let pruned = false;
     // Offline, Firestore answers from its cache: that proves nothing about the server
     if (!snap.metadata.fromCache && ref === this.ref) {
-      const next: SyncState = { syncedAt: startedAt, fullSyncAt: full ? startedAt : state!.fullSyncAt };
+      const next: SyncState = {
+        ...state,
+        syncedAt: startedAt,
+        fullSyncAt: full ? startedAt : state!.fullSyncAt,
+        wideSyncAt: full || isWide ? startedAt : state!.wideSyncAt,
+      };
       ProjectStorage.set(stateKey, JSON.stringify(next));
+      if (full) this.onFullSync();
       if (full) {
         // TODO: Remove it. everything needs to have soft deletes
         const ids = new Set(snap.docs.map((doc) => doc.id));
@@ -572,17 +805,19 @@ export default abstract class BaseRepository<Model extends DocumentModel> {
     return { snap, at, full, pruned };
   }
 
-  private publishInBackground(sync: Promise<SyncResult>): void {
+  protected publishInBackground(sync: Promise<SyncResult>): void {
     sync
       .then(async ({ snap, at, pruned }) => {
         let changed = pruned;
-        for (const document of snap.docs) {
-          const model = await this.fromFirestore(document.id, document.data());
+        for (const model of await this.decode(snap.docs)) {
           const cached = this.cache[model.id];
           const isSame = cached
             && Number(cached._updatedAt) === Number(model._updatedAt)
             && Boolean(cached._deletedAt) === Boolean(model._deletedAt);
-          if (!isSame && this.applyToCache(model, at)) changed = true;
+          if (isSame) continue;
+          if (!cached && !this.shouldKeep(model)) changed = true;
+          else if (this.applyToCache(model, at)) changed = true;
+          if (cached) this.onRemoteChange(cached as Model, model);
         }
         if (changed) this.callEventListenners();
       })
@@ -629,36 +864,68 @@ export default abstract class BaseRepository<Model extends DocumentModel> {
     };
   }
 
+  /** What the listener follows. */
+  protected async createListenerQuery(): Promise<Query<any, DocumentData>> {
+    return this.ref;
+  }
+
   private registerCollectionSnapshotListener(): () => void {
-    return onSnapshot(this.ref, async (snapshot) => {
+    let unsubscribe: (() => void) | undefined;
+    let closed = false;
+    this.createListenerQuery()
+      .then((source) => { if (!closed) unsubscribe = this.listenTo(source); })
+      .catch((error) => console.error(`Could not listen to ${this.collectionName}: `, error));
+    return () => {
+      closed = true;
+      unsubscribe?.();
+    };
+  }
+
+  private listenTo(source: Query<any, DocumentData>): () => void {
+    let first = true;
+    // Metadata tells when the server confirmed what came from the local cache
+    return onSnapshot(source, { includeMetadataChanges: true }, async (snapshot) => {
       const at = ++this.clock;
-      await Promise.all(snapshot.docChanges().map(async (change) => {
+      const changes = snapshot.docChanges();
+      const isFirst = first;
+      first = false;
+      const decoding = Promise.all(changes.map(async (change) => {
         const { id } = change.doc;
         try {
-          if (change.type === "removed") this.removeFromCache(id, at);
-          else this.applyToCache(await this.fromFirestore(id, change.doc.data()), at);
+          // It may only have left what the listener follows
+          if (change.type === "removed") return await this.refreshFromLocal(id);
+          const model = await this.fromFirestore(id, change.doc.data());
+          const before = this.getStored(id);
+          if (before || this.shouldKeep(model)) this.applyToCache(model, at);
+          // The first snapshot repeats what was already here, and pending changes are our own
+          if (!isFirst && !change.doc.metadata.hasPendingWrites) this.onRemoteChange(before, model);
         } catch (error) {
           console.error(`Error reading change of ${this.collectionName}/${id}: `, error);
         }
       }));
-      this.callEventListenners();
+      this.decoding = Promise.all([this.decoding, decoding]);
+      this.listenerState = {
+        confirmed: !snapshot.metadata.fromCache,
+        pending: snapshot.metadata.hasPendingWrites,
+      };
+      await decoding;
+      if (isFirst || changes.length > 0) this.callEventListenners();
     }, (error) => {
+      this.listenerState = { confirmed: false, pending: false };
       console.error(`Listener of ${this.collectionName} stopped: `, error);
     });
   }
 
   public async deleteAll(): Promise<void> {
     await this.waitUntilReady();
-    const ids = [...this.storedIds];
     try {
-      for (let start = 0; start < ids.length; start += MAX_BATCH_WRITES) {
-        const chunk = ids.slice(start, start + MAX_BATCH_WRITES);
-        const batch = writeBatch(this.db);
-        chunk.forEach((id) => batch.delete(doc(this.ref, id)));
+      for (const { items, related } of await this.splitInBatches([...this.storedIds].map((id) => ({ id, next: null })))) {
         // Always waits for the server: callers wipe the local write queue right after
-        await batch.commit();
-        chunk.forEach((id) => this.removeFromCache(id));
-        addResourceUse({ db: { remote: { writes: chunk.length }, local: { writes: chunk.length } } });
+        await this.track(related, async () => {
+          await this.commit(related, (batch) => items.forEach(({ id }) => batch.delete(doc(this.ref, id))));
+          items.forEach(({ id }) => this.removeFromCache(id));
+        });
+        addResourceUse({ db: { remote: { writes: items.length }, local: { writes: items.length } } });
       }
     } finally {
       this.callEventListenners();

@@ -79,6 +79,7 @@ export class RecurrentTransaction extends Transaction {
         },
       },
       required: [ "value", "description", "date", "categoryId", "recurrencyDay" ],
+      clearable: ["observation"],
     },
     from: (params, repositories, update, oldData) => {
       if (update) {
@@ -96,12 +97,13 @@ export class RecurrentTransaction extends Transaction {
         }
       }
 
-      const { assignId, assignString, assignNumber, assignDate, toResult, data, errors } = new ModelContext(
+      const { assignId, assignCategory, assignString, assignNumber, assignDate, toResult, data, errors } = new ModelContext(
         RecurrentTransaction,
-        update
+        update,
+        RecurrentTransaction.metadata2.aiToolCreator.clearable
       );
 
-      assignId("categoryId", repositories.categories, params.categoryId);
+      assignCategory("categoryId", repositories.categories, params.categoryId);
       assignDate("date", params.date);
       assignString("description", params.description);
       assignString("observation", params.observation);
