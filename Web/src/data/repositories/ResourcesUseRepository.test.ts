@@ -40,6 +40,13 @@ describe('useUtils', () => {
   });
 
   describe('sumValues', () => {
+    it('ignores nullable cached input and aggregates cached tokens', () => {
+      const source: ResourceUsage = { ai: { "gpt-6-luna": { input: 100, cachedInput: 50 } } };
+      expect(sumValues(source, { ai: { "gpt-6-luna": { input: 20, cachedInput: null } } }))
+        .toEqual({ ai: { "gpt-6-luna": { input: 120, cachedInput: 50 } } });
+      expect(sumValues(source, { ai: { "gpt-6-luna": { cachedInput: 10 } } }))
+        .toEqual({ ai: { "gpt-6-luna": { input: 100, cachedInput: 60 } } });
+    });
     it('deve somar valores rasos e retornar o alvo mutado', () => {
       const source = { a: 1, b: 2 };
       const additional = { a: 3, c: 4, d: 5 };

@@ -140,6 +140,7 @@ export default interface VisualModuleTranslation extends Translation {
         aiModels: string;
         requests: string;
         tokensIn: string;
+        tokensCachedIn: string;
         tokensOut: string;
         totalRequests: string;
         totalInputTokens: string;
@@ -264,6 +265,7 @@ export default interface VisualModuleTranslation extends Translation {
       summaryLabel: string;
       finishReasonLabel: string;
       inputTokensLabel: string;
+      cachedInputTokensLabel: string;
       outputTokensLabel: string;
       resumeConversationTitle: string;
       resumeConversationDescription: string;

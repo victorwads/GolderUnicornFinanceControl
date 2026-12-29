@@ -44,6 +44,7 @@ export function buildAssistantHistoryConversation(context: AiCallContext): Assis
     model: context.model,
     cost: context.getCostBRL(),
     tokensIn: context.tokens?.input ?? 0,
+    tokensCachedIn: context.tokens?.cachedInput ?? null,
     tokensOut: context.tokens?.output ?? 0,
     toolCallsCount: toolEntries.length,
     warningsCount,

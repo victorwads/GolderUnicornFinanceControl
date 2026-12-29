@@ -77,6 +77,7 @@ export function useResourceUsageModel(): ResourceUsageViewModel {
   const aiEntries = Object.entries(usage.ai || {});
   const aiModels: AIModel[] = aiEntries.map(([name, stats]) => ({
     name,
+    tokensCachedIn: stats?.cachedInput ?? null,
     requests: typeof stats?.requests === "number" ? stats.requests : null,
     tokensIn: typeof stats?.input === "number" ? stats.input : null,
     tokensOut: typeof stats?.output === "number" ? stats.output : null,
@@ -86,12 +87,14 @@ export function useResourceUsageModel(): ResourceUsageViewModel {
     (acc, [, stats]) => {
       acc.totalRequests += Number(stats?.requests || 0);
       acc.tokensIn += Number(stats?.input || 0);
+      acc.tokensCachedIn += Number(stats?.cachedInput || 0);
       acc.tokensOut += Number(stats?.output || 0);
       return acc;
     },
     {
       totalRequests: 0,
       tokensIn: 0,
+      tokensCachedIn: 0,
       tokensOut: 0,
       estimatedCostBRL: AiCallContext.getCurrentCosts(usage.ai).dolars * USD_TO_BRL,
     }

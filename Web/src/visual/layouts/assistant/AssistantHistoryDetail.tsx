@@ -93,6 +93,7 @@ export default function AssistantHistoryDetail({
                 <MetricCard label={LocalLang.actionsLabel} value={String(conversation.toolCallsCount)} />
                 <MetricCard label={LocalLang.finishReasonLabel} value={conversation.finishReason} />
                 <MetricCard label={LocalLang.inputTokensLabel} value={String(conversation.tokensIn)} />
+                <MetricCard label={LocalLang.cachedInputTokensLabel} value={String(conversation.tokensCachedIn ?? 0)} />
                 <MetricCard label={LocalLang.outputTokensLabel} value={String(conversation.tokensOut)} />
               </div>
             </div>

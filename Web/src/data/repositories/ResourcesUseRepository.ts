@@ -173,6 +173,7 @@ export const sumValues = <T extends ResourceUseNode>(
 ): Partial<T> => {
   const result = copy ? copyRecursive(source) : source;
   for (const [key, value] of Object.entries(adition)) {
+    if (value == null) continue;
     const current = source[key];
     if (typeof value === "number") {
       result[key] = (typeof current === "number" ? current : 0) + value;

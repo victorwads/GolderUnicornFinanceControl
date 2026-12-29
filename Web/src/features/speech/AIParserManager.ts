@@ -1,4 +1,5 @@
 import { OpenAI } from "openai";
+import { createOpenAIClient } from "../assistant/createOpenAIClient";
 import { ChatCompletionMessageParam } from "openai/resources/index";
 
 import StreamedJsonArrayParser from "./StreamedJsonArrayParser";
@@ -19,7 +20,7 @@ export default class AIActionsParser<
   T extends AIItemData,
   A extends AIDefaultActions = AIDefaultActions
 > {
-  private openai: OpenAI;
+  private openai: OpenAI | null = null;
   private chatHistory: ChatCompletionMessageParam[] = [];
 
   public items: WithChanged<T>[] = [];
@@ -35,7 +36,6 @@ export default class AIActionsParser<
       ({ id, name } as Partial<T>)
   ) {
     this.items = [];
-    this.openai = this.initOpenAI();
   }
 
   public async parse(
@@ -211,7 +211,8 @@ Context:
     const model: AiModel = "gpt-5-nano";
 
     addResourceUse({ ai: { [model]: { requests: 1 } } });
-    const stream = await this.openai.chat.completions.create({
+    const openai = this.openai ?? (this.openai = await createOpenAIClient());
+    const stream = await openai.chat.completions.create({
       model,
       messages,
       stream: true,
@@ -226,6 +227,7 @@ Context:
     let full = "";
     let tokens = {
       input: 0,
+      cachedInput: 0,
       output: 0,
     };
     for await (const chunk of stream) {
@@ -236,10 +238,12 @@ Context:
       }
       tokens.input += chunk?.usage?.prompt_tokens || 0;
       tokens.output += chunk?.usage?.completion_tokens || 0;
+      tokens.cachedInput += chunk?.usage?.prompt_tokens_details?.cached_tokens ?? 0;
       addResourceUse({
         ai: {
           [model]: {
             input: chunk?.usage?.prompt_tokens,
+            cachedInput: chunk?.usage?.prompt_tokens_details?.cached_tokens ?? 0,
             output: chunk?.usage?.completion_tokens,
           },
         },
@@ -254,15 +258,6 @@ Context:
       message: full.trim(),
       usedTokens: tokens,
     };
-  }
-
-  private initOpenAI() {
-    return new OpenAI({
-      apiKey: "",
-      project: "",
-      organization: "",
-      dangerouslyAllowBrowser: true,
-    });
   }
 }
 
@@ -285,6 +280,7 @@ export type AIParseResponse = {
 
 export type AITokens = {
   input: number;
+  cachedInput?: number | null;
   output: number;
 };
 

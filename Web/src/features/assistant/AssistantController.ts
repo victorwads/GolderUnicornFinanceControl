@@ -90,17 +90,22 @@ export default class AssistantController {
     this.onOnboardingModeChanged?.(onboarding);
   }
 
-  private buildMessageProcessing(model: string, usage?: { input?: number; output?: number }): AIMessageProcessing {
+  private buildMessageProcessing(model: string, usage?: { input?: number; cachedInput?: number | null; output?: number }): AIMessageProcessing {
     const resolvedModel = (model || this.model) as AiModel;
     const inputTokens = usage?.input ?? 0;
     const outputTokens = usage?.output ?? 0;
     const pricing = AiCallContext.getModelPricing(resolvedModel);
-    const inputPrice = pricing ? (inputTokens * (pricing.input / 1000000)) : 0;
+    const cachedInputTokens = Math.min(inputTokens, Math.max(0, usage?.cachedInput ?? 0));
+    const inputPrice = pricing
+      ? ((inputTokens - cachedInputTokens) * pricing.input +
+        cachedInputTokens * (pricing.cachedInput ?? pricing.input)) / 1000000
+      : 0;
     const outputPrice = pricing ? (outputTokens * (pricing.output / 1000000)) : 0;
 
     return {
       model: resolvedModel,
       inputTokens,
+      cachedInputTokens,
       outputTokens,
       inputPrice,
       outputPrice,
@@ -111,7 +116,7 @@ export default class AssistantController {
   private enrichHistoryMessage<T extends ChatCompletionMessageParam>(
     message: T,
     model: string,
-    usage?: { input?: number; output?: number }
+    usage?: { input?: number; cachedInput?: number | null; output?: number }
   ): AIHistoryMessage {
     return {
       ...message,
@@ -377,7 +382,7 @@ export default class AssistantController {
     message: ChatCompletionMessage,
     context: AiCallContext,
     toolNames: string[],
-    usage?: { model: string; input?: number; output?: number }
+    usage?: { model: string; input?: number; cachedInput?: number | null; output?: number }
   ): ChatCompletionMessageToolCall[] {
     const assistantMessage: ChatCompletionAssistantMessageParam & {available_tools: string[]} = {
       role: "assistant",
@@ -389,7 +394,7 @@ export default class AssistantController {
       this.enrichHistoryMessage(
         assistantMessage,
         usage?.model || context.model || this.model,
-        { input: usage?.input, output: usage?.output }
+        { input: usage?.input, cachedInput: usage?.cachedInput, output: usage?.output }
       )
     );
     if (message.content && message.content.trim().length > 0) {
@@ -404,18 +409,21 @@ export default class AssistantController {
 
   private recordUsage(completion: {
     model?: string;
-    usage?: { prompt_tokens?: number; completion_tokens?: number};
+    usage?: { prompt_tokens?: number; completion_tokens?: number; prompt_tokens_details?: { cached_tokens?: number | null } | null };
   }, context: AiCallContext) {
     const { prompt_tokens: input, completion_tokens: output } =
       completion.usage ?? {};
     if (!input && !output) return;
 
+    const cachedInput = completion.usage?.prompt_tokens_details?.cached_tokens ?? 0;
+    context.tokens.cachedInput = (context.tokens.cachedInput ?? 0) + cachedInput;
     context.tokens.input += input ?? 0;
     context.tokens.output += output ?? 0;
     addResourceUse({
       ai: {
         [completion.model || this.model]: {
           input,
+          cachedInput,
           output,
         },
       },
@@ -424,6 +432,7 @@ export default class AssistantController {
     return {
       model: completion.model || this.model,
       input,
+      cachedInput,
       output,
     };
   }

@@ -224,6 +224,7 @@ function ConversationDetails({ conversation }: ConversationDetailsProps) {
           <span><strong>ID:</strong> {context.id}</span>
           <span><strong>Modelo:</strong> {context.model}</span>
           <span><strong>Tokens entrada:</strong> {tokens.input ?? 0}</span>
+          <span><strong>Entrada cacheada (incluída na entrada):</strong> {tokens.cachedInput ?? 0}</span>
           <span><strong>Tokens saída:</strong> {tokens.output ?? 0}</span>
           <span><strong>Custo estimado:</strong> {formatCurrencyBRL(costBRL)}</span>
           {createdAt && <span><strong>Criado em:</strong> {createdAt.toLocaleString()}</span>}
@@ -290,6 +291,7 @@ function ConversationDetails({ conversation }: ConversationDetailsProps) {
                     </span>
                     <span className="AiCallsMessage__time">
                       in: {processing.inputTokens ?? 0}
+                      {" · cached in (included): "}{processing.cachedInputTokens ?? 0}
                     </span>
                     <span className="AiCallsMessage__time">
                       out: {processing.outputTokens ?? 0}

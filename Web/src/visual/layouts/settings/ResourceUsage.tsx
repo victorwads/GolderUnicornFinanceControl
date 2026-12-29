@@ -123,6 +123,10 @@ export default function ResourceUsage({ model }: ResourceUsageProps) {
                           <p className="text-lg font-bold text-foreground">{formatNumber(model.tokensIn)}</p>
                         </div>
                       )}
+                      <div>
+                        <p className="text-xs text-muted-foreground">{LocalLang.tokensCachedIn}</p>
+                        <p className="text-lg font-bold text-foreground">{formatNumber(model.tokensCachedIn ?? 0)}</p>
+                      </div>
                       {model.tokensOut !== null && (
                         <div>
                           <p className="text-xs text-muted-foreground">{LocalLang.tokensOut}</p>
@@ -145,6 +149,7 @@ export default function ResourceUsage({ model }: ResourceUsageProps) {
                 <div className="space-y-1">
                   <p className="text-xs text-muted-foreground">{LocalLang.totalInputTokens}</p>
                   <p className="text-xl font-bold text-foreground">{formatNumber(summary.tokensIn)}</p>
+                  <p className="text-xs text-muted-foreground">{LocalLang.tokensCachedIn}: {formatNumber(summary.tokensCachedIn ?? 0)}</p>
                 </div>
                 <div className="space-y-1">
                   <p className="text-xs text-muted-foreground">{LocalLang.totalOutputTokens}</p>
@@ -180,6 +185,7 @@ export interface AIModel {
   name: string;
   requests: number | null;
   tokensIn: number | null;
+  tokensCachedIn?: number | null;
   tokensOut: number | null;
 }
 
@@ -200,6 +206,7 @@ export interface MonthlyUsageSummary {
 export interface ResourceUsageSummary {
   totalRequests: number;
   tokensIn: number;
+  tokensCachedIn?: number | null;
   tokensOut: number;
   estimatedCostBRL: number;
 }
