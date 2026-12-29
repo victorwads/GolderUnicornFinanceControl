@@ -96,6 +96,7 @@ export default abstract class BalanceAffectingRepository<Model extends DocumentM
     // Transactions do not write to the local cache
     const saved = await this.readFromServer(id) ?? after;
     this.applyToCache(saved);
+    if (withBalances) await this.balances?.refresh(keys);
     this.onRelatedChange(keys);
     this.callEventListenners();
     return "synced";

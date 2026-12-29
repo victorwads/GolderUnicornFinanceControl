@@ -5,6 +5,8 @@ import { Input } from "@components/ui/input";
 import { PriceInput } from "@components/ui/price-input";
 import { SelectList, SelectListOption } from "@components/ui/select-list";
 import { DescriptionField } from "@components/ui/description-field";
+import { Checkbox } from "@components/ui/checkbox";
+import { Label } from "@components/ui/label";
 import { useIsLandscapeLayout } from "@hooks/use-mobile";
 import { cn } from "@lib/utils";
 import DeleteRecord, { type DeleteRecordViewModel } from "@layouts/transactions/DeleteRecord";
@@ -21,11 +23,17 @@ export default function CreateCreditCard({
     deletion,
     brands,
     accounts,
+    dayErrors,
+    invoiceExample,
   }
 }: {
   model: CreditCardViewModel
 }) {
   const isLandscapeLayout = useIsLandscapeLayout();
+  const dayError = (id: string, isInvalid: boolean) => isInvalid && (
+    <p id={id} role="alert" className="text-sm text-destructive">{Lang.cardDays.invalid}</p>
+  );
+  const date = (value: Date) => value.toLocaleDateString(CurrentLangInfo.short);
 
   return (
     <div className={cn("bg-background", isLandscapeLayout ? "min-h-full" : "min-h-screen pb-20")}>
@@ -70,27 +78,56 @@ export default function CreateCreditCard({
 
         <DescriptionField
           label={Lang.creditcards.closingDay}
+          htmlFor="closing-day"
           description={Lang.creditcards.closingDayDescription}
         >
           <Input
+            id="closing-day"
             type="number"
             min="1"
-            max="28"
+            max="31"
+            aria-invalid={dayErrors.closingDay}
+            aria-describedby={dayErrors.closingDay ? "closing-day-error" : undefined}
             {...register("closingDay", { valueAsNumber: true })}
           />
+          {dayError("closing-day-error", dayErrors.closingDay)}
         </DescriptionField>
 
         <DescriptionField
           label={Lang.creditcards.dueDay}
+          htmlFor="due-day"
           description={Lang.creditcards.dueDayDescription}
         >
           <Input
+            id="due-day"
             type="number"
             min="1"
-            max="28"
+            max="31"
+            aria-invalid={dayErrors.dueDay}
+            aria-describedby={dayErrors.dueDay ? "due-day-error" : undefined}
             {...register("dueDay", { valueAsNumber: true })}
           />
+          {dayError("due-day-error", dayErrors.dueDay)}
         </DescriptionField>
+
+        {invoiceExample && (
+          <p className="rounded-lg bg-muted p-4 text-sm" aria-live="polite">
+            {Lang.cardDays.example(
+              new Date(invoiceExample.year, invoiceExample.month - 1, 1).toLocaleDateString(CurrentLangInfo.short, { month: "long", year: "numeric" }),
+              date(invoiceExample.closing),
+              date(invoiceExample.due),
+            )}
+          </p>
+        )}
+
+        {isEdit && (
+          <DescriptionField label={Lang.cardArchive.badge} description={Lang.cardArchive.hint}>
+            <div className="flex items-center gap-2">
+              <Checkbox id="card-archived" checked={watch("archived")} onCheckedChange={(checked) => setValue("archived", !!checked)} />
+              <Label htmlFor="card-archived" className="text-sm font-normal">{Lang.cardArchive.badge}</Label>
+            </div>
+          </DescriptionField>
+        )}
       
         <DeleteRecord model={deletion} />
       </form>
@@ -133,6 +170,7 @@ export interface CreditCardForm {
   account: string;
   closingDay: number;
   dueDay: number;
+  archived: boolean;
 }
 
 export interface CreditCardViewModel {
@@ -147,4 +185,8 @@ export interface CreditCardViewModel {
   onSubmit: (data: CreditCardForm) => void;
   brands: SelectListOption[];
   accounts: SelectListOption[];
+  /** The days that are not a whole number from 1 to 31. */
+  dayErrors: { closingDay: boolean; dueDay: boolean };
+  /** Where a purchase made today goes; absent while a day is wrong. */
+  invoiceExample?: { month: number; year: number; closing: Date; due: Date };
 }

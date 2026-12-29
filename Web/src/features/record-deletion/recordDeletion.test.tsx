@@ -166,6 +166,18 @@ describe("deleting from a screen", () => {
   });
 });
 
+describe("a card with entries", () => {
+  it("stays, and can be archived from the same dialog", async () => {
+    const { creditCards } = setup({ cardEntries: [installment(1)] });
+    creditCards.getLocalById = () => ({ id: "card", name: "Cartão" });
+    creditCards.set = vi.fn(async () => undefined);
+    render(<Screen kind="creditCard" id="card" />);
+    await click(button(Lang.recordDeletion.actions.creditCard));
+    await click(button(Lang.recordDeletion.archiveCard));
+    expect(creditCards.set).toHaveBeenCalledWith({ id: "card", archived: true }, true);
+  });
+});
+
 describe("planDeletion", () => {
   const reason = async (kind: DeletionKind, id: string) => {
     const plan = await planDeletion(store, kind, id);

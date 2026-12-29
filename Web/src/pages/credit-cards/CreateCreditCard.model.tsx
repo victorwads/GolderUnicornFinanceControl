@@ -5,7 +5,7 @@ import { useNavigate, useParams } from "react-router-dom";
 import { SelectListOption } from "@components/ui/select-list";
 import { useDeleteRecord } from "@features/record-deletion";
 import { buildAccountOptions } from "@pages/accounts/accountOptions";
-import { CreditCard } from "@models";
+import { CreditCard, getInvoiceDates, suggestInvoice } from "@models";
 import { useFormSubmit } from "@pages/transactions/useFormSubmit";
 import getRepositories, { waitUntilReady } from "@repositories";
 import {
@@ -14,6 +14,7 @@ import {
   CreditCardViewModel,
   ToPreviousRoute,
 } from "@layouts/credit-cards/CreateCreditCard";
+import { isCardDay } from "./cardDays";
 
 function buildBrandOptions(): SelectListOption[] {
   return [
@@ -41,6 +42,7 @@ export function useCreateCreditCardModel(): CreditCardViewModel {
       account: "",
       closingDay: 1,
       dueDay: 10,
+      archived: false,
     },
   });
 
@@ -62,6 +64,7 @@ export function useCreateCreditCardModel(): CreditCardViewModel {
         account: creditCard.accountId,
         closingDay: creditCard.closingDay,
         dueDay: creditCard.dueDay,
+        archived: !!creditCard.archived,
       });
     };
 
@@ -72,6 +75,17 @@ export function useCreateCreditCardModel(): CreditCardViewModel {
     };
   }, [id, reset]);
 
+  const closingDay = watch("closingDay");
+  const dueDay = watch("dueDay");
+  // A card saved before with a wrong day opens as it is, with the problem on the screen
+  const dayErrors = { closingDay: !isCardDay(closingDay), dueDay: !isCardDay(dueDay) };
+  const invoiceExample = (() => {
+    if (dayErrors.closingDay || dayErrors.dueDay) return undefined;
+    const card = { closingDay, dueDay };
+    const invoice = suggestInvoice(card, new Date());
+    return { ...invoice, ...getInvoiceDates(card, invoice) };
+  })();
+
   const deletion = useDeleteRecord("creditCard", id, () => router("/creditcards"));
 
   const onSubmit = useFormSubmit(async (data: CreditCardForm) => {
@@ -80,8 +94,11 @@ export function useCreateCreditCardModel(): CreditCardViewModel {
       return false;
     }
 
+    if (!isCardDay(data.closingDay) || !isCardDay(data.dueDay)) return false;
+
     const current = id ? getRepositories().creditCards.getLocalById(id) : undefined;
-    if (id && !current) return false;
+    // Saving over a deleted card would bring it back
+    if (id && (!current || current._deletedAt)) return false;
 
     const nextCard = new CreditCard(
       current?.id || "",
@@ -91,7 +108,7 @@ export function useCreateCreditCardModel(): CreditCardViewModel {
       data.account,
       data.closingDay,
       data.dueDay,
-      current?.archived ?? false,
+      data.archived ?? current?.archived ?? false,
       current?.importInfo,
     );
 
@@ -122,5 +139,7 @@ export function useCreateCreditCardModel(): CreditCardViewModel {
     brands,
     accounts,
     deletion,
+    dayErrors,
+    invoiceExample,
   };
 }

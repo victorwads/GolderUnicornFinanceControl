@@ -95,6 +95,8 @@ class MonthTotals {
 export class BalanceService {
   /** Closed months computed here, for when they could not be saved: offline or not allowed. */
   private session = new Map<string, Partial<Record<MonthKey, { units: number; revision: string }>>>();
+  /** Last balances of each account and month, to show at once when a screen is opened again. */
+  private recent = new Map<string, { units: number; revision: string }>();
   private queue: Promise<unknown> = Promise.resolve();
 
   constructor(
@@ -110,26 +112,58 @@ export class BalanceService {
   /** Balances at the end of the financial month that contains the date. */
   load(accountIds: string[], date: Date = new Date(), now: Date = new Date()): Promise<Balances> {
     // One at a time: the second screen to ask uses what the first one saved
-    const result = this.queue.then(() => this.compute([...new Set(accountIds)], date, now));
+    const result = this.queue.then(() => this.computeAndRemember([...new Set(accountIds)], date, now));
     this.queue = result.catch(() => undefined);
     return result;
   }
 
-  /** Loads and keeps up to date. The callback is only called when the result changes. */
+  private async computeAndRemember(accountIds: string[], date: Date, now: Date): Promise<Balances> {
+    await this.syncPeriod();
+    const { key } = this.period.getMonthForDate(date);
+    const revisions = this.getRevisions(accountIds, key);
+    const balances = await this.compute(accountIds, date, now);
+    if (!balances.complete) return balances;
+    for (const [accountId, balance] of balances.accounts) {
+      // Changed during the sum: it may be of before or after it
+      const revision = this.store.getRevision(accountId, key);
+      if (revisions.get(accountId) !== revision) continue;
+      this.recent.set(`${accountId} ${key}`, { units: toUnits(balance) - this.getInitialUnits(accountId), revision });
+    }
+    return balances;
+  }
+
+  private findRecent(accountIds: string[], date: Date = new Date()): Balances | undefined {
+    const { key } = this.period.getMonthForDate(date);
+    const accounts = new Map<string, number>();
+    for (const accountId of accountIds) {
+      const recent = this.recent.get(`${accountId} ${key}`);
+      if (!recent || recent.revision !== this.store.getRevision(accountId, key)) return undefined;
+      accounts.set(accountId, this.toBalance(accountId, recent.units));
+    }
+    return { accounts, complete: true };
+  }
+
+  /**
+   * Loads and keeps up to date. The callback is only called when the result changes: at once with the last
+   * known balances, if nothing changed since, and again only if checking them gives something else.
+   */
   watch(accountIds: () => string[], date: Date | undefined, onChange: (balances: Balances) => void): () => void {
     let active = true;
     let request = 0;
     let shown = "";
     let timer: ReturnType<typeof setTimeout> | undefined;
 
+    const show = (balances: Balances) => {
+      const text = JSON.stringify([balances.complete, ...balances.accounts]);
+      if (text === shown) return;
+      shown = text;
+      onChange(balances);
+    };
     const reload = async () => {
       const current = ++request;
       try {
         const balances = await this.load(accountIds(), date);
-        const text = JSON.stringify([balances.complete, ...balances.accounts]);
-        if (!active || current !== request || text === shown) return;
-        shown = text;
-        onChange(balances);
+        if (active && current === request) show(balances);
       } catch (error) {
         console.error("Could not load the balances", error);
       }
@@ -145,6 +179,8 @@ export class BalanceService {
       this.store.addUpdatedEventListenner(schedule),
       this.store.addBalanceChangeListener(schedule),
     ];
+    const recent = this.findRecent(accountIds(), date);
+    if (recent) show(recent);
     reload();
 
     return () => {
@@ -163,7 +199,6 @@ export class BalanceService {
   }
 
   private async compute(accountIds: string[], date: Date, now: Date): Promise<Balances> {
-    await this.syncPeriod();
     const month = this.period.getMonthForDate(date);
     const lastClosed = this.period.getMonthForDate(now).minusOneMonth();
     const saved = await this.open(accountIds);
@@ -315,8 +350,10 @@ export class BalanceService {
   private startOf = (month: Month) => this.period.getMonthPeriod(month).start;
   private endOf = (month: Month) => this.period.getMonthPeriod(month).end;
 
+  private getInitialUnits = (accountId: string) => toUnits(this.accounts.getLocalById(accountId)?.initialBalance || 0);
+
   private toBalance(accountId: string, units: number): number {
-    return (units + toUnits(this.accounts.getLocalById(accountId)?.initialBalance || 0)) / PRECISION;
+    return (units + this.getInitialUnits(accountId)) / PRECISION;
   }
 }
 

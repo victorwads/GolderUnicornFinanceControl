@@ -314,6 +314,14 @@ const zh: FinanceModuleTranslation = {
     expand: name => `显示子类别: ${name}`,
     collapse: name => `隐藏子类别: ${name}`,
   },
+  cardDays: {
+    invalid: "请输入 1 到 31 之间的日期。",
+    example: (invoice, closing, due) => `今天的消费计入 ${invoice} 账单,该账单于 ${closing} 结账,${due} 到期。`,
+  },
+  cardArchive: {
+    badge: "已归档",
+    hint: "归档的卡片不再出现在新记录中,未结账单仍可支付。",
+  },
   formSave: {
     errorTitle: "无法保存",
     errorText: "您输入的内容仍在表单中,请重试。",
@@ -361,6 +369,9 @@ const zh: FinanceModuleTranslation = {
     archive: "归档账户",
     archiveHint: "归档会将账户从列表中移除,并保留其记录。",
     archived: "账户已归档",
+    archiveCard: "归档卡片",
+    archiveCardHint: "归档会将卡片从新记录中移除,并保留其记录和账单。",
+    cardArchived: "卡片已归档",
     changed: "此窗口打开期间记录已更改。请检查后再次确认。",
     confirm: "删除",
     close: "关闭",

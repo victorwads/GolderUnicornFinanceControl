@@ -95,6 +95,8 @@ describe('reads of the screens, with the real repositories', () => {
       });
       await put(`CreditCardRegistries/r${month}`, { cardId: 'c', value: 2, date: dateOf(month), year: 2026, month: 1, description: 'x', tags: [] });
     }
+    // The current invoice: a purchase made today goes to August
+    await put('CreditCardRegistries/current', { cardId: 'c', value: 2, date: NOW, year: 2026, month: 8, description: 'x', tags: [] });
     push = setInterval(() => fake.push(), 5);
     await openNewDevice();
   });
@@ -128,7 +130,7 @@ describe('reads of the screens, with the real repositories', () => {
     expect(result.current.accounts.map(({ balance }) => balance)).toEqual([expect.closeTo(A, 3), expect.closeTo(B, 3)]);
     expect(received('AccountsRegistries')).toEqual(['a0', 'b0']);
     expect(received('CreditCardInvoices')).toEqual(['i0']);
-    expect(received('CreditCardRegistries')).toEqual([]);
+    expect(received('CreditCardRegistries')).toEqual(['current']);
     // Nor from the device to the memory
     expect(getRepositories().accountTransactions.getCache(true).every(({ date }) => date >= new Date(2026, 6, 1))).toBe(true);
   }, 20_000);

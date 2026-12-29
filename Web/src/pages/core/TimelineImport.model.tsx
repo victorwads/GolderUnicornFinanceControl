@@ -121,14 +121,18 @@ export function useTimelineImportModel(): TimelineImportViewModel {
     const sync = () => {
       if (!active) return;
 
-      // An import creates entries, and archived accounts do not take new ones
+      // An import creates entries, and archived accounts and cards do not take new ones. One asked
+      // for and not offered is not replaced by another: the person chooses
+      const select = (asked: string, offered: { id: string }[]) => (
+        !asked ? offered[0]?.id || "" : offered.some(({ id }) => id === asked) ? asked : ""
+      );
       const nextAccounts = repositories.accounts.getCacheWithBank(false).map((account) => ({
         id: account.id,
         name: account.name,
         iconUrl: account.bank.logoUrl,
         backgroundColor: account.color,
       }));
-      const nextCards = repositories.creditCards.getCacheWithBank().map((card) => ({
+      const nextCards = repositories.creditCards.getCacheWithBank().filter((card) => !card.archived).map((card) => ({
         id: card.id,
         name: card.name,
         iconUrl: card.bank.logoUrl,
@@ -140,8 +144,8 @@ export function useTimelineImportModel(): TimelineImportViewModel {
 
       setState((prev) => ({
         ...prev,
-        selectedAccountId: nextAccounts.some(({ id }) => id === prev.selectedAccountId) ? prev.selectedAccountId : nextAccounts[0]?.id || "",
-        selectedCardId: prev.selectedCardId || nextCards[0]?.id || "",
+        selectedAccountId: select(prev.selectedAccountId, nextAccounts),
+        selectedCardId: select(prev.selectedCardId, nextCards),
       }));
     };
 

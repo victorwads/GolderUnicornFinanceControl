@@ -314,6 +314,14 @@ export default interface FinanceModuleTranslation extends Translation {
     expand: (name: string) => string;
     collapse: (name: string) => string;
   };
+  cardDays: {
+    invalid: string;
+    example: (invoice: string, closing: string, due: string) => string;
+  };
+  cardArchive: {
+    badge: string;
+    hint: string;
+  };
   formSave: {
     errorTitle: string;
     errorText: string;
@@ -347,6 +355,9 @@ export default interface FinanceModuleTranslation extends Translation {
     archive: string;
     archiveHint: string;
     archived: string;
+    archiveCard: string;
+    archiveCardHint: string;
+    cardArchived: string;
     changed: string;
     confirm: string;
     close: string;

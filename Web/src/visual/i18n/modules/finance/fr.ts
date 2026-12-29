@@ -314,6 +314,14 @@ const fr: FinanceModuleTranslation = {
     expand: name => `Afficher les sous-catégories de ${name}`,
     collapse: name => `Masquer les sous-catégories de ${name}`,
   },
+  cardDays: {
+    invalid: "Indiquez un jour de 1 à 31.",
+    example: (invoice, closing, due) => `Un achat fait aujourd’hui va sur la facture de ${invoice}, clôturée le ${closing} et à échéance le ${due}.`,
+  },
+  cardArchive: {
+    badge: "Archivée",
+    hint: "Une carte archivée n’apparaît plus dans les nouvelles opérations. Les factures ouvertes peuvent toujours être payées.",
+  },
   formSave: {
     errorTitle: "Impossible d’enregistrer",
     errorText: "Votre saisie reste dans le formulaire. Réessayez.",
@@ -361,6 +369,9 @@ const fr: FinanceModuleTranslation = {
     archive: "Archiver le compte",
     archiveHint: "L’archivage retire le compte des listes et conserve ses opérations.",
     archived: "Compte archivé",
+    archiveCard: "Archiver la carte",
+    archiveCardHint: "L’archivage retire la carte des nouvelles opérations et conserve ses opérations et factures.",
+    cardArchived: "Carte archivée",
     changed: "L’enregistrement a changé pendant que cette fenêtre était ouverte. Vérifiez et confirmez à nouveau.",
     confirm: "Supprimer",
     close: "Fermer",

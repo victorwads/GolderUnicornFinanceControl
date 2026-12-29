@@ -169,6 +169,19 @@ describe('credit card entries', () => {
     expect(result.current.watch('invoiceMonth')).toBe('2026-10');
   });
 
+  it('does not offer an archived card to a new entry, and keeps it on an entry that uses it', async () => {
+    const card = { id: 'card', name: 'Cartão', closingDay: 10, dueDay: 20, archived: true, bank: {} };
+    repositories.creditCards.getCacheWithBank = () => [card];
+    const created = renderHook(useAddCreditCardTransactionModel, { wrapper: wrapper('/create?card=card', '/create') }).result;
+    await act(async () => undefined);
+    expect(created.current.cards).toEqual([]);
+    expect(created.current.watch('card')).toBe('');
+
+    saved = [new CreditCardRegistry('r1', 'card', 10, 2026, new Date(2026, 9, 5), 'Livro', 30)];
+    const edited = renderHook(useAddCreditCardTransactionModel, { wrapper: wrapper('/entry/r1', '/entry/:id') }).result;
+    await waitFor(() => expect(edited.current.cards.map(({ value }) => value)).toEqual(['card']));
+  });
+
   it('does not split an existing entry', async () => {
     saved = [new CreditCardRegistry('r1', 'card', 12, 2026, new Date(), 'Geladeira', 100)];
     const result = await open('/entry/r1', '/entry/:id');

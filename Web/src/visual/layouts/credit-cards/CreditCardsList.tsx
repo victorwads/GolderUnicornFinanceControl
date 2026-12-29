@@ -1,5 +1,8 @@
 import { Button } from "@components/ui/button";
 import { Card } from "@components/ui/card";
+import { Badge } from "@components/ui/badge";
+import { Checkbox } from "@components/ui/checkbox";
+import { Label } from "@components/ui/label";
 import { Skeleton } from "@components/ui/skeleton";
 import { ArrowLeft, Plus, CreditCard, ChevronRight } from "lucide-react";
 import { resolveBankResourceUrl } from "@lib/assetUrls";
@@ -24,6 +27,10 @@ export default function CreditCardsList({
     navigate,
     creditCards,
     selectedCreditCardId,
+    hasArchived,
+    showArchived,
+    setShowArchived,
+    unarchive,
   },
   embedded = false,
 }: {
@@ -64,15 +71,28 @@ export default function CreditCardsList({
       </header>
 
       <div className="p-4 space-y-3 animate-fade-in">
+        {hasArchived && (
+          <div className="flex items-center gap-2">
+            <Checkbox id="show-archived-cards" checked={showArchived} onCheckedChange={(checked) => setShowArchived(!!checked)} />
+            <Label htmlFor="show-archived-cards">{Lang.accounts.showArchived}</Label>
+          </div>
+        )}
         {creditCards.map((card) => (
           <Card
             key={card.id}
             className={cn(
-              "p-4 flex items-center gap-4 hover:bg-accent/50 transition-colors cursor-pointer border-border/50",
+              "relative p-4 flex items-center gap-4 hover:bg-accent/50 transition-colors border-border/50",
               selectedCreditCardId === card.id ? "border-primary/50 bg-accent/60 ring-1 ring-primary/20" : ""
             )}
-            onClick={() => navigate(new ToEditCreditCardRoute(card.id.toString()))}
           >
+            {/* Covers the card, so that it opens by click and by keyboard without holding another button */}
+            <button
+              type="button"
+              className="absolute inset-0 cursor-pointer rounded-[inherit] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+              aria-label={card.name}
+              aria-current={selectedCreditCardId === card.id ? "true" : undefined}
+              onClick={() => navigate(new ToEditCreditCardRoute(card.id.toString()))}
+            />
             <div
               className={`h-12 w-12 rounded-lg flex items-center justify-center ${getColorProps(card.color).className}`}
               style={getColorProps(card.color).style}
@@ -100,6 +120,21 @@ export default function CreditCardsList({
                   ? <Skeleton className="inline-block h-4 w-16" />
                   : <span className="font-medium text-foreground">{formatCurrency(card.invoice)}</span>}
               </p>
+              {card.archived && (
+                <div className="mt-1 flex flex-wrap items-center gap-2">
+                  <Badge variant="secondary">{Lang.cardArchive.badge}</Badge>
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="sm"
+                    className="relative z-10"
+                    aria-label={`${Lang.accountArchive.unarchive}: ${card.name}`}
+                    onClick={() => unarchive(card.id)}
+                  >
+                    {Lang.accountArchive.unarchive}
+                  </Button>
+                </div>
+              )}
             </div>
             <div className="text-right flex items-center gap-3">
               <div>
@@ -126,12 +161,17 @@ export interface CreditCard {
   /** Total of the invoice of this month. Null until it is known. */
   invoice: number | null;
   color: string;
+  archived: boolean;
 }
 
 export interface CreditCardsListViewModel {
   navigate: (route: CreditCardsRoute) => void;
   creditCards: CreditCard[];
   selectedCreditCardId?: string;
+  hasArchived: boolean;
+  showArchived: boolean;
+  setShowArchived: (show: boolean) => void;
+  unarchive: (cardId: string) => void;
 }
 
 // Navigation Routes

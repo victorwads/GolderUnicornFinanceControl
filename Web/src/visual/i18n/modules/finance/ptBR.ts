@@ -314,6 +314,14 @@ const ptBR: FinanceModuleTranslation = {
     expand: name => `Mostrar subcategorias de ${name}`,
     collapse: name => `Ocultar subcategorias de ${name}`,
   },
+  cardDays: {
+    invalid: "Informe um dia de 1 a 31.",
+    example: (invoice, closing, due) => `Uma compra hoje cai na fatura de ${invoice}, que fecha em ${closing} e vence em ${due}.`,
+  },
+  cardArchive: {
+    badge: "Arquivado",
+    hint: "O cartão arquivado sai dos lançamentos novos. Faturas em aberto continuam podendo ser pagas.",
+  },
   formSave: {
     errorTitle: "Não foi possível salvar",
     errorText: "O que você digitou continua no formulário. Tente de novo.",
@@ -361,6 +369,9 @@ const ptBR: FinanceModuleTranslation = {
     archive: "Arquivar conta",
     archiveHint: "Arquivar tira a conta das listas e mantém os lançamentos.",
     archived: "Conta arquivada",
+    archiveCard: "Arquivar cartão",
+    archiveCardHint: "Arquivar tira o cartão dos lançamentos novos e mantém os lançamentos e as faturas.",
+    cardArchived: "Cartão arquivado",
     changed: "O registro mudou enquanto esta janela estava aberta. Confira e confirme de novo.",
     confirm: "Excluir",
     close: "Fechar",

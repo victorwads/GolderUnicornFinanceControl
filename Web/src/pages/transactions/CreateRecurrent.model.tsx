@@ -10,6 +10,7 @@ import { nextMonthlyOccurrences } from "@utils/LocalDate";
 import { CreateRecurrentViewModel, RecurrentDirection, RecurrentForm, ToPreviousRoute } from "@layouts/transactions/CreateRecurrent";
 import { useFormSubmit } from "@pages/transactions/useFormSubmit";
 import { buildAccountOptions } from "@pages/accounts/accountOptions";
+import { buildCardOptions } from "@pages/credit-cards/cardOptions";
 import { buildHierarchicalCategoryOptions } from "@pages/categories/categorySelectOptions";
 
 import { getRecurrentSourceId } from "./recurrentSource";
@@ -17,14 +18,6 @@ import { useCategoryField } from "./useCategoryField";
 
 /** Same limit shown in the form, which submits without the native validation. */
 const MAX_RECURRENCE_DAY = 28;
-
-function buildCardOptions(): SelectListOption[] {
-  return getRepositories().creditCards.getCacheWithBank().map((card) => ({
-    label: card.name,
-    value: card.id,
-    iconUrl: card.bank.logoUrl,
-  }));
-}
 
 export function useCreateRecurrentModel(): CreateRecurrentViewModel {
   const navigate = useNavigate();
@@ -56,12 +49,12 @@ export function useCreateRecurrentModel(): CreateRecurrentViewModel {
     let active = true;
     let dispose: Array<() => void> = [];
 
-    /** An archived account stays offered to the recurrence that already uses it. */
+    /** An archived account or card stays offered to the recurrence that already uses it. */
     let inUse: string | undefined;
     const syncOptions = () => {
       if (!active) return;
       setAccounts(buildAccountOptions([inUse]));
-      setCards(buildCardOptions());
+      setCards(buildCardOptions([inUse]));
       setCategories(buildHierarchicalCategoryOptions(getRepositories().categories.getCache()));
     };
 

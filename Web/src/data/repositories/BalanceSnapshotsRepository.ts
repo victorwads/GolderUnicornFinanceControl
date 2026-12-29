@@ -1,5 +1,5 @@
 import {
-  collection, deleteField, doc, DocumentData, getDocs, getFirestore, increment, onSnapshot,
+  collection, deleteField, doc, DocumentData, getDoc, getDocs, getFirestore, increment, onSnapshot,
   setDoc, WriteBatch, writeBatch,
 } from "firebase/firestore";
 
@@ -263,6 +263,16 @@ export default class BalanceSnapshotsRepository {
       }, { merge: true });
     }
     await batch.commit();
+  }
+
+  /** Reads the counters a transaction changed: the listener would tell them a little later. */
+  public async refresh(keys: Set<string>): Promise<void> {
+    if (!this.documents || !ProjectStorage.get(this.acceptedKey)) return;
+    const ids = new Set([...keys].map((key) => key.split("/")[0]));
+    await Promise.all([...ids].map(async (id) => {
+      const snap = await getDoc(doc(this.ref, id)).catch(() => null);
+      if (snap?.exists() && !snap.metadata.fromCache) this.documents!.set(id, snap.data());
+    }));
   }
 
   /** For when all the entries were deleted too. */

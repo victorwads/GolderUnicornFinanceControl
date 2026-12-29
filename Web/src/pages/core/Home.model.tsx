@@ -10,7 +10,7 @@ import routes from "@features/navigate";
 export function useHomeModel(): HomeViewModel {
   const navigate = useNavigate();
   const [accounts, setAccounts] = useState<Account[]>([])
-  const [creditCards, setCreditCards] = useState<CreditCard[]>([])
+  const [creditCards, setCreditCards] = useState<(CreditCard & { archived: boolean })[]>([])
   const [accountBalances, setAccountBalances] = useState<Record<string, number | undefined>>({});
   const [cardInvoices, setCardInvoices] = useState<Record<string, { name: string; value: number | null }>>({});
   const [totalBalance, setTotalBalance] = useState<number | null>(null);
@@ -61,6 +61,7 @@ export function useHomeModel(): HomeViewModel {
         id: creditCard.id || '',
         name: creditCard.name,
         brand: creditCard.brand,
+        archived: !!creditCard.archived,
       })));
     };
     waitUntilReady('creditCards').then(() => {
@@ -118,11 +119,14 @@ export function useHomeModel(): HomeViewModel {
   };
 
   // Build credit cards with loaded invoices
-  const creditCardsWithValues: CreditCard[] = creditCards.map(card => ({
+  const creditCardsWithValues: CreditCard[] = creditCards.map(({ archived, ...card }) => ({
     ...card,
+    archived,
     invoice: cardInvoices[card.id]?.value ?? null,
     invoiceName: cardInvoices[card.id]?.name,
-  }));
+  }))
+    // An archived card only matters while there is something to pay
+    .filter(({ archived, invoice }) => !archived || !!invoice);
 
   const accountsWithBalances: Account[] = accounts.map(account => ({
     ...account,

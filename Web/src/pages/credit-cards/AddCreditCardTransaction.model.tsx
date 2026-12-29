@@ -24,6 +24,8 @@ import { useOpening } from "@pages/transactions/useOpening";
 import { buildTimelineReturnPath, isTimelineDetailPath } from "@pages/core/timelineDetailNavigation";
 import getRepositories, { waitUntilReady } from "@repositories";
 
+import { buildCardOptions } from "./cardOptions";
+import { isCardDay } from "./cardDays";
 import { splitInstallments } from "./installments";
 
 /** Same limit shown in the form, which submits without the native validation. */
@@ -37,18 +39,6 @@ function buildDefaultInvoiceMonth() {
   const now = new Date();
   const nextMonth = new Date(now.getFullYear(), now.getMonth() + 1, 1);
   return `${nextMonth.getFullYear()}-${String(nextMonth.getMonth() + 1).padStart(2, "0")}`;
-}
-
-function buildCardOptions(): SelectListOption[] {
-  return getRepositories()
-    .creditCards
-    .getCacheWithBank()
-    .map((card) => ({
-      label: card.name,
-      value: card.id,
-      iconUrl: card.bank.logoUrl,
-    }))
-    .sort((left, right) => left.label.localeCompare(right.label));
 }
 
 export function useAddCreditCardTransactionModel(): AddCreditCardTransactionViewModel {
@@ -89,13 +79,13 @@ export function useAddCreditCardTransactionModel(): AddCreditCardTransactionView
       if (!active) return;
 
       const repositories = getRepositories();
-      const availableCards = buildCardOptions();
       const availableCategories = buildHierarchicalCategoryOptions(repositories.categories.getCache());
       const found = resolvedRegistryId ? await repositories.creditCardsTransactions.loadById(resolvedRegistryId) : undefined;
       if (!active) return;
       if (resolvedRegistryId) setState(found && !found._deletedAt ? undefined : "missing");
       const currentRegistry = found && !found._deletedAt ? found : null;
 
+      const availableCards = buildCardOptions([currentRegistry?.cardId]);
       setCards(availableCards);
       setCategories(availableCategories);
       setRegistry(currentRegistry);
@@ -117,7 +107,10 @@ export function useAddCreditCardTransactionModel(): AddCreditCardTransactionView
       }
 
       const cardFromQuery = searchParams.get("card");
-      const nextCardId = cardFromQuery || availableCards[0]?.value || "";
+      // A card asked for and not offered, as an archived one, is not replaced by another: the person chooses
+      const nextCardId = cardFromQuery
+        ? availableCards.find((card) => card.value === cardFromQuery)?.value
+        : availableCards[0]?.value;
       if (nextCardId) {
         setValue("card", nextCardId);
       }
@@ -164,7 +157,7 @@ export function useAddCreditCardTransactionModel(): AddCreditCardTransactionView
   const invoicePeriod = useMemo(() => {
     const card = cards.length ? getRepositories().creditCards.getLocalById(cardId) : undefined;
     const [year, month] = (invoiceMonth || "").split("-").map(Number);
-    return card && month ? getInvoiceDates(card, { month, year }) : undefined;
+    return card && month && isCardDay(card.closingDay) && isCardDay(card.dueDay) ? getInvoiceDates(card, { month, year }) : undefined;
   }, [cardId, cards, invoiceMonth]);
 
   const installmentPreviews = useMemo(() => {

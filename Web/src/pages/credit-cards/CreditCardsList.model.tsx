@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import { useNavigate, useParams } from "react-router-dom";
 
+import { toast } from "@hooks/use-toast";
 import getRepositories, { waitUntilReady } from "@repositories";
 import { getServices } from "@services";
 import {
@@ -54,6 +55,7 @@ function toVisualCreditCards(): Omit<CreditCard, "invoice">[] {
       brandLogoUrl: getBrandLogoUrl(card.brand),
       limit: card.limit,
       color: getBrandColor(card.brand),
+      archived: !!card.archived,
     }))
     .sort((left, right) => left.name.localeCompare(right.name));
 }
@@ -63,6 +65,7 @@ export function useCreditCardsListModel(): CreditCardsListViewModel {
   const { id } = useParams<{ id?: string }>();
   const [creditCards, setCreditCards] = useState<Omit<CreditCard, "invoice">[]>([]);
   const [invoices, setInvoices] = useState<Map<string, number>>(new Map());
+  const [showArchived, setShowArchived] = useState(false);
 
   useEffect(() => {
     let active = true;
@@ -123,9 +126,24 @@ export function useCreditCardsListModel(): CreditCardsListViewModel {
     }
   }
 
+  async function unarchive(cardId: string) {
+    try {
+      await getRepositories().creditCards.set({ id: cardId, archived: false }, true);
+    } catch (error) {
+      console.error("Could not unarchive the card", error);
+      toast({ variant: "destructive", title: Lang.accountArchive.unarchiveFailed });
+    }
+  }
+
   return {
     navigate,
-    creditCards: creditCards.map((card) => ({ ...card, invoice: invoices.get(card.id) ?? null })),
+    creditCards: creditCards
+      .filter((card) => showArchived || !card.archived)
+      .map((card) => ({ ...card, invoice: invoices.get(card.id) ?? null })),
     selectedCreditCardId: id,
+    hasArchived: creditCards.some((card) => card.archived),
+    showArchived,
+    setShowArchived,
+    unarchive,
   };
 }

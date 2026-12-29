@@ -224,6 +224,37 @@ describe('BalanceService', () => {
     expect(context.balances.sumTimeline(accounts)).toBe(5 + 10.1 + 9);
   });
 
+  it('shows the last balances at once when a screen is opened again, unless something changed', async () => {
+    const context = setup({ entries: history() });
+    const { balances, store, accounts, entries } = context;
+    const open = () => {
+      const seen: number[] = [];
+      const stop = balances.watch(() => ACCOUNTS, NOW, (result) => seen.push(result.accounts.get('a')!));
+      return { seen, stop };
+    };
+    const first = open();
+    expect(first.seen).toEqual([]);
+    await vi.waitFor(() => expect(first.seen).toHaveLength(1));
+    await new Promise((resolve) => setTimeout(resolve, 200));
+    first.stop();
+
+    accounts[0].initialBalance = 5;
+    const second = open();
+    expect(second.seen).toEqual([first.seen[0] + 5]);
+    await new Promise((resolve) => setTimeout(resolve, 200));
+    expect(second.seen).toHaveLength(1);
+    second.stop();
+    accounts[0].initialBalance = 0;
+
+    const past = entry('a', 4, new Date(2025, 3, 3));
+    entries.push(past);
+    store.change([past]);
+    const third = open();
+    expect(third.seen).toEqual([]);
+    await vi.waitFor(() => expect(third.seen).toEqual([context.direct('a', NOW)]));
+    third.stop();
+  });
+
   it('watches the changes and stops without leaving listeners', async () => {
     const context = setup({ entries: history() });
     const before = context.store.listeners;

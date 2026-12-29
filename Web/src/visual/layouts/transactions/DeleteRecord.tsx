@@ -40,7 +40,9 @@ export default function DeleteRecord({ model }: { model?: DeleteRecordViewModel 
             <AlertDialogDescription asChild>
               <div className="space-y-2" aria-live="polite">
                 {dialog && !plan && !dialog.error && <p>{texts.checking}</p>}
-                {plan?.status === "blocked" && <Blocked plan={plan} canArchive={!!archive} />}
+                {plan?.status === "blocked" && (
+                  <Blocked plan={plan} archiveHint={archive ? (kind === "creditCard" ? texts.archiveCardHint : texts.archiveHint) : undefined} />
+                )}
                 {plan?.status === "ready" && (
                   <>
                     {kind === "transfer" && <p>{texts.transferHint}</p>}
@@ -58,7 +60,7 @@ export default function DeleteRecord({ model }: { model?: DeleteRecordViewModel 
 
           <AlertDialogFooter className="gap-2">
             <AlertDialogCancel disabled={isBusy}>{plan?.status === "ready" || !plan ? Lang.commons.cancel : texts.close}</AlertDialogCancel>
-            {archive && <Button disabled={isBusy} onClick={archive}>{texts.archive}</Button>}
+            {archive && <Button disabled={isBusy} onClick={archive}>{kind === "creditCard" ? texts.archiveCard : texts.archive}</Button>}
             {plan?.status === "ready" && (
               <Button variant="destructive" disabled={isBusy} onClick={() => confirm(scope)}>{texts.confirm}</Button>
             )}
@@ -69,7 +71,7 @@ export default function DeleteRecord({ model }: { model?: DeleteRecordViewModel 
   );
 }
 
-function Blocked({ plan, canArchive }: { plan: BlockedDeletion; canArchive: boolean }) {
+function Blocked({ plan, archiveHint }: { plan: BlockedDeletion; archiveHint?: string }) {
   const texts = Lang.recordDeletion;
   return (
     <>
@@ -81,7 +83,7 @@ function Blocked({ plan, canArchive }: { plan: BlockedDeletion; canArchive: bool
           ))}
         </ul>
       )}
-      {canArchive && <p>{texts.archiveHint}</p>}
+      {archiveHint && <p>{archiveHint}</p>}
     </>
   );
 }
@@ -182,6 +184,6 @@ export interface DeleteRecordViewModel {
   open: () => void;
   close: () => void;
   confirm: (scope: DeletionScope) => void;
-  /** Only for an account that cannot be deleted because it has entries. */
+  /** Only for an account or a card that cannot be deleted because it has entries. */
   archive?: () => void;
 }

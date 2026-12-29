@@ -314,6 +314,14 @@ const es: FinanceModuleTranslation = {
     expand: name => `Mostrar subcategorías de ${name}`,
     collapse: name => `Ocultar subcategorías de ${name}`,
   },
+  cardDays: {
+    invalid: "Indica un día del 1 al 31.",
+    example: (invoice, closing, due) => `Una compra de hoy entra en la factura de ${invoice}, que cierra el ${closing} y vence el ${due}.`,
+  },
+  cardArchive: {
+    badge: "Archivada",
+    hint: "La tarjeta archivada sale de los movimientos nuevos. Las facturas abiertas se pueden seguir pagando.",
+  },
   formSave: {
     errorTitle: "No se pudo guardar",
     errorText: "Lo que escribiste sigue en el formulario. Inténtalo de nuevo.",
@@ -361,6 +369,9 @@ const es: FinanceModuleTranslation = {
     archive: "Archivar cuenta",
     archiveHint: "Archivar quita la cuenta de las listas y conserva sus movimientos.",
     archived: "Cuenta archivada",
+    archiveCard: "Archivar tarjeta",
+    archiveCardHint: "Archivar quita la tarjeta de los movimientos nuevos y conserva sus movimientos y facturas.",
+    cardArchived: "Tarjeta archivada",
     changed: "El registro cambió mientras esta ventana estaba abierta. Revísalo y confirma de nuevo.",
     confirm: "Eliminar",
     close: "Cerrar",

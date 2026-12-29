@@ -85,18 +85,18 @@ export function useDeleteRecord(kind: DeletionKind, id: string | undefined, onDe
   });
 
   const archive = () => write(async () => {
-    const { accounts } = getRepositories();
-    await accounts.set({ id, archived: true }, true);
+    const repository = getRepositories()[DELETION_REPOSITORY[kind] as "accounts" | "creditCards"];
+    await repository.set({ id, archived: true }, true);
     setDialog(null);
-    announce(Lang.recordDeletion.archived, "synced", async () => {
-      await accounts.set({ id, archived: false }, true);
+    announce(kind === "creditCard" ? Lang.recordDeletion.cardArchived : Lang.recordDeletion.archived, "synced", async () => {
+      await repository.set({ id, archived: false }, true);
       return "synced";
     });
     onDeleted();
   });
 
   const current = dialog?.plan;
-  const canArchive = kind === "account" && current?.status === "blocked" && current.reason === "linked";
+  const canArchive = (kind === "account" || kind === "creditCard") && current?.status === "blocked" && current.reason === "linked";
 
   return { kind, canUndo, dialog, isBusy, open, close, confirm, archive: canArchive ? archive : undefined };
 }

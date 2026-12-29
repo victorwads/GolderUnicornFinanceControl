@@ -179,6 +179,14 @@ describe("monthly balances", () => {
       expect(invoices.getLocalById(base.id)!.paid).toBe(false);
     });
 
+    it("discards the affected balances as soon as it resolves", async () => {
+      await saveBoth();
+      await settle();
+      await invoices.changeInvoice(base.id, () => pay(base));
+      // Without the listener having told anything yet
+      expect((await balances.open(["a"])).get("a")!.months).toEqual({ [JANUARY]: 1 });
+    });
+
     it("starts from the server and keeps the fields changed by another device", async () => {
       await invoices.saveAll([{ ...base }]);
       fake.remoteSet(PATH, await encryptor.encrypt({ ...pay(base), id: undefined, _updatedAt: new Date() }));

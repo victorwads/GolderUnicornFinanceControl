@@ -73,7 +73,7 @@ export class CreditCardRegistry extends Transaction implements WithInvoiceTime {
       if (date && Number.isNaN(date.getTime())) errors.push("Invalid date.");
       if (errors.length > 0) return toResult();
 
-      if (update) {
+      if (update && (date || creditCard)) {
         const current = oldData ?? repositories.creditCardsTransactions.getLocalById(String((params as { id?: unknown }).id));
         const currentCard = repositories.creditCards.getLocalById(current?.cardId);
         const card = creditCard ?? currentCard;
@@ -82,7 +82,7 @@ export class CreditCardRegistry extends Transaction implements WithInvoiceTime {
           const invoice = suggestChangedInvoice(current, currentCard, { card, date: nextDate });
           if (invoice) Object.assign(data, { month: invoice.month, year: invoice.year });
         }
-      } else if (creditCard && date && (!data.month || !data.year)) {
+      } else if (!update && creditCard && date && (!data.month || !data.year)) {
         const { month, year } = suggestInvoice(creditCard, date);
         if (!data.month) data.month = month;
         if (!data.year) data.year = year;

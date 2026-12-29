@@ -84,6 +84,25 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
+describe("invoice of the imported purchases", () => {
+  it("does not repeat a purchase that is in another invoice, and does not move it", async () => {
+    const lines = [{ fitId: "F1", day: "20260305", amount: -10, memo: "Mercado" }, { fitId: "F2", day: "20260312", amount: -20, memo: "Farmácia" }];
+    const first = await open(lines);
+    await importNow(first.result);
+    first.unmount();
+    // Closing on the 10th and due on the 17th
+    expect([...cards.stored.values()].map(({ month, year }) => [month, year])).toEqual([[3, 2026], [4, 2026]]);
+
+    // As the old rule saved them, or as the person moved them
+    cards.stored.forEach((entry) => { entry.month += 2; });
+    const again = await open(lines);
+    await waitFor(() => expect(again.result.current.previewItems.every(({ duplicateState }) => duplicateState === "blocked")).toBe(true));
+    await importNow(again.result);
+    again.unmount();
+    expect([...cards.stored.values()].map(({ month }) => month)).toEqual([5, 6]);
+  });
+});
+
 describe("import tried again after a failure", () => {
   it.each([
     ["card", "/timeline/import?card=card", () => cards],

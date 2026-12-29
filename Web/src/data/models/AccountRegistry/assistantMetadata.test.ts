@@ -46,16 +46,16 @@ describe('card values from the assistant', () => {
 });
 
 describe('card invoice from the assistant', () => {
-  const saved = () => new CreditCardRegistry('r1', 'card', 4, 2026, new Date(2026, 2, 5, 12), 'Mercado', 50);
+  const saved = () => new CreditCardRegistry('r1', 'card', 3, 2026, new Date(2026, 2, 5, 12), 'Mercado', 50);
 
   it('recalculates the invoice when the purchase date changes', () => {
     const result = ok(cardFrom({ id: 'r1', date: '2026-11-20T12:00' }, repositories({ card: saved() }), true));
-    expect(result).toMatchObject({ month: 1, year: 2027 });
+    expect(result).toMatchObject({ month: 12, year: 2026 });
   });
 
   it('uses the record given as oldData', () => {
     const result = ok(cardFrom({ id: 'r1', date: '2026-11-20T12:00' }, repositories(), true, saved()));
-    expect(result).toMatchObject({ month: 1, year: 2027 });
+    expect(result).toMatchObject({ month: 12, year: 2026 });
   });
 
   it('keeps an invoice informed by the user and unrelated updates', () => {
@@ -68,8 +68,9 @@ describe('card invoice from the assistant', () => {
   it('keeps the distance between installments', () => {
     const third = saved();
     third.installment = { groupId: 'g', number: 3, total: 3 };
+    third.month = 5;
     const result = ok(cardFrom({ id: 'r1', date: '2026-11-20T12:00' }, repositories({ card: third }), true));
-    expect(result).toMatchObject({ month: 3, year: 2027 });
+    expect(result).toMatchObject({ month: 2, year: 2027 });
   });
 
   it.each(['bad', '2026-13-45T12:00'])('returns errors instead of throwing for the date %s', (date) => {

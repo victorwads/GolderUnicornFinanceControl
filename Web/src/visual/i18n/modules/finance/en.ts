@@ -314,6 +314,14 @@ const en: FinanceModuleTranslation = {
     expand: name => `Show subcategories of ${name}`,
     collapse: name => `Hide subcategories of ${name}`,
   },
+  cardDays: {
+    invalid: "Enter a day from 1 to 31.",
+    example: (invoice, closing, due) => `A purchase made today goes to the ${invoice} invoice, which closes on ${closing} and is due on ${due}.`,
+  },
+  cardArchive: {
+    badge: "Archived",
+    hint: "An archived card leaves the new entries. Open invoices can still be paid.",
+  },
   formSave: {
     errorTitle: "Could not save",
     errorText: "What you typed is still in the form. Try again.",
@@ -361,6 +369,9 @@ const en: FinanceModuleTranslation = {
     archive: "Archive account",
     archiveHint: "Archiving removes the account from the lists and keeps its entries.",
     archived: "Account archived",
+    archiveCard: "Archive card",
+    archiveCardHint: "Archiving removes the card from new entries and keeps its entries and invoices.",
+    cardArchived: "Card archived",
     changed: "The record changed while this window was open. Check it and confirm again.",
     confirm: "Delete",
     close: "Close",
