@@ -46,6 +46,7 @@ it("changes nothing of a category that the app uses, nor nests under it", async 
   const result = open("fatura");
   await waitFor(() => expect(result.current.watch("name")).toBe(invoice.name));
   expect(result.current.isInternal).toBe(true);
+  expect(result.current.deletion).toBeUndefined();
   await act(async () => result.current.onSubmit(form));
   expect(set).not.toHaveBeenCalled();
 

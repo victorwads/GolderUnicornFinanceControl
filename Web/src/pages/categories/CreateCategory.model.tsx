@@ -95,7 +95,8 @@ export function useCreateCategoryModel(): CreateCategoryViewModel {
     };
   }, [id, reset, router, searchParams]);
 
-  const deletion = useDeleteRecord("category", id, () => router("/categories"));
+  // No delete button on a category of the app
+  const deletion = useDeleteRecord("category", isInternal ? undefined : id, () => router("/categories"));
 
   const onSubmit = useFormSubmit(async (data: CategoryForm) => {
     if (isInternal) return false;
