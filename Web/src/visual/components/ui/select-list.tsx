@@ -18,6 +18,20 @@ export interface SelectListOption {
   subOptions?: SelectListOption[];
 }
 
+/** Lowercase and strip accents, so "itau" finds "Itaú". */
+const normalizeSearch = (text: string) =>
+  text.normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase().trim();
+
+/** Match only the visible labels (keywords); the item value is an internal id. */
+export function filterByLabel(_value: string, search: string, keywords: string[] = []): number {
+  const terms = normalizeSearch(search).split(/\s+/).filter(Boolean);
+  const [label = "", ...parents] = keywords.map(normalizeSearch);
+  if (terms.every((term) => label.startsWith(term))) return 1;
+  if (terms.every((term) => label.includes(term))) return 0.8;
+  const haystack = [label, ...parents].join(" ");
+  return terms.every((term) => haystack.includes(term)) ? 0.5 : 0;
+}
+
 export interface SelectListProps {
   options: SelectListOption[];
   value?: string | string[];
@@ -112,11 +126,12 @@ const SelectList = React.forwardRef<HTMLButtonElement, SelectListProps>(
       onChange?.(nextValues);
     };
 
-    const renderOptions = (opts: SelectListOption[], level = 0) => {
+    const renderOptions = (opts: SelectListOption[], level = 0, parents: string[] = []) => {
       return opts.map((option) => (
         <React.Fragment key={option.value}>
           <CommandItem
             value={option.value}
+            keywords={[option.label, ...parents]}
             onSelect={() => {
               if (allowSelectHeader || !option.subOptions) {
                 toggleValue(option.value);
@@ -133,7 +148,7 @@ const SelectList = React.forwardRef<HTMLButtonElement, SelectListProps>(
             <span className="flex-1">{option.label}</span>
             {selectedValues.includes(option.value) && <Check className="h-4 w-4" />}
           </CommandItem>
-          {option.subOptions && renderOptions(option.subOptions, level + 1)}
+          {option.subOptions && renderOptions(option.subOptions, level + 1, [option.label, ...parents])}
         </React.Fragment>
       ));
     };
@@ -172,7 +187,7 @@ const SelectList = React.forwardRef<HTMLButtonElement, SelectListProps>(
           </Button>
         </PopoverTrigger>
         <PopoverContent className="w-[var(--radix-popover-trigger-width)] max-h-[24rem] overflow-hidden p-0" align="start">
-          <Command className="max-h-[24rem]">
+          <Command className="max-h-[24rem]" filter={filterByLabel}>
             <CommandInput placeholder={`${Lang.commons.search}...`} />
             <CommandList className="max-h-[calc(24rem-2.75rem)]">
               <CommandEmpty>{Lang.commons.noResults}</CommandEmpty>

@@ -9,13 +9,6 @@ import {
   AccordionItem,
   AccordionTrigger,
 } from "@components/ui/accordion";
-import {
-  Select,
-  SelectContent,
-  SelectItem,
-  SelectTrigger,
-  SelectValue,
-} from "@components/ui/select";
 
 interface HomeProps {
   model: HomeViewModel;
@@ -40,11 +33,6 @@ export default function Home({ model }: HomeProps) {
       currency: "BRL",
       minimumFractionDigits: 2,
     });
-  const availableMonths = ["2024-11", "2024-10", "2024-09"];
-  const formatMonthOption = (value: string) => {
-    const [year, month] = value.split("-").map(Number);
-    return new Intl.DateTimeFormat(locale, { month: "short", year: "numeric" }).format(new Date(year, month - 1, 1));
-  };
 
   return (
     <div className="max-w-7xl mx-auto p-4 space-y-6 animate-fade-in">
@@ -128,18 +116,6 @@ export default function Home({ model }: HomeProps) {
                     <p className="text-sm font-semibold text-foreground">{Lang.creditcards.title}</p>
                     <p className="text-xs text-muted-foreground">{Lang.visual.home.creditCardsCount(creditCards.length)}</p>
                   </div>
-                  <Select defaultValue="11-2024">
-                    <SelectTrigger className="w-[110px] h-8 text-xs mr-2" onClick={(e) => e.stopPropagation()}>
-                      <SelectValue />
-                    </SelectTrigger>
-                    <SelectContent>
-                      {availableMonths.map((value) => (
-                        <SelectItem key={value} value={value}>
-                          {formatMonthOption(value)}
-                        </SelectItem>
-                      ))}
-                    </SelectContent>
-                  </Select>
                 </div>
               </AccordionTrigger>
               <AccordionContent className="px-4 pb-3">

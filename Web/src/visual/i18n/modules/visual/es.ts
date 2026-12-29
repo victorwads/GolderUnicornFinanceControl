@@ -210,8 +210,8 @@ const es: VisualModuleTranslation = {
         ? `${count} seção(ões) falharam e foram listadas abaixo.`
         : "Nenhuma seção falhou.",
       exportFileLabel: (fileName: string) => `Arquivo gerado: ${fileName}`,
-      importJsonTitle: "Import a JSON file",
-      importJsonDescription: "Importe um ou mais arquivos JSON no novo formato (collection, date, documents).",
+      importJsonTitle: "Importar copia de seguridad",
+      importJsonDescription: "Elige el ZIP exportado por la app o uno o más archivos JSON.",
       importSuccessTitle: "Importação concluída",
       importPartialTitle: "Importação concluída com erros",
       importSuccessDescription: (count: number) => `${count} item(ns) importados com sucesso.`,

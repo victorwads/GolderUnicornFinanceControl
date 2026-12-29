@@ -210,8 +210,8 @@ const zh: VisualModuleTranslation = {
         ? `${count} 个部分失败，已列在下方。`
         : "没有失败的部分。",
       exportFileLabel: (fileName: string) => `生成的文件：${fileName}`,
-      importJsonTitle: "导入 JSON 文件",
-      importJsonDescription: "可一次导入一个或多个符合新格式（collection、date、documents）的 JSON 文件。",
+      importJsonTitle: "导入备份",
+      importJsonDescription: "选择应用导出的 ZIP 文件，或一个或多个 JSON 文件。",
       importSuccessTitle: "导入完成",
       importPartialTitle: "导入完成，但有错误",
       importSuccessDescription: (count: number) => `成功导入 ${count} 个项目。`,

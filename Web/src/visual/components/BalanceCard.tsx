@@ -1,7 +1,6 @@
-import { TrendingUp, TrendingDown, Eye, EyeOff } from "lucide-react";
+import { Eye, EyeOff } from "lucide-react";
 import { useState } from "react";
 import { Card } from "@components/ui/card";
-import { cn } from "@lib/utils";
 import { Skeleton } from "@components/ui/skeleton";
 
 interface BalanceCardProps {
@@ -11,8 +10,6 @@ interface BalanceCardProps {
 
 export const BalanceCard = ({ accountsCount, totalBalance }: BalanceCardProps) => {
   const [isVisible, setIsVisible] = useState(true);
-  const change = 8.5;
-  const isPositive = change >= 0;
   const locale = CurrentLangInfo.short;
   const formattedBalance =
     totalBalance === null
@@ -54,19 +51,7 @@ export const BalanceCard = ({ accountsCount, totalBalance }: BalanceCardProps) =
           )}
         </div>
 
-        <div className="flex items-center justify-between gap-2">
-          <div className={cn(
-            "flex items-center gap-1 text-sm font-medium",
-            isPositive ? "text-emerald-200" : "text-red-200"
-          )}>
-            {isPositive ? (
-              <TrendingUp className="w-4 h-4" />
-            ) : (
-              <TrendingDown className="w-4 h-4" />
-            )}
-            <span>{isPositive ? "+" : ""}{change}%</span>
-          </div>
-
+        <div className="flex items-center justify-end gap-2">
           <p className="text-xs text-white/60 text-right">
             {Lang.visual.home.accountsActive(accountsCount)} • {formattedDate}
           </p>

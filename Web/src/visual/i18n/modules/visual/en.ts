@@ -210,8 +210,8 @@ const en: VisualModuleTranslation = {
         ? `${count} section(s) failed and are listed below.`
         : "No sections failed.",
       exportFileLabel: (fileName: string) => `Generated file: ${fileName}`,
-      importJsonTitle: "Import a JSON file",
-      importJsonDescription: "Import one or more JSON files in the new export format (collection, date, documents).",
+      importJsonTitle: "Import a backup",
+      importJsonDescription: "Choose the ZIP exported by the app, or one or more JSON files.",
       importSuccessTitle: "Import completed",
       importPartialTitle: "Import completed with errors",
       importSuccessDescription: (count: number) => `${count} item(s) imported successfully.`,

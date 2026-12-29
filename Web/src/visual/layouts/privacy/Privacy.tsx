@@ -243,7 +243,7 @@ export default function Privacy({ model }: PrivacyProps) {
                   ref={importInputRef}
                   type="file"
                   multiple
-                  accept="application/json,.json"
+                  accept="application/json,.json,application/zip,application/x-zip-compressed,.zip"
                   className="hidden"
                   onChange={(event) => {
                     const files = Array.from(event.target.files ?? []);
