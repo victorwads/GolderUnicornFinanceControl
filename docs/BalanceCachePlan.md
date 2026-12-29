@@ -14,7 +14,7 @@ Pedido do Victor em 2026-12-29, revisado com as críticas dos agentes `sync` e `
 Um documento por conta, com os meses dentro, em `Users/{uid}/BalanceSnapshots/{accountId}`:
 
 ```text
-changes:  { "AAAA-MM": contador }        meses em que houve alteração
+changes:  { "AAAA-MM-DD": contador }     dias (UTC) com lançamento alterado
 balances: { "AAAA-MM": texto cifrado }   saldos dos meses fechados
 ```
 
@@ -23,9 +23,13 @@ Um documento por mês exigiria até 120 exclusões para editar um lançamento de
 ## Invalidação
 
 - Vai no mesmo lote atômico da mudança. Usamos `writeBatch` porque transações do Firestore não funcionam sem internet.
-- Soma 1 em `changes` no mês (UTC) da data antiga e da nova, nas contas antiga e nova, e remove os saldos que este aparelho sabe que foram afetados.
-- **A garantia é o contador, não a remoção.** Cada saldo guarda a soma dos contadores até o mês em que seu período termina, inclusive. Se a soma mudou, o saldo não vale. Uma edição offline que chega semanas depois também o derruba.
-- Data ou conta antiga desconhecida: ler o documento antes. Se não for possível, somar em `0000-00`, que derruba todos os saldos da conta.
+- Soma 1 em `changes` no dia (UTC) da data antiga e da nova, nas contas antiga e nova, e remove os saldos que este aparelho sabe que foram afetados.
+- **A garantia é o contador, não a remoção.** Cada saldo guarda a soma dos contadores até o dia em que seu período termina, inclusive. Se a soma mudou, o saldo não vale. Uma edição offline que chega semanas depois também o derruba.
+- Data ou conta antiga desconhecida: ler o documento antes. Se não for possível, somar em `0000-00-00`, que derruba todos os saldos da conta.
+- O contador é por dia, e não por mês, porque o período pode terminar no meio de um mês UTC (dia de corte, ou o fuso do Brasil). Por mês, cada lançamento novo derrubaria o último saldo fechado.
+- Um lote que altere mais de 100 dias da mesma conta, como uma importação, soma uma vez em `0000-00-00`. Assim fica longe do limite de transformações por documento do Firestore.
+- Mudar só categoria, descrição, tags ou observação não derruba saldo.
+- Os dias alterados e as contagens ficam legíveis no servidor; valores e saldos, não.
 - A regra fica no repositório e cobre criar, editar, excluir, restaurar, pagar, transferir, importar, restaurar backup, fatura paga e assistente.
 - O saldo inicial fica fora do valor salvo; mudá-lo não derruba nada.
 

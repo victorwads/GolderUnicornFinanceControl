@@ -331,6 +331,45 @@ describe("proteções na mesma conta", () => {
 });
 
 describe("alternar criptografia", () => {
+  it("separa registros ilegíveis, restaura os demais e ainda permite apagar os dados", async () => {
+    await login("ana");
+    await getRepositories().accountTransactions.saveAll([expense("boa-1"), expense("boa-2")]);
+    const lostKey = new Encryptor(1);
+    await lostKey.initWithPass("senha-perdida", 1);
+    const path = [...fake.docs.keys()].find((key) => key.endsWith("/boa-1"))!.replace("boa-1", "ilegivel");
+    const original = await lostKey.encrypt({ accountId: "account-1", description: "Perdida", value: -10 });
+    fake.docs.set(path, original);
+    clearRepositories();
+    await resetRepositories("ana", await Encryptor.createHash("senha-ana"));
+
+    exported = null;
+    const result = await exportUserData("json");
+    expect(result.failedDomains).toEqual([expect.objectContaining({ domain: "accountTransactions", preserved: true })]);
+    const file = new File([exported!], result.fileName);
+    const files = await readZip(file);
+    expect(JSON.parse(files["accountTransactions.json"]).documents.map((item: any) => item.id).sort()).toEqual(["boa-1", "boa-2"]);
+    const [kept] = JSON.parse(files["unreadable/accountTransactions.json"]).documents;
+    expect(kept).toEqual({ id: "ilegivel", ...original });
+
+    await deleteAllUserData();
+    expect([...fake.docs.keys()].filter((key) => key.startsWith(path.slice(0, path.lastIndexOf("/"))))).toEqual([]);
+
+    await login("ana");
+    const restored = await importUserData([file]);
+    expect(restored.failedFiles).toEqual([]);
+    expect(getRepositories().accountTransactions.getCache().map(({ id }) => id).sort()).toEqual(["boa-1", "boa-2"]);
+  });
+
+  it("restaura os registros bons de um backup antigo misturado com ilegíveis", async () => {
+    await login("ana");
+    const documents = [JSON.parse(JSON.stringify(expense("boa-1"))), { id: "ruim", encrypted: 1, description: "$Oabc:def" }];
+    const file = new File([JSON.stringify({ collection: "accountTransactions", date: "2026-12-01", documents })], "antigo.json");
+    const result = await importUserData([file]);
+    expect(result.totalImportedCount).toBe(1);
+    expect(result.failedFiles).toHaveLength(1);
+    expect(getRepositories().accountTransactions.getCache().map(({ id }) => id)).toEqual(["boa-1"]);
+  });
+
   it("regrava os registros sem cifra e depois cifrados", async () => {
     window.isDevelopment = true;
     await login("origem");

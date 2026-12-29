@@ -15,6 +15,8 @@ import { clearAssistantOnboardingDismissal } from "@features/assistant/utils/onb
 import { dispatchAssistantEvent } from "@features/assistant/utils/assistantEvents";
 
 const RESAVE_CHUNK_SIZE = 100;
+/** ZIP folder with records that the current key cannot decrypt. They are kept, never imported. */
+const UNREADABLE_FOLDER = "unreadable/";
 const PROTECTED_USER_DATA_REPOS: RepoName[] = ["banks", "resourcesUse"];
 /** privateHash is the encryption key itself: neither field may leave or enter the account. */
 const USER_CREDENTIAL_FIELDS = ["privateHash", "fullyMigrated"];
@@ -26,6 +28,8 @@ export type ProgressUpdater = (progress: DataProgressInfo | null) => void;
 export type ExportFailure = {
   domain: string;
   message: string;
+  /** The records cannot be read, but the ZIP keeps their original encrypted copy. */
+  preserved?: boolean;
 };
 
 type ExportUserDataOptions = {
@@ -91,7 +95,9 @@ export async function exportUserData(
           await repo.waitUntilReady();
         }
 
-        const data = removeCredentials(key, await repo.getAll());
+        const documents = await repo.getAll();
+        const unreadableIds = new Set(documents.filter(isEncryptedRecord).map(({ id }) => id));
+        const data = removeCredentials(key, documents.filter(({ id }) => !unreadableIds.has(id)));
         if (format === "json" || format === "all") {
           await zipWriter.add(
             `${key}.json`,
@@ -116,6 +122,24 @@ export async function exportUserData(
             new TextReader(toCSV(data)),
             password ? { password } : undefined,
           );
+        }
+        if (unreadableIds.size > 0) {
+          if (key === "user") throw new Error("Os dados da conta não puderam ser lidos.");
+          const original = (await repo.getAllRaw()).filter(({ id }) => unreadableIds.has(id));
+          if (original.length !== unreadableIds.size) {
+            throw new Error(`${unreadableIds.size} registro(s) não puderam ser lidos nem copiados.`);
+          }
+          const fileName = `${UNREADABLE_FOLDER}${key}.json`;
+          await zipWriter.add(
+            fileName,
+            new TextReader(JSON.stringify({ collection: key, documents: original }, null, 2)),
+            password ? { password } : undefined,
+          );
+          failedDomains.push({
+            domain: key,
+            message: `${original.length} registro(s) não puderam ser lidos. O ZIP guarda a cópia cifrada em "${fileName}".`,
+            preserved: true,
+          });
         }
         exportedDomains.push(key);
       } catch (error) {
@@ -181,9 +205,10 @@ export async function deleteAllUserData(setProgress?: ProgressUpdater): Promise<
 
   try {
     const exportResult = await exportUserData("all");
-    if (exportResult.failedDomains.length > 0) {
+    const lostDomains = exportResult.failedDomains.filter(({ preserved }) => !preserved);
+    if (lostDomains.length > 0) {
       throw new Error(
-        `Backup incompleto antes da exclusão: ${exportResult.failedDomains
+        `Backup incompleto antes da exclusão: ${lostDomains
           .map(({ domain }) => domain)
           .join(", ")}`,
       );
@@ -229,7 +254,10 @@ export async function importUserData(
     for (const [index, { fileName, text }] of sources.entries()) {
       try {
         const payload = parseImportPayload(text, fileName, repoNames);
-        if (isEncryptedImport(payload)) {
+        // Older backups may mix a few unreadable records with good ones: only those are left out.
+        const documents = payload.documents.filter((document) => !isEncryptedRecord(document));
+        const unreadableCount = payload.documents.length - documents.length;
+        if (unreadableCount > 0 && documents.length === 0) {
           throw new Error("Backups JSON criptografados não são mais suportados. Exporte novamente no formato padrão.");
         }
         if (isProtectedUserDataRepo(payload.collection)) {
@@ -237,7 +265,7 @@ export async function importUserData(
           continue;
         }
 
-        const count = payload.documents.length;
+        const count = documents.length;
         const reportProgress = (current: number) => setProgress?.({
           domain: payload.collection,
           current: index + 1,
@@ -247,14 +275,14 @@ export async function importUserData(
         reportProgress(0);
 
         if (payload.collection === "user") {
-          await restoreUserPreferences(payload.documents);
+          await restoreUserPreferences(documents);
         } else {
           const repo = allRepos[payload.collection] as unknown as BaseRepository<DocumentModel>;
           if (!repo.isReady) {
             await repo.waitUntilReady();
           }
           // saveAll keeps these objects in memory, so they need the getters of the real model.
-          await repo.saveAll(payload.documents.map((document) =>
+          await repo.saveAll(documents.map((document) =>
             Object.assign(new repo.modelClass(), document),
           ));
         }
@@ -262,6 +290,12 @@ export async function importUserData(
         reportProgress(count);
         importedFiles.push({ domain: payload.collection, fileName, importedCount: count });
         totalImportedCount += count;
+        if (unreadableCount > 0) {
+          failedFiles.push({
+            fileName,
+            message: `${unreadableCount} registro(s) cifrados com outra chave não foram restaurados.`,
+          });
+        }
       } catch (error) {
         failedFiles.push({ fileName, message: formatImportError(error) });
       }
@@ -298,7 +332,8 @@ async function readImportSources(file: File, options: ImportUserDataOptions): Pr
       throw new Error("O arquivo não é um ZIP válido ou está corrompido.");
     });
     const jsonEntries = entries.filter(({ directory, filename }) =>
-      !directory && /\.json$/i.test(filename) && !/(^|\/)export-report\.json$/i.test(filename),
+      !directory && /\.json$/i.test(filename) && !/(^|\/)export-report\.json$/i.test(filename)
+      && !filename.startsWith(UNREADABLE_FOLDER),
     );
     if (jsonEntries.length === 0) {
       throw new Error("O ZIP não contém nenhum arquivo JSON de backup. Exportações em CSV não podem ser restauradas.");
