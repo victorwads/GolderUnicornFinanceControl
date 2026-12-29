@@ -13,7 +13,7 @@ export interface CategorizedEntry {
   id: string;
   description: string;
   categoryId: string;
-  date: Date;
+  date?: Date;
   amount?: number;
   direction?: TransactionDirection;
 }

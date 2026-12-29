@@ -1,9 +1,10 @@
+import { timeOf } from './HistoryIndex';
 import type { CategorySuggestion } from './types';
 
 export interface ReviewableTransaction {
   id: string;
   description: string;
-  date: Date;
+  date?: Date;
   categoryId?: string;
   _deletedAt?: Date;
 }
@@ -25,11 +26,26 @@ export interface ReviewState<T> {
 
 export type ReviewAction = { type: 'confirm' } | { type: 'change'; categoryId: string } | { type: 'skip' };
 
-/** Newest first. isTransfer is asked because transfers keep a fixed category that is not the user's. */
-export function selectUncategorized<T extends ReviewableTransaction>(transactions: T[], isTransfer: (item: T) => boolean): T[] {
+/** Newest first. A category that no longer exists counts as no category. */
+export function selectUncategorized<T extends ReviewableTransaction>(transactions: T[], activeCategoryIds: Set<string>): T[] {
   return transactions
-    .filter((item) => !item.categoryId && !item._deletedAt && !isTransfer(item))
-    .sort((a, b) => b.date.getTime() - a.date.getTime() || a.id.localeCompare(b.id));
+    .filter((item) => !item._deletedAt && !activeCategoryIds.has(item.categoryId ?? ''))
+    .sort((a, b) => timeOf(b) - timeOf(a) || a.id.localeCompare(b.id));
+}
+
+/**
+ * The installments of a purchase are one decision. Keeps the order of the first of each group,
+ * which is the newest; entries without a purchase are groups of one.
+ */
+export function groupByPurchase<T extends { installment?: { groupId: string } }>(items: T[]): T[][] {
+  const groups = new Map<string | T, T[]>();
+  for (const item of items) {
+    const key = item.installment?.groupId ?? item;
+    const group = groups.get(key);
+    if (group) group.push(item);
+    else groups.set(key, [item]);
+  }
+  return [...groups.values()];
 }
 
 export function startReview<T>(items: T[]): ReviewState<T> {

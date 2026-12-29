@@ -59,6 +59,18 @@ describe('merchant rules', () => {
     expect(engineWith([], list).suggest({ description: 'Conta de luz' })?.shouldAutoFill).toBe(true);
   });
 
+  it('never fills for a new bank transfer recipient, however much evidence there is', async () => {
+    const semanticScorer = { score: async () => new Map([[eatingOut.id, 1]]) };
+    const engine = new CategorySuggestionEngine({ categories, history: [], semanticScorer });
+    const unknown = await engine.suggestWithSemantics({ description: 'PIX PIZZARIA DO JOAO' });
+    expect(unknown).toMatchObject({ categoryId: eatingOut.id, shouldAutoFill: false });
+    expect(unknown!.confidence).toBeGreaterThan(0.75);
+
+    const similar = engineWith([past('TED ANA PAULA SOUZA LIMA', outings)]);
+    expect(similar.suggest({ description: 'TED ANA PAULA SOUZA' })?.shouldAutoFill).toBe(false);
+    expect(similar.suggest({ description: 'TED ANA PAULA SOUZA LIMA' })?.shouldAutoFill).toBe(true);
+  });
+
   it('only hints when the money goes in the wrong direction', () => {
     expect(engineWith().suggest({ description: 'IFOOD', direction: 'income' })?.shouldAutoFill).toBe(false);
   });
@@ -121,7 +133,6 @@ describe('categories that cannot be chosen', () => {
   it.each<[string, CategoryInfo[]]>([
     ['deleted', [{ ...outings, _deletedAt: deleted }]],
     ['under a deleted parent', [{ ...food, _deletedAt: deleted }, { ...outings, parentId: food.id }]],
-    ['a transfer', [{ ...outings, name: 'Transferência Enviada' }]],
   ])('are ignored when %s', (_, list) => {
     expect(engineWith([past('XPTO', outings)], list).suggest({ description: 'XPTO' })).toBeNull();
   });

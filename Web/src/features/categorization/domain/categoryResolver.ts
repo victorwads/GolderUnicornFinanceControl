@@ -17,7 +17,6 @@ interface NamedCategory {
 const LINKING_WORDS = new Set(['a', 'o', 'e', 'de', 'do', 'da', 'dos', 'das', 'com', 'em', 'para']);
 const BROADER_TIER_PENALTY = 0.05;
 const MAX_TIER_PENALTY = 0.1;
-const TRANSFER_NAME = /^transferencias?(?: (?:entre contas|enviadas?|recebidas?))?$/;
 
 function singular(word: string): string {
   if (word.length <= 3) return word;
@@ -32,12 +31,10 @@ function nameWords(name: string): string[] {
   return splitWords(name).filter((word) => !LINKING_WORDS.has(word)).map(singular);
 }
 
-/** Categories the user can pick: not deleted, not under a deleted parent, and not a transfer. */
+/** Categories the user can pick: not deleted and not under a deleted parent. */
 export function selectableCategories(categories: CategoryInfo[]): CategoryInfo[] {
   const active = new Map(categories.filter((category) => !category._deletedAt).map((category) => [category.id, category]));
-  return [...active.values()].filter((category) =>
-    (!category.parentId || active.has(category.parentId))
-    && !TRANSFER_NAME.test(splitWords(category.name ?? '').join(' ')));
+  return [...active.values()].filter((category) => !category.parentId || active.has(category.parentId));
 }
 
 export function categoryPath(category: CategoryInfo, byId: Map<string, CategoryInfo>): string {

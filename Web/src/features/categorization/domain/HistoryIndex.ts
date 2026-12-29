@@ -28,6 +28,11 @@ const SIMILAR_HALF_WEIGHT = 0.1;
 const MIN_SIMILARITY = 0.5;
 const MAX_SIMILAR_CONFIDENCE = 0.9;
 
+/** Some imported transactions have no date; they count as the oldest. */
+export function timeOf({ date }: { date?: Date }): number {
+  return date?.getTime() || 0;
+}
+
 export function merchantKey(tokens: string[]): string {
   return [...new Set(tokens)].sort().join(' ');
 }
@@ -47,7 +52,7 @@ export class HistoryIndex {
   private readonly keysByToken = new Map<string, Set<string>>();
 
   constructor(entries: CategorizedEntry[]) {
-    [...entries].sort((a, b) => a.date.getTime() - b.date.getTime()).forEach((entry) => this.add(entry));
+    [...entries].sort((a, b) => timeOf(a) - timeOf(b)).forEach((entry) => this.add(entry));
   }
 
   /** The added entry counts as the most recent decision. */

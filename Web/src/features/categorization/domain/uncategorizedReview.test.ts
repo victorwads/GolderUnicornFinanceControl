@@ -7,9 +7,10 @@ const suggestion = { categoryId: 'c1', confidence: 0.9 } as CategorySuggestion;
 
 it('selects only uncategorized transactions, newest first', () => {
   const items = [
-    tx('old', 1), tx('new', 9), tx('categorized', 5, { categoryId: 'c1' }), tx('deleted', 6, { _deletedAt: new Date() }), tx('transfer', 7),
+    tx('old', 1), tx('new', 9), tx('categorized', 5, { categoryId: 'c1' }), tx('deleted', 6, { _deletedAt: new Date() }),
+    tx('lost category', 7, { categoryId: 'removed' }), tx('undated', 8, { date: undefined }),
   ];
-  expect(selectUncategorized(items, ({ id }) => id === 'transfer').map(({ id }) => id)).toEqual(['new', 'old']);
+  expect(selectUncategorized(items, new Set(['c1'])).map(({ id }) => id)).toEqual(['new', 'lost category', 'old', 'undated']);
 });
 
 describe('review', () => {

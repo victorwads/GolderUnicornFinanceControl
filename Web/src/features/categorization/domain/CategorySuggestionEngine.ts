@@ -71,13 +71,14 @@ export class CategorySuggestionEngine {
 
   /** Rules and history only. Synchronous and offline. */
   suggest(input: SuggestionInput): CategorySuggestion | null {
-    return this.decide(this.collectEvidence(input).evidence);
+    const { evidence, isNewRecipient } = this.collectEvidence(input);
+    return this.decide(evidence, isNewRecipient);
   }
 
   /** Adds the semantic scorer. Rejects when the scorer fails; suggest() is the fallback. */
   async suggestWithSemantics(input: SuggestionInput, signal?: AbortSignal): Promise<CategorySuggestion | null> {
-    const { evidence, tokens, certainty } = this.collectEvidence(input);
-    if (!this.semanticScorer || !tokens.length) return this.decide(evidence);
+    const { evidence, tokens, certainty, isNewRecipient } = this.collectEvidence(input);
+    if (!this.semanticScorer || !tokens.length) return this.decide(evidence, isNewRecipient);
 
     const scores = await this.semanticScorer.score(tokens.join(' '), this.getProfiles(), signal);
     for (const [categoryId, score] of scores) {
@@ -88,7 +89,7 @@ export class CategorySuggestionEngine {
         reason: 'semantic_match',
       });
     }
-    return this.decide(evidence);
+    return this.decide(evidence, isNewRecipient);
   }
 
   /** Uses a decision right away, without rebuilding the engine. */
@@ -99,15 +100,16 @@ export class CategorySuggestionEngine {
     this.profiles = null;
   }
 
-  private collectEvidence(input: SuggestionInput): { evidence: Evidence[]; tokens: string[]; certainty: number } {
+  private collectEvidence(input: SuggestionInput) {
     const tokens = merchantTokens(input.description);
-    if (!tokens.length) return { evidence: [], tokens, certainty: 0 };
+    if (!tokens.length) return { evidence: [] as Evidence[], tokens, certainty: 0, isNewRecipient: false };
 
     const { scores, certainty, kind } = this.history.find(tokens, input);
     const evidence = [...scores].map(([categoryId, strength]): Evidence =>
       ({ categoryId, strength, reason: kind === 'exact' ? 'user_history' : 'similar_history' }));
 
-    const transferFactor = isBankTransfer(input.description) ? BANK_TRANSFER_FACTOR : 1;
+    const isTransferToSomeone = isBankTransfer(input.description);
+    const transferFactor = isTransferToSomeone ? BANK_TRANSFER_FACTOR : 1;
     for (const concept of this.matcher.match(tokens)) {
       const learned = this.learnedCategory(concept);
       const targets = learned ? [learned] : this.resolver.resolve(concept);
@@ -121,7 +123,7 @@ export class CategorySuggestionEngine {
         });
       }
     }
-    return { evidence, tokens, certainty };
+    return { evidence, tokens, certainty, isNewRecipient: isTransferToSomeone && kind !== 'exact' };
   }
 
   private learnConcepts(merchant: MerchantHistory): void {
@@ -145,7 +147,7 @@ export class CategorySuggestionEngine {
   }
 
   /** Independent evidence for the same category adds up without ever reaching 1. */
-  private decide(evidence: Evidence[]): CategorySuggestion | null {
+  private decide(evidence: Evidence[], onlyHint: boolean): CategorySuggestion | null {
     const doubts = new Map<string, { doubt: number; reasons: Set<ReasonCode> }>();
     for (const { categoryId, strength, reason } of evidence) {
       const current = doubts.get(categoryId) ?? { doubt: 1, reasons: new Set<ReasonCode>() };
@@ -162,7 +164,7 @@ export class CategorySuggestionEngine {
     const margin = best.confidence - (second?.confidence ?? 0);
     return {
       ...best,
-      shouldAutoFill: best.confidence >= this.autoFillConfidence && margin >= this.autoFillMargin,
+      shouldAutoFill: !onlyHint && best.confidence >= this.autoFillConfidence && margin >= this.autoFillMargin,
       topCandidates: ranked.slice(0, MAX_CANDIDATES),
     };
   }

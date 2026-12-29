@@ -3,13 +3,17 @@ import { AccountsRegistry, Category, CreditCardRegistry, RegistryType, TransferT
 import { loadCategorySuggestionEngine, loadUncategorizedTransactions, saveReviewedCategory } from './categorizationRepository';
 
 const store = vi.hoisted(() => ({
-  accountTransactions: { getCache: vi.fn(), set: vi.fn() },
-  creditCardsTransactions: { getCache: vi.fn(), set: vi.fn() },
+  accountTransactions: { getCache: vi.fn(), saveAll: vi.fn() },
+  creditCardsTransactions: { getCache: vi.fn(), saveAll: vi.fn() },
   categories: { getCache: vi.fn() },
 }));
-const search = vi.hoisted(() => ({ modelId: 'm', modelStatus: { state: 'idle' }, embed: vi.fn() }));
+const search = vi.hoisted(() => ({ modelId: 'onnx-community/embeddinggemma-300m-ONNX@test', modelStatus: { state: 'idle' }, embed: vi.fn() }));
+/** walkLocal() gives what getCache() has, as the whole history on the device. */
+for (const repository of [store.accountTransactions, store.creditCardsTransactions]) {
+  Object.assign(repository, { walkLocal: async (_: unknown, visit: (items: unknown[]) => void) => { visit(repository.getCache()); return { complete: true }; } });
+}
 vi.mock('@repositories', () => ({ default: () => store, waitUntilReady: async () => {}, getCurrentRepositoryUserId: () => 'user' }));
-vi.mock('@features/semantic-search', () => ({ getActiveSemanticSearch: () => search }));
+vi.mock('@features/semantic-search', async (importOriginal) => ({ ...await importOriginal<object>(), getActiveSemanticSearch: () => search }));
 
 const date = new Date(2026, 1, 1);
 const account = (id: string, description: string, categoryId?: string) =>
@@ -35,13 +39,22 @@ it('learns from account and card transactions but not from transfers', async () 
 it('lists uncategorized transactions of both kinds', async () => {
   store.accountTransactions.getCache.mockReturnValue([account('a', 'X'), transfer('t'), account('done', 'Y', 'c1')]);
   store.creditCardsTransactions.getCache.mockReturnValue([card('b', 'Z')]);
-  expect((await loadUncategorizedTransactions()).map(({ id }) => id)).toEqual(['a', 'b']);
+  expect((await loadUncategorizedTransactions()).groups.map(([{ id }]) => id)).toEqual(['a', 'b']);
+});
+
+it('lists the uncategorized installments of a purchase as one decision', async () => {
+  const installment = (number: number, categoryId?: string) =>
+    Object.assign(card('i' + number, 'XPTO', categoryId), { installment: { groupId: 'purchase', number, total: 3 } });
+  store.accountTransactions.getCache.mockReturnValue([]);
+  store.creditCardsTransactions.getCache.mockReturnValue([installment(1, 'c1'), installment(2), installment(3), card('single', 'Z')]);
+  const { groups } = await loadUncategorizedTransactions();
+  expect(groups.map((group) => group.map(({ id }) => id))).toEqual([['i2', 'i3'], ['single']]);
 });
 
 it('saves only the category, in the repository of the transaction', async () => {
-  await saveReviewedCategory(card('b', 'Z'), 'c1');
-  expect(store.creditCardsTransactions.set).toHaveBeenCalledWith({ id: 'b', categoryId: 'c1' }, true);
-  expect(store.accountTransactions.set).not.toHaveBeenCalled();
+  await saveReviewedCategory([card('b', 'Z'), card('c', 'Z')], 'c1');
+  expect(store.creditCardsTransactions.saveAll).toHaveBeenCalledWith([{ id: 'b', categoryId: 'c1' }, { id: 'c', categoryId: 'c1' }], { merge: true });
+  expect(store.accountTransactions.saveAll).not.toHaveBeenCalled();
 });
 
 it('counts the installments of a purchase as one decision', async () => {

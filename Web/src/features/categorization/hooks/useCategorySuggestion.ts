@@ -48,8 +48,17 @@ export function useCategorySuggestion(options: UseCategorySuggestionOptions): Us
   const engine = useRef<Promise<CategorySuggestionEngine> | null>(null);
   const activeRequest = useRef<AbortController | null>(null);
   const previousCategoryId = useRef(categoryId);
-  /** The user removed this category from this description, so it is offered but not filled again. */
-  const cleared = useRef<{ categoryId: string; merchant: string } | null>(null);
+  /** Description from which the user removed the category: suggestions are offered for it, not filled. */
+  const clearedMerchant = useRef<string | null>(null);
+
+  // A form may stay mounted while another transaction is opened: nothing done for the previous one applies.
+  const [owner, setOwner] = useState(transactionId);
+  if (owner !== transactionId) {
+    setOwner(transactionId);
+    setAutoFilledId('');
+    setSuggestion(null);
+    clearedMerchant.current = null;
+  }
 
   const mode: CategorySelectionMode = !categoryId ? 'none' : categoryId === autoFilledId ? 'suggested' : 'manual';
   const merchant = merchantTokens(description).join(' ');
@@ -75,10 +84,7 @@ export function useCategorySuggestion(options: UseCategorySuggestionOptions): Us
     };
     const publish = (next: CategorySuggestion | null) => {
       setSuggestion(next);
-      const wasCleared = next !== null
-        && cleared.current?.categoryId === next.categoryId
-        && cleared.current.merchant === merchant;
-      fill(next?.shouldAutoFill && !wasCleared ? next.categoryId : '');
+      fill(next?.shouldAutoFill && clearedMerchant.current !== merchant ? next.categoryId : '');
     };
 
     if (!isActive) {
@@ -136,7 +142,7 @@ export function useCategorySuggestion(options: UseCategorySuggestionOptions): Us
   const onCategorySelected = (nextId: string) => {
     // A pending answer must not land on top of this choice before React runs the effects again.
     if (nextId) activeRequest.current?.abort();
-    else if (categoryId) cleared.current = { categoryId, merchant };
+    else if (categoryId) clearedMerchant.current = merchant;
     setAutoFilledId('');
   };
 

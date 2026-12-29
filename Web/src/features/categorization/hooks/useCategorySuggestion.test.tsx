@@ -24,12 +24,19 @@ function renderForm(setup: Setup = {}) {
   const view = renderHook(() => {
     const [description, setDescription] = useState(setup.description ?? '');
     const [category, setCategory] = useState(setup.category ?? '');
-    const suggestion = useCategorySuggestion({ description, categoryId: category, onAutoFill: setCategory, loadEngine });
+    const [transactionId, setTransactionId] = useState<string>();
+    const suggestion = useCategorySuggestion({ description, categoryId: category, transactionId, onAutoFill: setCategory, loadEngine });
+    /** A form reset: every field changes at once, without a choice of the user. */
+    const load = (next: { id: string; description: string; category: string }) => {
+      setTransactionId(next.id);
+      setDescription(next.description);
+      setCategory(next.category);
+    };
     const pick = (id: string) => {
       suggestion.onCategorySelected(id);
       setCategory(id);
     };
-    return { ...suggestion, category, setDescription, pick };
+    return { ...suggestion, category, setDescription, pick, load };
   });
   const form = () => view.result.current;
   const wait = (ms = 300) => act(() => vi.advanceTimersByTimeAsync(ms));
@@ -37,7 +44,8 @@ function renderForm(setup: Setup = {}) {
     act(() => form().setDescription(text));
     await wait();
   };
-  return { form, wait, type, loadEngine, unmount: view.unmount };
+  const open = (next: Parameters<ReturnType<typeof form>['load']>[0]) => act(() => form().load(next));
+  return { form, wait, type, open, loadEngine, unmount: view.unmount };
 }
 
 beforeEach(() => { vi.useFakeTimers(); });
@@ -85,14 +93,23 @@ it('drops a pending answer when the user picks a category', async () => {
   expect(form()).toMatchObject({ mode: 'manual', category: 'other', isSuggesting: false });
 });
 
-it('suggests again after a manual choice is cleared', async () => {
+it('leaves the field empty after a manual choice is cleared, and offers the suggestion', async () => {
   const { form, wait, type } = renderForm();
   act(() => form().pick('other'));
   await type('Uber');
   expect(form().category).toBe('other');
   act(() => form().pick(''));
   await wait();
-  expect(form()).toMatchObject({ mode: 'suggested', category: 'ride' });
+  expect(form()).toMatchObject({ mode: 'none', category: '' });
+  expect(form().suggestion?.categoryId).toBe('ride');
+});
+
+it('forgets what happened with a transaction when another one is opened in the same form', async () => {
+  const { form, wait, type, open } = renderForm();
+  await type('Uber');
+  open({ id: 'saved', description: 'Carrefour', category: 'ride' });
+  await wait();
+  expect(form()).toMatchObject({ mode: 'manual', category: 'ride' });
 });
 
 it('offers a removed suggestion without filling it again until the description changes', async () => {

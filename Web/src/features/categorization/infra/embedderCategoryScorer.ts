@@ -1,18 +1,20 @@
-import { cosineSimilarity } from '@features/semantic-search/hybridRanking';
-import type { Embedder } from '@features/semantic-search/types';
+import { cosineSimilarity, type Embedder } from '@features/semantic-search';
 import type { CategoryProfile, SemanticCategoryScorer } from '../domain/types';
 
 /** Cosine that means nothing and cosine that means a clear match. Specific to each model. */
-export interface CosineRange {
+interface CosineRange {
   noise: number;
   match: number;
 }
 
-/**
- * For bekko-embedding-v1-a8m. Unrelated descriptions reach about 0.33 and clear matches start near 0.4,
- * measured on a small synthetic set. Review it when the default model changes.
- */
-export const DEFAULT_COSINE_RANGE: CosineRange = { noise: 0.28, match: 0.48 };
+/** By model repository, measured on a small synthetic set. A model that was not measured gives no evidence. */
+const COSINE_RANGES: Record<string, CosineRange> = {
+  'onnx-community/embeddinggemma-300m-ONNX': { noise: 0.34, match: 0.5 },
+};
+
+function cosineRangeOf({ modelId }: TextEmbedder): CosineRange | undefined {
+  return COSINE_RANGES[modelId.split('@')[0]];
+}
 
 export type TextEmbedder = Pick<Embedder, 'modelId' | 'embed'>;
 
@@ -21,9 +23,7 @@ export type TextEmbedder = Pick<Embedder, 'modelId' | 'embed'>;
  * getEmbedder runs on every call because the active embedder changes on logout; null means no semantic evidence.
  * Pass one that rejects until the user loads the model, otherwise typing would start the download.
  */
-export function createEmbedderCategoryScorer(
-  getEmbedder: () => TextEmbedder | null, { noise, match }: CosineRange = DEFAULT_COSINE_RANGE,
-): SemanticCategoryScorer {
+export function createEmbedderCategoryScorer(getEmbedder: () => TextEmbedder | null): SemanticCategoryScorer {
   // Weak keys drop the vectors of an embedder as soon as it is replaced.
   const cache = new WeakMap<TextEmbedder, { modelId: string; vectorsByText: Map<string, Float32Array> }>();
 
@@ -46,12 +46,14 @@ export function createEmbedderCategoryScorer(
   return {
     async score(text, profiles, signal) {
       const embedder = getEmbedder();
-      if (!embedder || !profiles.length) return new Map();
+      const range = embedder && cosineRangeOf(embedder);
+      if (!range || !profiles.length) return new Map();
       signal?.throwIfAborted();
       const profileVectors = await embedProfiles(embedder, profiles);
       signal?.throwIfAborted();
       const [query] = await embedder.embed([text], 'query');
       signal?.throwIfAborted();
+      const { noise, match } = range;
       const evidence = (vector: Float32Array) => Math.min(1, Math.max(0, (cosineSimilarity(query, vector) - noise) / (match - noise)));
       return new Map(profiles.map(({ id }, index) => [id, evidence(profileVectors[index])]));
     },
