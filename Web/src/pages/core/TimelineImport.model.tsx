@@ -6,6 +6,7 @@ import { AccountsRegistry, CreditCard, CreditCardRegistry, RegistryType } from "
 import { parseOfx, ParsedOfxTransaction } from "@features/tabs/timeline/ofxParser";
 import { analyzeOfxDuplicates, DuplicateAnalysisItem } from "./TimelineImportDuplicates.helper";
 
+import { useSingleSubmit } from "./useSingleSubmit";
 import { TimelineImportViewModel } from "@layouts/core/TimelineImport";
 
 type ImportType = "account" | "credit";
@@ -448,24 +449,24 @@ export function useTimelineImportModel(): TimelineImportViewModel {
     await repositories.creditCardsTransactions.saveAll(registries);
   }, [repositories.creditCards, repositories.creditCardsTransactions, state.fileName]);
 
-  const importTransactions = useCallback(async () => {
+  const importTransactions = useSingleSubmit(async () => {
     const selectedTransactions = state.transactions.filter((item) =>
       state.selectedPreviewIds.includes(buildPreviewId(item))
     );
 
     if (!selectedTransactions.length) {
       setState((prev) => ({ ...prev, error: Lang.timeline.importOfxNoTransactions }));
-      return;
+      return false;
     }
 
     if (state.importType === "account" && !state.selectedAccountId) {
       setState((prev) => ({ ...prev, error: Lang.commons.fillAllFields }));
-      return;
+      return false;
     }
 
     if (state.importType === "credit" && !state.selectedCardId) {
       setState((prev) => ({ ...prev, error: Lang.commons.fillAllFields }));
-      return;
+      return false;
     }
 
     setState((prev) => ({ ...prev, isImporting: true, error: null }));
@@ -483,10 +484,11 @@ export function useTimelineImportModel(): TimelineImportViewModel {
     } catch (error) {
       console.error("OFX import failed", error);
       setState((prev) => ({ ...prev, error: Lang.timeline.importOfxError }));
+      return false;
     } finally {
       setState((prev) => ({ ...prev, isImporting: false }));
     }
-  }, [clearPersistedState, importAccounts, importCredit, navigate, state]);
+  });
 
   const status = useMemo(() => {
     if (state.isLoadingFile) return Lang.commons.loading;

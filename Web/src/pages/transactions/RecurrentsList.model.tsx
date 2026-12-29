@@ -1,7 +1,11 @@
 import { useEffect, useState } from "react";
 import { useNavigate } from "react-router-dom";
 
+import { toSignedValue } from "@models";
 import getRepositories, { waitUntilReady } from "@repositories";
+import { nextMonthlyOccurrences } from "@utils/LocalDate";
+
+import { getRecurrentSourceId } from "./recurrentSource";
 import {
   RecurrentsListViewModel,
   RecurrentsRoute,
@@ -10,17 +14,6 @@ import {
   ToEditRecurrentRoute,
   ToMoreRoute,
 } from "@layouts/transactions/RecurrentsList";
-
-function getNextOccurrence(day: number): Date {
-  const today = new Date();
-  const next = new Date(today.getFullYear(), today.getMonth(), day);
-
-  if (next < new Date(today.getFullYear(), today.getMonth(), today.getDate())) {
-    next.setMonth(next.getMonth() + 1);
-  }
-
-  return next;
-}
 
 function toVisualRecurrents(): Recurrent[] {
   const repositories = getRepositories();
@@ -33,17 +26,16 @@ function toVisualRecurrents(): Recurrent[] {
         : undefined;
       const metadata = registry.recurrentMetadata;
       const isCreditCard = metadata?.isCreditCard ?? false;
-      const account = isCreditCard
-        ? repositories.creditCards.getLocalById(metadata?.cardId || metadata?.recurrentId)?.name
-        : repositories.accounts.getLocalById(metadata?.accountId || metadata?.recurrentId)?.name;
+      const sourceId = getRecurrentSourceId(metadata);
+      const account = (isCreditCard ? repositories.creditCards : repositories.accounts).getLocalById(sourceId)?.name;
 
       return {
         id: String(registry.id),
         title: registry.description,
         amount: registry.value,
-        type: isCreditCard ? "expense" : registry.value >= 0 ? "income" : "expense",
+        type: toSignedValue(registry) >= 0 ? "income" : "expense",
         frequency: "monthly",
-        nextDate: getNextOccurrence(metadata?.recurrentDay || 1).toLocaleDateString(CurrentLangInfo.short),
+        nextDate: nextMonthlyOccurrences(metadata?.recurrentDay || 1, 1)[0].toLocaleDateString(CurrentLangInfo.short),
         category: category?.name || Lang.categories.title,
         account: account || (isCreditCard ? Lang.creditcards.title : Lang.accounts.title),
         accountType: isCreditCard ? "creditCard" : "account",

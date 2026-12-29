@@ -4,7 +4,6 @@ import { withRepos } from '@componentsDeprecated/WithRepo';
 
 import TabScreen from '@features/tabs/TabScreen';
 import EmptyScreen from '@features/commons/EmptyScreen';
-import RegistryScreenForm from '@features/accounts/RegistryScreenForm';
 import GroceryItemForm from '@features/groceries/GroceryItemForm';
 import GroceriesMainScreen from '@features/groceries/GroceriesMainScreen';
 import GroceriesTrashScreen from '@features/groceries/GroceriesTrashScreen';
@@ -65,7 +64,7 @@ const privateRouterRoutes = [
           { path: 'entry/credit/create', element: <AddCreditCardTransactionPage /> },
           { path: 'entry/credit/:id', element: <AddCreditCardTransactionPage /> },
           { path: 'entry/transfer/create', element: <CreateTransferPage /> },
-          { path: 'entry/transfer/:id', element: withRepos(<RegistryScreenForm />, 'accounts', 'banks', 'categories', 'accountTransactions') },
+          { path: 'entry/transfer/:id', element: <CreateTransferPage /> },
           {
             path: 'entry/creditcards/:cardId/invoices/:selected?',
             element: <InvoicesListPage />,

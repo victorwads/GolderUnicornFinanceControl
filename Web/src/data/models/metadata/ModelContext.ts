@@ -1,6 +1,7 @@
 import { BaseRepository } from "@repositories";
 import { DocumentModel } from "../DocumentModel";
 import { Result } from ".";
+import { parseLocalDate } from "@utils/LocalDate";
 
 export type RawData<M> = Partial<{
   [field in keyof M]: unknown;
@@ -37,11 +38,20 @@ export default class ModelContext<Model extends DocumentModel> {
     }
   }
 
+  /** An explicit null in an update clears the field. Required fields must be validated by the caller. */
+  private isClearing(fieldName: (keyof Model) | null, value: unknown): boolean {
+    if (value !== null || !this.update) return false;
+    if (fieldName) this.data[fieldName] = null;
+    return true;
+  }
+
   assignNumber = (fieldName: (keyof Model) | null, value: unknown, min?: number, max?: number): number | undefined => {
+    if (this.isClearing(fieldName, value)) return;
     if (!value && value !== 0) return;
     const numberValue = Number(value);
-    if (isNaN(numberValue)) {
+    if (!Number.isFinite(numberValue)) {
       this.errors.push(`Invalid number for field ${fieldName as string}`);
+      return;
     } else {
       if (min !== undefined && numberValue < min) {
         this.errors.push(`Number for field ${fieldName as string} must be at least ${min}`);
@@ -57,12 +67,15 @@ export default class ModelContext<Model extends DocumentModel> {
   };
 
   assignString = (fieldName: keyof Model, value: unknown) => {
+    if (this.isClearing(fieldName, value)) return;
     if (!value || String(value).trim().length === 0) return;
     this.data[fieldName] = String(value).trim();
   };
 
   assignColor = (fieldName: keyof Model, value: unknown) => {
-    if (value && !/^#([A-Fa-f0-9]{6}|[A-Fa-f0-9]{3})$/.test(String(value))) {
+    if (this.isClearing(fieldName, value)) return;
+    if (value === undefined || value === null || value === "") return;
+    if (!/^#([A-Fa-f0-9]{6}|[A-Fa-f0-9]{3})$/.test(String(value))) {
         this.errors.push(`Invalid color for field ${fieldName as string}`);
     } else {
       this.data[fieldName] = String(value);
@@ -70,6 +83,7 @@ export default class ModelContext<Model extends DocumentModel> {
   }
 
   assignEnum = (fieldName: keyof Model, values: string[], value: unknown) => {
+    if (this.isClearing(fieldName, value)) return;
     if (!value) return;
     value = String(value);
     if (values.includes(value as string)) {
@@ -80,6 +94,10 @@ export default class ModelContext<Model extends DocumentModel> {
   };
 
   assignBoolean = (fieldName: keyof Model, value: unknown) => {
+    if (value === null && this.update) {
+      this.errors.push(`Field ${fieldName as string} cannot be cleared, use true or false`);
+      return;
+    }
     if (value === null || value === undefined) return;
     if (typeof value === "boolean") {
       this.data[fieldName] = value;
@@ -108,10 +126,11 @@ export default class ModelContext<Model extends DocumentModel> {
     repo: BaseRepository<AssignModel>,
     id: unknown
   ): AssignModel | undefined => {
+    if (this.isClearing(fieldName, id)) return;
     if (!id) return;
     id = String(id);
     const item = repo.getLocalById(id as string);
-    if (item) {
+    if (item && !item._deletedAt) {
       if (fieldName) { this.data[fieldName] = id; }
       return item;
     } else {
@@ -138,13 +157,11 @@ export default class ModelContext<Model extends DocumentModel> {
   };
 
   private validateDateFormat(fieldName: keyof Model, input: string) {
-    const regex = /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2})(:\d{2}){0,1}$/;
-    const match = regex.exec(input);
-    if (!match) {
-      this.errors.push("Invalid date format use YYYY-MM-DDTHH:mm:ss");
+    const date = parseLocalDate(input.trim());
+    if (!date) {
+      this.errors.push(`Invalid date '${input}' for field ${fieldName as string}. Use an existing local date as YYYY-MM-DDTHH:mm or YYYY-MM-DD, without timezone`);
     } else {
-      const append = input.length < 17 ? ":00.000Z" : ".000Z";
-      this.data[fieldName] = new Date(input + append);
+      this.data[fieldName] = date;
     }
   }
 }

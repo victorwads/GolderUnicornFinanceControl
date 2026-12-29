@@ -15,6 +15,7 @@ import routes from "@features/navigate";
 import FinancialMonthPeriod, { Month, MonthKey } from "@utils/FinancialMonthPeriod";
 import { SelectListOption } from "@components/ui/select-list";
 import { buildHierarchicalCategoryOptions } from "@pages/categories/categorySelectOptions";
+import { parseLocalDate, toDateInputValue } from "@utils/LocalDate";
 import {
   TimelineData,
   TimelineRoute,
@@ -30,8 +31,11 @@ import {
 } from "@layouts/core/Timeline";
 import { TimelineParam } from "@features/tabs/timeline/TimelineScreen.model";
 
+import { summarizeTransactions } from "./transactionSummary";
+
 const FILTER_ACCOUNT_PARAM = "account";
 const RECORD_WARNING_THRESHOLD = 2500;
+const UNDATED_GROUP = "Sem data";
 
 type TimelineTimeFilterMode = "month" | "range" | "last-days" | "last-records";
 
@@ -47,12 +51,6 @@ type RouteState = {
   categoryIds: string[];
   tags: string[];
 };
-
-function parseOptionalDate(value: string | null): Date | undefined {
-  if (!value) return undefined;
-  const parsed = new Date(value);
-  return Number.isNaN(parsed.getTime()) ? undefined : parsed;
-}
 
 function parsePositiveInteger(value: string | null): number | undefined {
   if (!value) return undefined;
@@ -157,8 +155,8 @@ export function useTimelineModel(): TimelineViewModel {
 
     const monthParam = searchParams.get(TimelineParam.MONTH);
     const requestedTimeMode = searchParams.get(TimelineParam.TIME_MODE) as TimelineTimeFilterMode | null;
-    const since = parseOptionalDate(searchParams.get(TimelineParam.FROM));
-    const until = parseOptionalDate(searchParams.get(TimelineParam.TO));
+    const since = parseLocalDate(searchParams.get(TimelineParam.FROM) ?? "");
+    const until = parseLocalDate(searchParams.get(TimelineParam.TO) ?? "");
     const lastDays = parsePositiveInteger(searchParams.get(TimelineParam.LAST_DAYS));
     const recordLimit = parsePositiveInteger(searchParams.get(TimelineParam.RECORD_LIMIT));
     const accountIds = searchParams.get(FILTER_ACCOUNT_PARAM)?.split(",").filter(Boolean) ?? [];
@@ -279,7 +277,9 @@ export function useTimelineModel(): TimelineViewModel {
       const targetRoute = getTransactionRoute(item, currentSearch);
       routeTargetsRef.current[item.registry.id] = targetRoute;
 
-      const key = item.registry.date.toLocaleDateString(locale, {
+      const { date } = item.registry;
+      const hasDate = !!date && !Number.isNaN(date.getTime());
+      const key = !hasDate ? UNDATED_GROUP : date.toLocaleDateString(locale, {
         weekday: "long",
         day: "2-digit",
         month: "2-digit",
@@ -293,7 +293,7 @@ export function useTimelineModel(): TimelineViewModel {
         categoryIconName: item.category?.icon,
         categoryColor: item.category?.color,
         amount: item.registry.value,
-        date: item.registry.date.toLocaleTimeString(locale, {
+        date: !hasDate ? "" : date.toLocaleTimeString(locale, {
           hour: "2-digit",
           minute: "2-digit",
         }),
@@ -309,10 +309,13 @@ export function useTimelineModel(): TimelineViewModel {
       return acc;
     }, {});
 
-    const mapped = Object.values(grouped).flat();
-
-    const income = mapped.filter((item) => item.amount > 0).reduce((total, item) => total + item.amount, 0);
-    const expense = mapped.filter((item) => item.amount < 0).reduce((total, item) => total + Math.abs(item.amount), 0);
+    const { accountIds } = routeState;
+    const { income, expense } = summarizeTransactions(
+      registries,
+      // Without a filter the timeline shows every account that is not archived.
+      (id) => accountIds.length > 0 ? accountIds.includes(id) : !getRepositories().accounts.getLocalById(id)?.archived,
+      accountIds.length === 1
+    );
 
     setTimelineData(grouped);
     setSummary({
@@ -382,8 +385,8 @@ export function useTimelineModel(): TimelineViewModel {
     switch (timeFilterMode) {
       case "range":
         params.set(TimelineParam.TIME_MODE, "range");
-        if (filterSince) params.set(TimelineParam.FROM, filterSince.toISOString().slice(0, 10));
-        if (filterUntil) params.set(TimelineParam.TO, filterUntil.toISOString().slice(0, 10));
+        if (filterSince) params.set(TimelineParam.FROM, toDateInputValue(filterSince));
+        if (filterUntil) params.set(TimelineParam.TO, toDateInputValue(filterUntil));
         break;
 
       case "last-days":
@@ -462,7 +465,8 @@ export function useTimelineModel(): TimelineViewModel {
     clearHistoryLabel: Lang.timeline.clearHistoryLabel,
     summaryIncomeLabel: Lang.timeline.summaryIncomeLabel,
     summaryExpenseLabel: Lang.timeline.summaryExpenseLabel,
-    summaryBalanceLabel: Lang.timeline.summaryBalanceLabel,
+    // The value is the accumulated account balance, not income minus expenses.
+    summaryBalanceLabel: Lang.timeline.balance,
     filtersTitle: Lang.timeline.filtersTitle,
     filtersTimeLabel: Lang.timeline.filtersTimeLabel,
     filtersAccountLabel: Lang.registry.account,

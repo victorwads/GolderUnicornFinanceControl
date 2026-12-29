@@ -45,7 +45,7 @@ export class CreditCard extends DocumentModel {
         update
       );
 
-      ensureUnique(["name"], repositories.creditCards, [params.name]);
+      if (params.name) ensureUnique(["name"], repositories.creditCards, [params.name], { ignoreId: update ? params.id : undefined });
       assignId("accountId", repositories.accounts, params.accountId);
       assignString("name", params.name);
       assignNumber("limit", params.limit, 0);

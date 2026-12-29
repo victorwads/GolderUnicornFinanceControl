@@ -56,7 +56,7 @@ export default class TimelineService {
         // Categories
         (categoryIds.length === 0 || (r.categoryId && categoryIds.includes(r.categoryId))) &&
         // Tags
-        (tags.length === 0 || tags.every((tag) => r.tags.includes(tag))) &&
+        (tags.length === 0 || tags.every((tag) => r.tags?.includes(tag))) &&
         // Accounts
         (
           (accountIds.length === 0 && (showArchived || !accounts.getLocalById(r.accountId)?.archived)) ||
@@ -72,6 +72,8 @@ export default class TimelineService {
     const credit = categoryIds.length === 0 || categoryIds.includes(InvoiceTransaction.categoryId)
       ? creditCardsInvoices.getCache()
       .filter(r => 
+        // Only paid invoices are account entries
+        !!r.paymentDate && !!r.paymentAccountId &&
         // Paid
         (paid === undefined || (paid ? r.paid : !r.paid)) &&
         // Period
@@ -88,7 +90,7 @@ export default class TimelineService {
       .map<RegistryWithDetails>((invoice) => ({
         registry: new InvoiceTransaction(
           invoice, 
-          light ? new CreditCard(invoice.cardId) : creditCards.getLocalById(invoice.cardId)!
+          (!light && creditCards.getLocalById(invoice.cardId)) || new CreditCard(invoice.cardId)
         ),
         category: !light ? categories.getLocalById(InvoiceTransaction.categoryId) : undefined,
         sourceName: accounts.getLocalById(invoice.paymentAccountId)?.name || 'Unknown Source',
@@ -96,7 +98,7 @@ export default class TimelineService {
       : [];
 
     const registries = ([...debit, ...credit])
-      .sort(({registry: {date: a}}, {registry: {date: b}}) => b.getTime() - a.getTime());
+      .sort((a, b) => sortableTime(b.registry.date) - sortableTime(a.registry.date));
 
     const filtered = search ? this.applySearch(registries, search) : registries;
     return limit && limit > 0 ? filtered.slice(0, limit) : filtered;
@@ -129,6 +131,12 @@ export default class TimelineService {
       || ''
     ;
   }
+}
+
+/** Old records may have no valid date: they go to the end of the list. */
+function sortableTime(date?: Date): number {
+  const time = date?.getTime?.() ?? NaN;
+  return Number.isNaN(time) ? Number.MIN_SAFE_INTEGER : time;
 }
 
 class TimelineFilterPeriodImpl {

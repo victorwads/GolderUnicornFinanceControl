@@ -36,7 +36,8 @@ export function resetServices(uid: string, repositories: Repositories): Services
     balance: new BalanceService(repositories.accounts, timeline, period),
   };
 
-  // TODO improve invalidation strategy
+  // Repositories notify after their cache changed: local edits, deletions and synced documents.
+  // The balance is rebuilt in a single pass on the next read, whatever month or account changed.
   const invalidateFrom = () => {
     instances.balance.invalidateFrom();
   }

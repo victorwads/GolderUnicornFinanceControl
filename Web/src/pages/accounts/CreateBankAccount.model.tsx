@@ -4,6 +4,7 @@ import { useNavigate, useParams } from "react-router-dom";
 
 import { SelectListOption } from "@components/ui/select-list";
 import { Account, AccountType } from "@models";
+import { useSingleSubmit } from "@pages/core/useSingleSubmit";
 import getRepositories, { waitUntilReady } from "@repositories";
 import {
   BankAccountForm,
@@ -80,13 +81,15 @@ export function useCreateBankAccountModel(): BankAccountViewModel {
     };
   }, [id, reset]);
 
-  async function onSubmit(data: BankAccountForm) {
+  const onSubmit = useSingleSubmit(async (data: BankAccountForm) => {
     if (!data.name.trim() || !data.bank) {
       window.alert(Lang.commons.fillAllFields);
-      return;
+      return false;
     }
 
     const current = id ? getRepositories().accounts.getLocalById(id) : undefined;
+    if (id && !current) return false;
+
     const nextAccount = new Account(
       current?.id || "",
       data.name.trim(),
@@ -100,7 +103,7 @@ export function useCreateBankAccountModel(): BankAccountViewModel {
 
     await getRepositories().accounts.set(nextAccount);
     router("/accounts");
-  }
+  });
 
   function navigate(route: CreateBankAccountRoute) {
     switch (true) {

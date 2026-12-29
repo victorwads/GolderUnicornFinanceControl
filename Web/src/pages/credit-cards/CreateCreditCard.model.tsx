@@ -4,6 +4,7 @@ import { useNavigate, useParams } from "react-router-dom";
 
 import { SelectListOption } from "@components/ui/select-list";
 import { CreditCard } from "@models";
+import { useSingleSubmit } from "@pages/core/useSingleSubmit";
 import getRepositories, { waitUntilReady } from "@repositories";
 import {
   CreateCreditCardRoute,
@@ -83,13 +84,15 @@ export function useCreateCreditCardModel(): CreditCardViewModel {
     };
   }, [id, reset]);
 
-  async function onSubmit(data: CreditCardForm) {
+  const onSubmit = useSingleSubmit(async (data: CreditCardForm) => {
     if (!data.name.trim() || !data.account || !data.brand) {
       window.alert(Lang.commons.fillAllFields);
-      return;
+      return false;
     }
 
     const current = id ? getRepositories().creditCards.getLocalById(id) : undefined;
+    if (id && !current) return false;
+
     const nextCard = new CreditCard(
       current?.id || "",
       data.name.trim(),
@@ -104,7 +107,7 @@ export function useCreateCreditCardModel(): CreditCardViewModel {
 
     await getRepositories().creditCards.set(nextCard);
     router("/creditcards");
-  }
+  });
 
   function navigate(route: CreateCreditCardRoute) {
     switch (true) {

@@ -2,7 +2,7 @@ import { useEffect, useMemo, useState } from "react";
 import { useNavigate, useParams } from "react-router-dom";
 
 import getRepositories, { waitUntilReady } from "@repositories";
-import { CreditCardInvoice, CreditCardRegistry, RegistryType } from "@models";
+import { CreditCardInvoice, CreditCardRegistry, RegistryType, toSignedValue } from "@models";
 import { buildTimelineReturnPath, isTimelineDetailPath } from "@pages/core/timelineDetailNavigation";
 import { Month } from "@utils/FinancialMonthPeriod";
 import {
@@ -77,10 +77,11 @@ function mapRegistryToTransaction(registry: CreditCardRegistry, onClick?: () => 
       month: "2-digit",
       year: "numeric",
     }),
-    type: registry.value >= 0 ? "income" : "expense",
+    type: toSignedValue(registry) > 0 ? "income" : "expense",
     transactionType: registry.type === RegistryType.CREDIT_RECURRENT ? "recurring" : "credit",
     tags: registry.tags || [],
     account: accountName,
+    installmentInfo: registry.installment && `${registry.installment.number}/${registry.installment.total}`,
     categoryIconName: category?.icon,
     categoryColor: category?.color,
     onClick,
@@ -146,8 +147,8 @@ export function useInvoicesListModel(): InvoicesListViewModel {
       }
 
       const monthValue = toMonthValue(selectedInvoice.year, selectedInvoice.month);
-      const transactions = repositories.creditCardsTransactions
-        .getRegistriesByInvoice(selectedInvoice)
+      const registries = repositories.creditCardsTransactions.getRegistriesByInvoice(selectedInvoice);
+      const transactions = [...registries]
         .sort((left, right) => right.date.getTime() - left.date.getTime())
         .map((registry) =>
           mapRegistryToTransaction(
@@ -162,7 +163,10 @@ export function useInvoicesListModel(): InvoicesListViewModel {
         dueDate: formatInvoiceDate(creditCard.dueDay, monthValue),
         isClosed: isInvoiceClosed(monthValue),
         isPaid: selectedInvoice.paid,
-        totalAmount: selectedInvoice.value,
+        // Invoices that were not saved yet have no value: use the entries, positive for purchases.
+        totalAmount: selectedInvoice.id
+          ? selectedInvoice.value
+          : registries.reduce((total, registry) => total + Math.round(registry.value * 100), 0) / 100,
         transactions,
       });
     };

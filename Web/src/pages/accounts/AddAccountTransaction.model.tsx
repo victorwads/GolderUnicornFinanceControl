@@ -7,11 +7,11 @@ import { AccountTransactionForm, AccountTransactionRoute, AccountTransactionView
 import getRepositories, { waitUntilReady } from "@repositories";
 import { AccountsRegistry, RegistryType } from "@models";
 import { buildHierarchicalCategoryOptions } from "@pages/categories/categorySelectOptions";
+import routes from "@features/navigate";
+import { isTransfer, withChanges } from "@pages/transactions/transferLegs";
+import { useSingleSubmit } from "@pages/core/useSingleSubmit";
 import { buildTimelineReturnPath, isTimelineDetailPath } from "@pages/core/timelineDetailNavigation";
-
-function toDateInputValue(date: Date): string {
-  return new Date(date.getTime() - (date.getTimezoneOffset() * 60_000)).toISOString().slice(0, 10);
-}
+import { resolveEditedDate, toDateInputValue } from "@utils/LocalDate";
 
 export function useAccountTransactionModel(): AccountTransactionViewModel {
   const navigate = useNavigate();
@@ -63,21 +63,28 @@ export function useAccountTransactionModel(): AccountTransactionViewModel {
         return;
       }
 
-      const existingRegistry = repositories.accountTransactions.getLocalById(id) ?? null;
-      setRegistry(existingRegistry);
-
-      if (existingRegistry) {
-        reset({
-          account: existingRegistry.accountId,
-          amount: Math.abs(existingRegistry.value),
-          description: existingRegistry.description,
-          date: toDateInputValue(existingRegistry.date),
-          category: existingRegistry.categoryId || "",
-          tags: existingRegistry.tags || [],
-          notes: existingRegistry.observation || "",
-          isPaid: existingRegistry.paid,
-        });
+      const existingRegistry = repositories.accountTransactions.getLocalById(id);
+      if (!existingRegistry || existingRegistry._deletedAt) {
+        navigate(buildTimelineReturnPath(location.search), { replace: true });
+        return;
       }
+      if (isTransfer(existingRegistry)) {
+        // Only the transfer form changes both sides together.
+        navigate(routes.timelineTransfer(id, location.search), { replace: true });
+        return;
+      }
+
+      setRegistry(existingRegistry);
+      reset({
+        account: existingRegistry.accountId,
+        amount: Math.abs(existingRegistry.value),
+        description: existingRegistry.description,
+        date: existingRegistry.date ? toDateInputValue(existingRegistry.date) : "",
+        category: existingRegistry.categoryId || "",
+        tags: existingRegistry.tags || [],
+        notes: existingRegistry.observation || "",
+        isPaid: existingRegistry.paid,
+      });
     };
 
     sync();
@@ -85,7 +92,7 @@ export function useAccountTransactionModel(): AccountTransactionViewModel {
     return () => {
       active = false;
     };
-  }, [id, reset, setValue, watch]);
+  }, [id, location.search, navigate, reset, setValue, watch]);
 
   const isEdit = !!id;
   const isIncome = useMemo(() => {
@@ -114,36 +121,39 @@ export function useAccountTransactionModel(): AccountTransactionViewModel {
     }
   }
 
-  async function onSubmit(data: AccountTransactionForm) {
+  const onSubmit = useSingleSubmit(async (data: AccountTransactionForm) => {
+    if (isEdit && !registry) return false;
+
     const accountId = data.account;
-    if (!accountId || !data.description.trim()) {
+    const date = resolveEditedDate(data.date, registry?.date);
+    if (!accountId || !data.description.trim() || !date) {
       window.alert(Lang.commons.fillAllFields);
-      return;
+      return false;
     }
 
-    const normalizedValue = Math.abs(data.amount) * (isIncome ? 1 : -1);
-    const nextRegistry = new AccountsRegistry(
-      registry?.id || "",
-      registry?.type ?? RegistryType.ACCOUNT,
+    const changes = {
       accountId,
-      normalizedValue,
-      data.description.trim(),
-      new Date(data.date),
-      data.isPaid || registry?.type === RegistryType.TRANSFER,
-      data.tags || [],
-      data.category || undefined,
-      data.notes || undefined,
-      registry?.relatedInfo
+      value: Math.abs(data.amount) * (isIncome ? 1 : -1),
+      description: data.description.trim(),
+      date,
+      paid: data.isPaid,
+      tags: data.tags || [],
+      categoryId: data.category || undefined,
+      observation: data.notes || undefined,
+    };
+    const created = () => new AccountsRegistry(
+      "", RegistryType.ACCOUNT, changes.accountId, changes.value, changes.description, changes.date,
+      changes.paid, changes.tags, changes.categoryId, changes.observation
     );
 
-    await getRepositories().accountTransactions.set(nextRegistry);
+    await getRepositories().accountTransactions.set(registry ? withChanges(registry, changes) : created());
     if (isTimelineDetailPath(location.pathname)) {
       navigate(buildTimelineReturnPath(location.search));
       return;
     }
 
     navigate("/timeline");
-  }
+  });
 
   return {
     navigate: onNavigate,

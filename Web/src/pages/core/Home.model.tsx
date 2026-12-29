@@ -119,7 +119,7 @@ export function useHomeModel(): HomeViewModel {
   }));
 
   return {
-    userName: getCurrentUser()?.displayName || CurrentLangInfo.name,
+    userName: getCurrentUser()?.displayName || getCurrentUser()?.email?.split("@")[0] || "",
     navigate,
     toAccountTimeline: (accountId: string) => navigate(routes.timeline(accountId)),
     toCreditCardInvoice: (cardId: string, invoiceName: string) => navigate(routes.invoice(cardId, invoiceName)),

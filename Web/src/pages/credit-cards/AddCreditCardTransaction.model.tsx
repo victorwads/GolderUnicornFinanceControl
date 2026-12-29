@@ -10,10 +10,16 @@ import {
   InstallmentPreview,
   ToPreviousRoute,
 } from "@layouts/credit-cards/AddCreditCardTransaction";
-import { CreditCardRegistry } from "@models";
+import { CreditCardInstallment, CreditCardRegistry, WithInvoiceTime } from "@models";
 import { buildHierarchicalCategoryOptions } from "@pages/categories/categorySelectOptions";
+import { useSingleSubmit } from "@pages/core/useSingleSubmit";
 import { buildTimelineReturnPath, isTimelineDetailPath } from "@pages/core/timelineDetailNavigation";
 import getRepositories, { waitUntilReady } from "@repositories";
+
+import { splitInstallments } from "./installments";
+
+/** Same limit shown in the form, which submits without the native validation. */
+const MAX_INSTALLMENTS = 24;
 
 function toInvoiceMonthValue(month: number, year: number) {
   return `${year}-${String(month).padStart(2, "0")}`;
@@ -83,7 +89,7 @@ export function useAddCreditCardTransactionModel(): AddCreditCardTransactionView
         reset({
           card: currentRegistry.cardId,
           invoiceMonth: toInvoiceMonthValue(currentRegistry.month, currentRegistry.year),
-          amount: currentRegistry.value,
+          amount: Math.abs(currentRegistry.value),
           description: currentRegistry.description,
           category: currentRegistry.categoryId || "",
           tags: currentRegistry.tags || [],
@@ -121,15 +127,15 @@ export function useAddCreditCardTransactionModel(): AddCreditCardTransactionView
   const installmentValue = installments > 1 ? amount / installments : amount;
 
   const installmentPreviews = useMemo(() => {
-    if (!isInstallment || installments < 2 || !amount || !invoiceMonth) return [];
+    if (isEdit || !isInstallment || !Number.isInteger(installments) || installments < 2 || installments > MAX_INSTALLMENTS || !amount || !invoiceMonth) return [];
 
     const [year, month] = invoiceMonth.split("-").map(Number);
     const previews: InstallmentPreview[] = [];
 
     for (let index = 0; index < installments; index++) {
-      const date = new Date(year, month - 1 + index, 1);
-      const previewMonth = String(date.getMonth() + 1).padStart(2, "0");
-      const previewYear = date.getFullYear();
+      const invoice = CreditCardRegistry.addInvoiceMonths({ month, year }, index);
+      const previewMonth = String(invoice.month).padStart(2, "0");
+      const previewYear = invoice.year;
 
       previews.push({
         id: index,
@@ -141,7 +147,7 @@ export function useAddCreditCardTransactionModel(): AddCreditCardTransactionView
     }
 
     return previews;
-  }, [amount, installments, invoiceMonth, isInstallment]);
+  }, [amount, installments, invoiceMonth, isEdit, isInstallment]);
 
   const navigateBack = () => {
     const returnTo = searchParams.get("returnTo");
@@ -158,30 +164,61 @@ export function useAddCreditCardTransactionModel(): AddCreditCardTransactionView
     navigate(-1);
   };
 
-  async function onSubmit(data: CreditCardTransactionForm) {
+  const onSubmit = useSingleSubmit(async (data: CreditCardTransactionForm) => {
+    if (isEdit && !registry) return false;
+
     if (!data.card || !data.description.trim() || !data.amount) {
       window.alert(Lang.commons.fillAllFields);
-      return;
+      return false;
     }
 
     const [year, month] = data.invoiceMonth.split("-").map(Number);
-    const nextRegistry = new CreditCardRegistry(
-      registry?.id || "",
-      data.card,
-      month,
-      year,
-      registry?.date || new Date(),
-      data.description.trim(),
-      data.amount,
-      data.tags || [],
-      data.category || undefined,
-      data.notes || undefined,
-      registry?.relatedInfo
+    const installments = data.isInstallment ? data.installments : 1;
+    if (isEdit && installments !== 1) {
+      window.alert("Não é possível parcelar um lançamento existente. Desative o parcelamento para salvar.");
+      return false;
+    }
+    if (!Number.isInteger(installments) || installments < 1 || installments > MAX_INSTALLMENTS) {
+      window.alert(`O número de parcelas deve ser um inteiro entre 1 e ${MAX_INSTALLMENTS}.`);
+      return false;
+    }
+
+    const date = registry?.date || new Date();
+    const createEntry = (id: string, value: number, invoice: WithInvoiceTime, installment?: CreditCardInstallment) => (
+      new CreditCardRegistry(
+        id,
+        data.card,
+        invoice.month,
+        invoice.year,
+        date,
+        data.description.trim(),
+        value,
+        data.tags || [],
+        data.category || undefined,
+        data.notes || undefined,
+        registry?.relatedInfo,
+        installment
+      )
     );
 
-    await getRepositories().creditCardsTransactions.set(nextRegistry);
+    const repository = getRepositories().creditCardsTransactions;
+    if (installments === 1) {
+      // Card entries are stored as positive for purchases and negative for refunds.
+      const value = Math.abs(data.amount) * (registry && registry.value < 0 ? -1 : 1);
+      await repository.set(createEntry(registry?.id || "", value, { month, year }, registry?.installment));
+    } else {
+      const groupId = crypto.randomUUID();
+      await repository.saveAll(
+        splitInstallments(data.amount, installments).map((value, index) => createEntry(
+          crypto.randomUUID(),
+          value,
+          CreditCardRegistry.addInvoiceMonths({ month, year }, index),
+          { groupId, number: index + 1, total: installments }
+        ))
+      );
+    }
     navigateBack();
-  }
+  });
 
   function onNavigate(route: AddCreditCardTransactionRoute) {
     switch (true) {

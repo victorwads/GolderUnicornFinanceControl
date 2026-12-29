@@ -3,7 +3,7 @@ import { DocumentData } from "firebase/firestore";
 import { RawData } from "./ModelContext";
 
 export type Result<T> =
-  | { success: true; result: T }
+  | { success: true; result: T; /** Extra information for the assistant about the result. */ notice?: string }
   | { success: false; errors?: string[] | string };
 
 type BaseProperty = {

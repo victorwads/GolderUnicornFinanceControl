@@ -71,6 +71,10 @@ export class TransferTransaction extends AccountsRegistry {
       description: "Create a bank transfer between accounts.",
       properties: {
         ...Transaction.metadataBase.aiToolCreator.properties,
+        value: {
+          type: "number",
+          description: "Positive amount to move from the source account to the target account. Zero is not accepted.",
+        },
         sourceAccountId: {
           type: "string",
           description:
@@ -82,15 +86,15 @@ export class TransferTransaction extends AccountsRegistry {
             "Identifier of the target account to which the amount is credited",
         },
       },
-      required: ["sourceAccountId", "targetAccountId", "value", "description"],
+      required: ["sourceAccountId", "targetAccountId", "value", "description", "date"],
     },
     from: (params, repositories, update) => {
       if(update) {
         // TODO: fix updating transfer info with Assistant will not work cause `transfer` reassign logic is not implemented
-        return { success: false, error: "Updating transfer transactions using assistant is not supported yet" };
+        return { success: false, errors: "Updating transfer transactions using assistant is not supported yet" };
       }
 
-      const { assignId, assignString, assignNumber, assignDate, toResult, data } = new ModelContext(
+      const { assignId, assignString, assignNumber, assignDate, toResult, data, errors } = new ModelContext(
         TransferTransaction,
         update
       );
@@ -98,12 +102,15 @@ export class TransferTransaction extends AccountsRegistry {
       if (params.sourceAccountId === params.targetAccountId) {
         return {
           success: false,
-          error: "Source and target accounts must be different",
+          errors: "Source and target accounts must be different",
         };
       }
 
       assignDate("date", params.date);
-      assignNumber("value", params.value);
+      const value = assignNumber("value", params.value);
+      if (!value) errors.push("The value must be different from zero.");
+      else data.value = Math.abs(value);
+      if (!params.date) errors.push("The date is required.");
       assignString("description", params.description);
       assignString("observation", params.observation);
       assignId(null, repositories.accounts, params.sourceAccountId);

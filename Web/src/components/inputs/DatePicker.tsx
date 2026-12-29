@@ -1,3 +1,4 @@
+import { parseLocalDate, toDateInputValue } from '@utils/LocalDate';
 import { InputField, InputGroup } from './index';
 
 export interface DatePickerProps {
@@ -10,11 +11,10 @@ export interface DatePickerProps {
 }
 
 export default function DatePicker({ label, value, onChange, min, max, disabled }: DatePickerProps) {
-  const formatted = value ? value.toISOString().substring(0, 10) : '';
+  const formatted = value ? toDateInputValue(value) : '';
 
   const handleChange = (e: React.ChangeEvent<HTMLInputElement>) => {
-    const val = e.target.value;
-    onChange(val ? new Date(val) : null);
+    onChange(parseLocalDate(e.target.value) ?? null);
   };
 
   const input = (
@@ -22,8 +22,8 @@ export default function DatePicker({ label, value, onChange, min, max, disabled 
       type="date"
       value={formatted}
       onChange={handleChange}
-      min={min ? min.toISOString().substring(0, 10) : undefined}
-      max={max ? max.toISOString().substring(0, 10) : undefined}
+      min={min ? toDateInputValue(min) : undefined}
+      max={max ? toDateInputValue(max) : undefined}
       disabled={disabled}
     />
   );

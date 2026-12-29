@@ -1,26 +1,27 @@
-
-import FinancialMonthPeriod, {
-  Month,
-  MonthKey,
-  MonthNumber,
-  Period,
-} from "@utils/FinancialMonthPeriod";
+import type { AccountsRegistry, InvoiceTransaction } from "@models";
+import FinancialMonthPeriod, { Month } from "@utils/FinancialMonthPeriod";
 import TimelineService from "./TimelineService";
-import { Transaction } from "@models";
 import AccountsRepository from "../repositories/AccountsRepository";
 
-type Key = "all" | string;
-export interface BalanceSnapshot {
-  closingBalance: number;
-  schema: string;
+/** Balance changes of one account, accumulated up to each financial month that has entries. */
+interface AccountHistory {
+  months: number[];
+  accumulated: number[];
 }
 
-type MonthBalanceCache = Record<Key, BalanceSnapshot>;
-type BalanceCache = Partial<Record<MonthKey, MonthBalanceCache>>;
+interface BalanceCache {
+  /** Financial month settings the months were computed with: they can change at runtime. */
+  periodKey: string;
+  accounts: Map<string, AccountHistory>;
+}
+
+/** Amounts are added as integer thousandths, so floating point errors do not accumulate. */
+const PRECISION = 1000;
+const toUnits = (value: number) => Math.round(value * PRECISION);
+const toMonthIndex = ({ year, month }: Month) => year * 12 + month;
 
 export class BalanceService {
-  private static SCHEMA = "v1";
-  private cache: BalanceCache = {};
+  private cache: BalanceCache | null = null;
 
   constructor(
     private accounts: AccountsRepository,
@@ -28,15 +29,21 @@ export class BalanceService {
     public readonly period = new FinancialMonthPeriod(1)
   ) {}
 
+  /** Balance at the end of the financial month that contains the date. */
   getBalance(accountIds: string|string[] = [], date: Date = new Date()): number {
     const ids = Array.isArray(accountIds) ? accountIds : [accountIds];
-    const month = this.period.getMonthForDate(date);
-    if(ids.length === 0)
-      return this.ensureMonthComputed(month).closingBalance + this.getInitialBalance();
+    const histories = this.getHistories();
+    // Without a filter, entries of archived accounts are ignored, as in the timeline.
+    const historyIds = ids.length > 0
+      ? ids
+      : [...histories.keys()].filter(id => !this.accounts.getLocalById(id)?.archived);
 
-    return ids.reduce((acc, id) => {
-      return acc + this.ensureMonthComputed(month, id).closingBalance;
-    }, 0) + this.getInitialBalance(ids);
+    const month = toMonthIndex(this.period.getMonthForDate(date));
+    const units = historyIds.reduce(
+      (acc, id) => acc + this.getAccumulated(histories.get(id), month),
+      this.getInitialBalance(ids)
+    );
+    return units / PRECISION;
   }
 
   getTotalBalance(date: Date = new Date()): number {
@@ -48,22 +55,16 @@ export class BalanceService {
     return this.getBalance(accountIds, date);
   }
 
-  invalidateFrom(date?: Date): void {
-    if (!date) {
-      this.reset();
-      return;
-    }
-
-    const ym = Month.fromDate(date).key;
-    Object.keys(this.cache)
-      .filter((k) => k >= ym)
-      .forEach((k) => {
-        delete this.cache[k as MonthKey];
-      });
+  /**
+   * Everything is rebuilt, in a single pass, on the next read. An edited entry may also
+   * leave another month or account, so the date alone does not tell what is still valid.
+   */
+  invalidateFrom(_date?: Date): void {
+    this.reset();
   }
 
   reset(): void {
-    this.cache = {};
+    this.cache = null;
   }
 
   private getAccountsIncludedInTotal(): string[] {
@@ -73,78 +74,43 @@ export class BalanceService {
       .map(account => account.id);
   }
 
-  private getInitialBalance(accountIds?: string[]): number {
-    if (!accountIds || accountIds.length === 0){
-      accountIds = this.accounts.getCache().map(a => a.id);
-    };
-
-    return accountIds.reduce((acc, id) => {
-      const account = this.accounts.getLocalById(id);
-      return acc + (account?.initialBalance || 0);
-    }, 0);
+  private getInitialBalance(accountIds: string[]): number {
+    const ids = accountIds.length > 0 ? accountIds : this.accounts.getCache().map(a => a.id);
+    return ids.reduce((acc, id) => acc + toUnits(this.accounts.getLocalById(id)?.initialBalance || 0), 0);
   }
 
-  private getRegistriesForMonth(period: Period, accountId?: string): Transaction[] {
-    return this.timeline.getAccountItems({
-        period,
-        accountIds: accountId ? [accountId] : [],
-        light: true,
-        paid: true
-    }).map(r => r.registry);
+  private getAccumulated(history: AccountHistory | undefined, month: number): number {
+    if (!history) return 0;
+    let index = history.months.length - 1;
+    while (index >= 0 && !(history.months[index] <= month)) index--;
+    return history.accumulated[index] ?? 0;
   }
 
-  private ensureMonthComputed(month: Month, accountId?: string): BalanceSnapshot {
-    if (this.hasSnapshot(month.key, accountId))
-      return this.getSnapshot(month.key, accountId)!;
-
-    const period = this.period.getMonthPeriod(month);
-    const snapshot: BalanceSnapshot = {
-      closingBalance: 0,
-      schema: BalanceService.SCHEMA,
-    };
-    const monthRegistries = this.getRegistriesForMonth(
-      period,
-      accountId
-    );
-
-    if (this.isFirstMonth(period)) {
-      return snapshot;
+  private getHistories(): Map<string, AccountHistory> {
+    const periodKey = `${this.period.getCutOffDay()}-${this.period.getDisplayType()}`;
+    if (this.cache?.periodKey !== periodKey) {
+      this.cache = { periodKey, accounts: this.buildHistories() };
     }
-    const prev = this.prevMonth(month);
-    const monthSum = monthRegistries.reduce((acc, r) => acc + r.value, 0);
-    const opening = this.ensureMonthComputed(prev,  accountId).closingBalance;
-
-    snapshot.closingBalance = opening + monthSum;
-    this.setSnapshot(month.key, accountId, snapshot);
-    return snapshot;
+    return this.cache.accounts;
   }
 
-  private isFirstMonth(period: Period): boolean {
-    return period.start <= this.timeline.getFirstRegistryDate();
-  }
+  private buildHistories(): Map<string, AccountHistory> {
+    const totals = new Map<string, Map<number, number>>();
+    for (const { registry } of this.timeline.getAccountItems({ paid: true, light: true, showArchived: true })) {
+      const { accountId, date, value } = registry as AccountsRegistry | InvoiceTransaction;
+      // Skips missing and invalid dates, and 1970-01-01: imported invoices without a payment date.
+      if (!date?.getTime()) continue;
 
-  private prevMonth(month: Month): Month {
-    if (month.month === 1) {
-      return new Month(month.year - 1, 12);
+      let account = totals.get(accountId);
+      if (!account) totals.set(accountId, account = new Map());
+      const month = toMonthIndex(this.period.getMonthForDate(date));
+      account.set(month, (account.get(month) ?? 0) + toUnits(value));
     }
-    return new Month(month.year, (month.month - 1) as MonthNumber);
-  }
 
-  private hasSnapshot = (ym: MonthKey, account?: Key) =>
-    !!this.cache[ym]?.[account || ALL] &&
-    this.cache[ym]?.[account || ALL].schema === BalanceService.SCHEMA;
-
-  private getSnapshot = (ym: MonthKey, account?: Key) =>
-    this.cache[ym]?.[account || ALL];
-
-  private setSnapshot(
-    ym: MonthKey,
-    account: Key | undefined,
-    snapshot: BalanceSnapshot
-  ): void {
-    if (!this.cache[ym]) this.cache[ym] = {};
-    this.cache[ym][account || ALL] = snapshot;
+    return new Map([...totals].map(([accountId, byMonth]) => {
+      const months = [...byMonth.keys()].sort((a, b) => a - b);
+      let sum = 0;
+      return [accountId, { months, accumulated: months.map(month => (sum += byMonth.get(month)!)) }];
+    }));
   }
 }
-
-const ALL = "all";
