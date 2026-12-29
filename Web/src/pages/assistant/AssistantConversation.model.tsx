@@ -1,11 +1,10 @@
 import { useEffect, useState } from "react";
 import { useNavigate, useParams } from "react-router-dom";
 
-import { AiCallContext } from "@models";
 import type { Repositories } from "@repositories";
 import getRepositories from "@repositories";
-import { getAssistantModel } from "@features/assistant/AssistantController";
 import { useAssistantContext } from "@features/assistant/AssistantContext";
+import { useAiCall } from "@features/assistant/hooks/useAiCall";
 import { isDeveloperOptionsEnabled } from "@pages/settings/developerOptions";
 import {
   AssistantHistoryDetailRoute,
@@ -19,29 +18,10 @@ export function useAssistantConversationModel(): AssistantHistoryDetailViewModel
   const { conversationId } = useParams<{ conversationId?: string }>();
   const repositories = useRepositories();
   const { openWithConversation } = useAssistantContext();
-  // A new array on each change, as the instance of the conversation may be the same
-  const [[context], setContext] = useState<AiCallContext[]>([]);
+  const { context, status } = useAiCall(repositories, conversationId);
   const isDeveloperMode = isDeveloperOptionsEnabled();
-
-  useEffect(() => {
-    if (!repositories || !conversationId) return;
-
-    let cancelled = false;
-    const show = (found?: AiCallContext) => { if (!cancelled) setContext(found ? [found] : []); };
-    const sync = () => show(repositories.aiCalls.getLocalById(conversationId));
-    sync();
-    repositories.aiCalls.loadById(conversationId).then(show).catch(sync);
-    const unsubscribe = repositories.aiCalls.addUpdatedEventListenner(sync);
-    return () => {
-      cancelled = true;
-      unsubscribe();
-    };
-  }, [repositories, conversationId]);
-
   // The instance may be the same after a change, so it is built again on every render
-  const selectedConversation = context?.id === conversationId && context?.version === 2
-    ? buildAssistantHistoryConversation(context)
-    : undefined;
+  const conversation = context && buildAssistantHistoryConversation(context);
 
   function navigate(route: AssistantHistoryDetailRoute) {
     switch (true) {
@@ -56,33 +36,16 @@ export function useAssistantConversationModel(): AssistantHistoryDetailViewModel
 
   return {
     navigate,
-    conversation: selectedConversation ?? createEmptyConversation(),
+    conversation,
+    status,
     isDeveloperMode,
-    canResumeConversation: selectedConversation
-      ? !selectedConversation.finishReason.startsWith("finished_by_assistant")
-      : false,
+    canResumeConversation: conversation ? !conversation.finishReason.startsWith("finished_by_assistant") : false,
     onResumeConversation: () => {
-      if (!selectedConversation) return;
-      openWithConversation(selectedConversation);
+      if (!conversation) return;
+      openWithConversation(conversation);
       router("/");
     },
   };
-}
-
-function createEmptyConversation() {
-  const context = new AiCallContext(
-    "empty",
-    getAssistantModel(),
-    getAssistantModel(),
-    "OpenRouter",
-    [],
-    [],
-    [],
-    null,
-    null,
-    "not_found"
-  );
-  return buildAssistantHistoryConversation(context);
 }
 
 function useRepositories(): Repositories | null {

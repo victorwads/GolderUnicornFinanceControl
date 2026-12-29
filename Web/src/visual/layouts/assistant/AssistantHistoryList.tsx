@@ -11,6 +11,7 @@ import {
   SelectTrigger,
   SelectValue,
 } from "@components/ui/select";
+import { formatAiCost } from "@lib/formatAiCost";
 import { cn } from "@lib/utils";
 
 import type { AssistantHistoryConversation } from "@pages/assistant/assistantHistoryAdapter";
@@ -62,7 +63,7 @@ export default function AssistantHistoryList({
                   {LocalLang.monthlyBudgetLabel}
                 </p>
                 <p className="text-lg font-semibold text-foreground">
-                  {formatCurrencyBRL(monthlyUsage.currentCostBRL)} / {formatCurrencyBRL(monthlyUsage.limitBRL)}
+                  {formatAiCost(monthlyUsage.currentCostBRL)} / {formatAiCost(monthlyUsage.limitBRL)}
                 </p>
               </div>
               {isDeveloperMode && (
@@ -92,7 +93,7 @@ export default function AssistantHistoryList({
               <p className="text-sm text-muted-foreground">{LocalLang.monthlyBudgetDescription}</p>
               {monthlyUsage.exceededAmountBRL !== null && (
                 <p className="text-xs font-medium text-destructive">
-                  {LocalLang.monthlyBudgetExceeded(formatCurrencyBRL(monthlyUsage.exceededAmountBRL))}
+                  {LocalLang.monthlyBudgetExceeded(formatAiCost(monthlyUsage.exceededAmountBRL))}
                 </p>
               )}
             </div>
@@ -135,7 +136,7 @@ export default function AssistantHistoryList({
                       <span>•</span>
                       <span>{conversation.relativeTime}</span>
                       <span>•</span>
-                      <span>{LocalLang.costLabel} R$ {conversation.cost.toFixed(4)}</span>
+                      <span>{LocalLang.costLabel} {formatAiCost(conversation.cost)}</span>
                       <span>•</span>
                       <span>{conversation.toolCallsCount} {LocalLang.actionsLabel}</span>
                     </div>
@@ -186,11 +187,3 @@ export class ToConversationRoute extends AssistantHistoryRoute {
   }
 }
 
-function formatCurrencyBRL(value: number) {
-  return value.toLocaleString(CurrentLangInfo.short, {
-    style: "currency",
-    currency: "BRL",
-    minimumFractionDigits: value > 1 ? 2 : 4,
-    maximumFractionDigits: 4,
-  });
-}

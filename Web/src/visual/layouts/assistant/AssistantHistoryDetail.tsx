@@ -18,6 +18,7 @@ import { Badge } from "@components/ui/badge";
 import { Button } from "@components/ui/button";
 import { Card } from "@components/ui/card";
 import { Separator } from "@components/ui/separator";
+import { formatAiCost } from "@lib/formatAiCost";
 import { cn } from "@lib/utils";
 
 import type {
@@ -26,13 +27,17 @@ import type {
 } from "@pages/assistant/assistantHistoryAdapter";
 
 export default function AssistantHistoryDetail({
-  model: { navigate, conversation, isDeveloperMode, onResumeConversation, canResumeConversation },
+  model: { navigate, conversation, status, isDeveloperMode, onResumeConversation, canResumeConversation },
 }: {
   model: AssistantHistoryDetailViewModel;
 }) {
   const LocalLang = Lang.visual.assistant;
   const [mode, setMode] = useState<"user" | "developer">("user");
   const effectiveMode = isDeveloperMode ? mode : "user";
+
+  if (!conversation) {
+    return <MissingConversation status={status} onBack={() => navigate(new ToAssistantListRoute())} />;
+  }
 
   return (
     <div className="min-h-full bg-background">
@@ -69,7 +74,7 @@ export default function AssistantHistoryDetail({
               </>
             )}
             <div className="ml-auto flex flex-wrap gap-2">
-              <Badge variant="outline">{LocalLang.costLabel} R$ {conversation.cost.toFixed(4)}</Badge>
+              <Badge variant="outline">{LocalLang.costLabel} {formatAiCost(conversation.cost)}</Badge>
               <Badge variant="outline">{LocalLang.tokenLabel} {conversation.tokensIn + conversation.tokensOut}</Badge>
             </div>
           </div>
@@ -117,6 +122,28 @@ export default function AssistantHistoryDetail({
             </div>
           </Card>
         )}
+      </div>
+    </div>
+  );
+}
+
+function MissingConversation({ status, onBack }: { status: AssistantConversationStatus; onBack: () => void }) {
+  const LocalLang = Lang.visual.assistant;
+  const [title, description] = status === "loading"
+    ? [LocalLang.conversationLoading, null]
+    : status === "unavailable"
+      ? [LocalLang.conversationUnavailable, LocalLang.conversationUnavailableDescription]
+      : [LocalLang.conversationNotFound, LocalLang.conversationNotFoundDescription];
+
+  return (
+    <div className="min-h-full bg-background p-4">
+      <div className="mx-auto max-w-md space-y-3 py-10 text-center" role="status">
+        <h1 className="text-xl font-bold text-foreground">{title}</h1>
+        {description && <p className="text-sm text-muted-foreground">{description}</p>}
+        <Button variant="outline" onClick={onBack} className="gap-2">
+          <ArrowLeft className="h-4 w-4" />
+          {LocalLang.backToHistory}
+        </Button>
       </div>
     </div>
   );
@@ -440,9 +467,14 @@ function getToolIcon(kind: AssistantTimelineEntry extends never ? never : string
   }
 }
 
+/** `unavailable`: it could not be asked to the server and it is not on this device. */
+export type AssistantConversationStatus = "loading" | "ready" | "notFound" | "unavailable";
+
 export interface AssistantHistoryDetailViewModel {
   navigate: (route: AssistantHistoryDetailRoute) => void;
-  conversation: AssistantHistoryConversation;
+  /** Only when `status` is `ready`. */
+  conversation?: AssistantHistoryConversation;
+  status: AssistantConversationStatus;
   isDeveloperMode: boolean;
   canResumeConversation: boolean;
   onResumeConversation: () => void;

@@ -249,8 +249,6 @@ export default interface VisualModuleTranslation extends Translation {
     assistant: {
       aiCallsTitle: string;
       aiCallsSubtitle: string;
-      historyOverviewLabel: string;
-      historyOverviewDescription: string;
       userModeLabel: string;
       userModeShort: string;
       userModeDescription: string;
@@ -258,6 +256,12 @@ export default interface VisualModuleTranslation extends Translation {
       developerModeShort: string;
       developerModeDescription: string;
       loadMoreLabel: string;
+      conversationLoading: string;
+      conversationNotFound: string;
+      conversationNotFoundDescription: string;
+      conversationUnavailable: string;
+      conversationUnavailableDescription: string;
+      backToHistory: string;
       monthlyBudgetLabel: string;
       monthlyBudgetDescription: string;
       monthlyBudgetExceeded: (amount: string) => string;
