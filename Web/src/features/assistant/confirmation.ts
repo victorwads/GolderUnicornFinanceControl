@@ -8,6 +8,7 @@ export const CONFIRMATION_POLICY: Record<MutationEffect, boolean> = {
   create: false,
   update: true,
   delete: true,
+  download: true,
 };
 
 export const needsConfirmation = (effect: MutationEffect): boolean => CONFIRMATION_POLICY[effect];

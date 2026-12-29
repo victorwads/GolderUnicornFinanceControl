@@ -89,6 +89,11 @@ export const routesDefinition: RoutesDefinition[] = [
   //   description: "Open the timeline filters screen.",
   // },
   {
+    domains: ["accounts", "accountTransactions", "creditCards", "creditCardsTransactions", "categories"],
+    url: "/timeline/uncategorized",
+    description: "Review transactions without a category, one at a time, confirming, changing or skipping the suggested category. Use it when the user wants to organize or categorize pending transactions.",
+  },
+  {
     domains: ["accounts", "creditCards"],
     url: "/timeline/import",
     description: "Import transactions from a file into an account or credit card.",

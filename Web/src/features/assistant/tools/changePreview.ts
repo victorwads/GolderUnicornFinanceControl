@@ -1,4 +1,4 @@
-import { toSignedValue, type DocumentModel, type Transaction } from "@models";
+import { toSignedValue, type DocumentModel, type Transaction, type WithInvoiceTime } from "@models";
 import type { RepoName, Repositories } from "@repositories";
 
 import { getAssistantMessages, getMessagesLocale } from "../assistantMessages";
@@ -22,15 +22,31 @@ const isTransaction = (record: Fields) => "value" in record && "date" in record;
 
 /** The record as the assistant reads it: signed amounts, local dates and no internal fields. */
 export function toAssistantFields(record: Fields, fields: string[] = Object.keys(record)): Fields {
-  return Object.fromEntries(
-    fields
+  const invoice = "cardId" in record && fields.some((field) => field === "month" || field === "year")
+    ? { invoice: formatInvoice(record as unknown as WithInvoiceTime) }
+    : {};
+  return Object.fromEntries([
+    ...fields
       .filter((field) => !field.startsWith("_") && record[field] !== undefined)
       .map((field) => {
         const value = record[field];
         if (field === "value" && isTransaction(record)) return [field, toSignedValue(record as unknown as Transaction)];
         return [field, value instanceof Date ? formatLocalDateTime(value) : value];
-      })
-  );
+      }),
+    ...Object.entries(invoice),
+  ]);
+}
+
+/** The date or the card of a purchase changed and its invoice did not: the person must know it. */
+export function keepsInvoice(record: Fields, changed: string[]): boolean {
+  return "cardId" in record && "month" in record
+    && (changed.includes("date") || changed.includes("cardId"))
+    && !changed.includes("month") && !changed.includes("year");
+}
+
+/** How the assistant reads the invoice of a card entry, YYYY-MM. */
+export function formatInvoice({ month, year }: WithInvoiceTime): string {
+  return `${year}-${String(month).padStart(2, "0")}`;
 }
 
 export function isSameValue(a: unknown, b: unknown): boolean {
@@ -39,13 +55,14 @@ export function isSameValue(a: unknown, b: unknown): boolean {
   return (a ?? null) === (b ?? null);
 }
 
-/** Detects that the record changed while the user was reading the question. */
-export function fingerprint(record: DocumentModel): string {
-  return JSON.stringify(
-    Object.entries(record)
-      .filter(([key]) => !key.startsWith("_"))
-      .sort(([a], [b]) => a.localeCompare(b))
-  );
+export function describeDownload(entities: string[], range?: { from: Date; to: Date }): string {
+  const messages = getAssistantMessages();
+  const names = entities.map((entity) => (messages.entities as Record<string, string>)[entity] ?? entity).join(", ");
+  const toDay = (date: Date) => date.toLocaleDateString(getMessagesLocale());
+  return [
+    messages.download(names, range && { from: toDay(range.from), to: toDay(range.to) }),
+    messages.howToConfirm,
+  ].join("\n");
 }
 
 export class ChangePreview {
@@ -58,9 +75,10 @@ export class ChangePreview {
   }
 
   update(before: Fields, after: Fields, changed: string[]): string {
-    return this.ask("update", before, changed.map((field) =>
-      `• ${this.label(field)}: ${this.format(field, before)} → ${this.format(field, after)}`
-    ));
+    return this.ask("update", before, [
+      ...changed.map((field) => `• ${this.label(field)}: ${this.format(field, before)} → ${this.format(field, after)}`),
+      ...(keepsInvoice(after, changed) ? [`• ${this.messages.invoiceKept(formatInvoice(after as unknown as WithInvoiceTime))}`] : []),
+    ]);
   }
 
   delete(record: Fields, linked: { entity: string; count: number }[]): string {
@@ -72,7 +90,7 @@ export class ChangePreview {
     ]);
   }
 
-  private ask(effect: MutationEffect, record: Fields, details: string[]): string {
+  private ask(effect: Exclude<MutationEffect, "download">, record: Fields, details: string[]): string {
     const name = String(record.name || record.description || record.id || "");
     return [
       this.messages.confirm[effect](this.entityName(this.entity), name),

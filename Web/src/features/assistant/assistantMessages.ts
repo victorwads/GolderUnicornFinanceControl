@@ -2,10 +2,13 @@
  * Texts written by the assistant code itself, not by the model.
  * Kept in the feature because src/visual/i18n is a synced copy of the visual prototype.
  */
-type Entity = "accounts" | "categories" | "creditCards" | "accountTransactions" | "creditCardsTransactions" | "recurrentTransactions";
+type Entity = "accounts" | "categories" | "creditCards" | "accountTransactions" | "creditCardsTransactions" | "recurrentTransactions" | "creditCardsInvoices";
 
 export interface AssistantMessages {
   confirm: Record<"create" | "update" | "delete", (entity: string, label: string) => string>;
+  /** Without days when it is the whole history. */
+  download: (entities: string, days?: { from: string; to: string }) => string;
+  invoiceKept: (invoice: string) => string;
   howToConfirm: string;
   linked: (count: number, entity: string) => string;
   linkedKept: string;
@@ -25,13 +28,15 @@ const pt: AssistantMessages = {
     update: (entity, label) => `Posso alterar ${entity} “${label}”?`,
     delete: (entity, label) => `Posso excluir ${entity} “${label}”?`,
   },
+  download: (entities, days) => `Posso baixar do servidor o histórico que falta neste aparelho (${entities}${days ? `, de ${days.from} a ${days.to}` : ""})? Pode demorar um pouco e usa sua cota de leituras.`,
+  invoiceKept: (invoice) => `A fatura continua a mesma: ${invoice}`,
   howToConfirm: "Responda “sim” para confirmar. Qualquer outra resposta cancela.",
   linked: (count, entity) => `Registros vinculados: ${count} (${entity})`,
   linkedKept: "Os registros vinculados não serão excluídos.",
   empty: "vazio", yes: "sim", no: "não",
   entities: {
     accounts: "conta", categories: "categoria", creditCards: "cartão de crédito",
-    accountTransactions: "lançamento de conta", creditCardsTransactions: "lançamento de cartão", recurrentTransactions: "lançamento recorrente",
+    accountTransactions: "lançamento de conta", creditCardsTransactions: "lançamento de cartão", recurrentTransactions: "lançamento recorrente", creditCardsInvoices: "fatura",
   },
   fields: {
     name: "Nome", initialBalance: "Saldo inicial", bankId: "Banco", type: "Tipo", color: "Cor", includeInTotal: "Incluir no total",
@@ -50,13 +55,15 @@ const en: AssistantMessages = {
     update: (entity, label) => `Can I change the ${entity} “${label}”?`,
     delete: (entity, label) => `Can I delete the ${entity} “${label}”?`,
   },
+  download: (entities, days) => `Can I download the history missing on this device (${entities}${days ? `, from ${days.from} to ${days.to}` : ""})? It may take a while and uses your read quota.`,
+  invoiceKept: (invoice) => `The invoice stays the same: ${invoice}`,
   howToConfirm: "Reply “yes” to confirm. Any other reply cancels it.",
   linked: (count, entity) => `Linked records: ${count} (${entity})`,
   linkedKept: "Linked records will not be deleted.",
   empty: "empty", yes: "yes", no: "no",
   entities: {
     accounts: "account", categories: "category", creditCards: "credit card",
-    accountTransactions: "account transaction", creditCardsTransactions: "card transaction", recurrentTransactions: "recurring transaction",
+    accountTransactions: "account transaction", creditCardsTransactions: "card transaction", recurrentTransactions: "recurring transaction", creditCardsInvoices: "invoice",
   },
   fields: {
     name: "Name", initialBalance: "Initial balance", bankId: "Bank", type: "Type", color: "Color", includeInTotal: "Include in total",
@@ -75,13 +82,15 @@ const es: AssistantMessages = {
     update: (entity, label) => `¿Puedo modificar ${entity} “${label}”?`,
     delete: (entity, label) => `¿Puedo eliminar ${entity} “${label}”?`,
   },
+  download: (entities, days) => `¿Puedo descargar el historial que falta en este dispositivo (${entities}${days ? `, del ${days.from} al ${days.to}` : ""})? Puede tardar un poco y usa tu cuota de lecturas.`,
+  invoiceKept: (invoice) => `La factura sigue siendo la misma: ${invoice}`,
   howToConfirm: "Responde “sí” para confirmar. Cualquier otra respuesta lo cancela.",
   linked: (count, entity) => `Registros vinculados: ${count} (${entity})`,
   linkedKept: "Los registros vinculados no se eliminarán.",
   empty: "vacío", yes: "sí", no: "no",
   entities: {
     accounts: "cuenta", categories: "categoría", creditCards: "tarjeta de crédito",
-    accountTransactions: "movimiento de cuenta", creditCardsTransactions: "movimiento de tarjeta", recurrentTransactions: "movimiento recurrente",
+    accountTransactions: "movimiento de cuenta", creditCardsTransactions: "movimiento de tarjeta", recurrentTransactions: "movimiento recurrente", creditCardsInvoices: "factura",
   },
   fields: {
     name: "Nombre", initialBalance: "Saldo inicial", bankId: "Banco", type: "Tipo", color: "Color", includeInTotal: "Incluir en el total",
@@ -100,13 +109,15 @@ const fr: AssistantMessages = {
     update: (entity, label) => `Puis-je modifier : ${entity} « ${label} » ?`,
     delete: (entity, label) => `Puis-je supprimer : ${entity} « ${label} » ?`,
   },
+  download: (entities, days) => `Puis-je télécharger l’historique absent de cet appareil (${entities}${days ? `, du ${days.from} au ${days.to}` : ""}) ? Cela peut prendre un moment et utilise votre quota de lectures.`,
+  invoiceKept: (invoice) => `La facture reste la même : ${invoice}`,
   howToConfirm: "Répondez « oui » pour confirmer. Toute autre réponse annule.",
   linked: (count, entity) => `Éléments liés : ${count} (${entity})`,
   linkedKept: "Les éléments liés ne seront pas supprimés.",
   empty: "vide", yes: "oui", no: "non",
   entities: {
     accounts: "compte", categories: "catégorie", creditCards: "carte de crédit",
-    accountTransactions: "opération de compte", creditCardsTransactions: "opération de carte", recurrentTransactions: "opération récurrente",
+    accountTransactions: "opération de compte", creditCardsTransactions: "opération de carte", recurrentTransactions: "opération récurrente", creditCardsInvoices: "facture",
   },
   fields: {
     name: "Nom", initialBalance: "Solde initial", bankId: "Banque", type: "Type", color: "Couleur", includeInTotal: "Inclure dans le total",
@@ -125,13 +136,15 @@ const hi: AssistantMessages = {
     update: (entity, label) => `क्या मैं ${entity} “${label}” बदलूँ?`,
     delete: (entity, label) => `क्या मैं ${entity} “${label}” हटाऊँ?`,
   },
+  download: (entities, days) => `क्या मैं इस डिवाइस पर न मौजूद इतिहास डाउनलोड करूँ (${entities}${days ? `, ${days.from} से ${days.to} तक` : ""})? इसमें समय लग सकता है और आपका रीड कोटा खर्च होता है।`,
+  invoiceKept: (invoice) => `बिल वही रहेगा: ${invoice}`,
   howToConfirm: "पुष्टि के लिए “हाँ” लिखें। कोई और उत्तर इसे रद्द कर देगा।",
   linked: (count, entity) => `जुड़े रिकॉर्ड: ${count} (${entity})`,
   linkedKept: "जुड़े रिकॉर्ड नहीं हटाए जाएँगे।",
   empty: "खाली", yes: "हाँ", no: "नहीं",
   entities: {
     accounts: "खाता", categories: "श्रेणी", creditCards: "क्रेडिट कार्ड",
-    accountTransactions: "खाता लेनदेन", creditCardsTransactions: "कार्ड लेनदेन", recurrentTransactions: "आवर्ती लेनदेन",
+    accountTransactions: "खाता लेनदेन", creditCardsTransactions: "कार्ड लेनदेन", recurrentTransactions: "आवर्ती लेनदेन", creditCardsInvoices: "बिल",
   },
   fields: {
     name: "नाम", initialBalance: "प्रारंभिक शेष", bankId: "बैंक", type: "प्रकार", color: "रंग", includeInTotal: "कुल में शामिल",
@@ -150,13 +163,15 @@ const zh: AssistantMessages = {
     update: (entity, label) => `可以修改${entity}“${label}”吗？`,
     delete: (entity, label) => `可以删除${entity}“${label}”吗？`,
   },
+  download: (entities, days) => `可以下载此设备上缺少的历史记录吗（${entities}${days ? `，${days.from} 至 ${days.to}` : ""}）？可能需要一些时间，并会消耗您的读取配额。`,
+  invoiceKept: (invoice) => `账单保持不变：${invoice}`,
   howToConfirm: "回复“是”确认，其他回复都会取消。",
   linked: (count, entity) => `关联记录：${count}（${entity}）`,
   linkedKept: "关联记录不会被删除。",
   empty: "空", yes: "是", no: "否",
   entities: {
     accounts: "账户", categories: "类别", creditCards: "信用卡",
-    accountTransactions: "账户交易", creditCardsTransactions: "信用卡交易", recurrentTransactions: "周期性交易",
+    accountTransactions: "账户交易", creditCardsTransactions: "信用卡交易", recurrentTransactions: "周期性交易", creditCardsInvoices: "账单",
   },
   fields: {
     name: "名称", initialBalance: "初始余额", bankId: "银行", type: "类型", color: "颜色", includeInTotal: "计入总额",

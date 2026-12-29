@@ -16,7 +16,7 @@ export class Similarity<T> {
   constructor(private readonly selector: (item: T) => string) {}
 
   rank(query: string, items: T[], max?: number): RankedResult<T>[] {
-    const words = tokenize(query);
+    const words = toQueryWords(query);
     const ranked = items
       .map((item) => ({ item, score: scoreText(words, this.selector(item)) }))
       .filter(({ score }) => score >= MIN_SCORE)
@@ -24,6 +24,19 @@ export class Similarity<T> {
 
     return typeof max === "number" && max > 0 ? ranked.slice(0, max) : ranked;
   }
+}
+
+/** Words that link others and match almost anything, without accents: Portuguese, Spanish, French and English. */
+const LINKING_WORDS = new Set((
+  "a ao aos as com da das de do dos e em na nas no nos o os para por que um uma"
+  + " al con del el en la las los un una y au aux des du et le les une the an and for in of on to my with"
+).split(" "));
+
+/** They count only when there is nothing else, as for a category called "Dos". */
+function toQueryWords(query: string): string[] {
+  const all = tokenize(query);
+  const meaningful = all.filter((word) => !LINKING_WORDS.has(word));
+  return meaningful.length ? meaningful : all;
 }
 
 function tokenize(input: string): string[] {

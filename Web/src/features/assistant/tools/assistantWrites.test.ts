@@ -4,7 +4,7 @@ process.env.TZ = "America/Sao_Paulo";
 vi.mock("@configs", () => ({ getCurrentUser: () => null }));
 vi.mock("@repositories", () => ({ default: vi.fn() }));
 
-import { Account, Category, toSignedValue } from "@models";
+import { Account, AccountsRegistry, Category, CreditCardRegistry, RegistryType, toSignedValue } from "@models";
 import { AssistantTools } from "./AssistantToolsDefinition";
 import { createRepositories } from "./testRepositories";
 
@@ -26,7 +26,7 @@ describe("write result", () => {
   it("returns the id only after the write was accepted", async () => {
     const result = await run("accounts_create", { name: "Nova", bankId: "bank1", type: "CURRENT" });
     expect(result).toMatchObject({ success: true, result: { name: "Nova" } });
-    expect(repos.accounts.getLocalById(result.result.id)?.name).toBe("Nova");
+    expect(repos.accounts.stored(result.result.id)?.name).toBe("Nova");
   });
 
   it.each([
@@ -66,12 +66,12 @@ describe("updates", () => {
   it("does not touch fields that were not sent", async () => {
     await run("accounts_update", { id: "acc1", name: "Outra" });
     expect(repos.accounts.saveAll).toHaveBeenCalledWith([{ id: "acc1", name: "Outra" }], { merge: true });
-    expect(repos.accounts.getLocalById("acc1")).toMatchObject({ name: "Outra", color: "#112233" });
+    expect(repos.accounts.stored("acc1")).toMatchObject({ name: "Outra", color: "#112233" });
   });
 
   it("creates without color instead of saving the text undefined", async () => {
     const { result } = await run("accounts_create", { name: "Nova", bankId: "bank1", type: "CURRENT" });
-    expect(repos.accounts.getLocalById(result.id)?.color).toBeUndefined();
+    expect(repos.accounts.stored(result.id)?.color).toBeUndefined();
   });
 
   it.each([
@@ -88,7 +88,7 @@ describe("updates", () => {
 
   it("clears an optional field with null", async () => {
     expect((await run("accountTransactions_update", { id: "tx1", observation: null, categoryId: null })).success).toBe(true);
-    expect(repos.accountTransactions.getLocalById("tx1")).toMatchObject({ observation: null, categoryId: null });
+    expect(repos.accountTransactions.stored("tx1")).toMatchObject({ observation: null, categoryId: null });
   });
 
   it("ignores the record itself when checking unique names", async () => {
@@ -111,10 +111,41 @@ describe("updates", () => {
   it("keeps the sign of card entries as the assistant sent it", async () => {
     const result = await run("recurrentTransactions_update", { id: "rec1", value: -60 });
     expect(result.result).toEqual({ id: "rec1", value: -60 });
-    expect(repos.recurrentTransactions.getLocalById("rec1")).toMatchObject({ value: 60 });
+    expect(repos.recurrentTransactions.stored("rec1")).toMatchObject({ value: 60 });
     const created = await run("creditCardsTransactions_create", { cardId: "card1", value: -10, description: "x", date: "2026-12-05" });
-    expect(created.result).toMatchObject({ value: -10, date: "2026-12-05T00:00", month: 1, year: 2027 });
-    expect(toSignedValue(repos.creditCardsTransactions.getLocalById(created.result.id)!)).toBe(-10);
+    expect(created.result).toMatchObject({ value: -10, date: "2026-12-05T00:00" });
+    expect(toSignedValue(repos.creditCardsTransactions.stored(created.result.id)!)).toBe(-10);
+  });
+
+  it.each<[string, object, object, string]>([
+    ["keeps", {}, { invoice: "2026-06", invoiceKept: true }, "A fatura continua a mesma: 2026-06"],
+    ["changes", { month: 7 }, { invoice: "2026-07", month: 7 }, "Mês da fatura: 6 → 7"],
+  ])("tells when a new date %s the invoice", async (_, invoice, expected, question) => {
+    // The rule that decides it belongs to the model
+    const date = new Date(2026, 4, 20);
+    const original = CreditCardRegistry.metadata.from;
+    CreditCardRegistry.metadata.from = () => ({ success: true, result: { date, ...invoice } });
+    tools = new AssistantTools(repos.asRepositories);
+    CreditCardRegistry.metadata.from = original;
+    const plan = await tools.prepare("creditCardsTransactions_update", { id: "ctx1", date: "2026-05-20" }) as any;
+    expect(plan.result.question).toContain(question);
+    const { result } = await plan.result.commit();
+    expect(result).toMatchObject(expected);
+    expect("invoiceKept" in result).toBe("invoiceKept" in expected);
+  });
+
+  it("tells in which invoice a card purchase is, whatever the rule that chose it", async () => {
+    const invoiceOf = (id: string) => {
+      const { month, year } = repos.creditCardsTransactions.stored(id)!;
+      return `${year}-${String(month).padStart(2, "0")}`;
+    };
+    const created = await run("creditCardsTransactions_create", { cardId: "card1", value: -10, description: "x", date: "2026-12-05" });
+    expect(created.result.invoice).toBe(invoiceOf(created.result.id));
+
+    const moved = await run("creditCardsTransactions_update", { id: created.result.id, invoiceMonth: 3, invoiceYear: 2028 });
+    expect(moved.result).toMatchObject({ invoice: "2028-03" });
+    const renamed = await run("creditCardsTransactions_update", { id: created.result.id, description: "y" });
+    expect(renamed.result).toEqual({ id: created.result.id, description: "y" });
   });
 });
 
@@ -123,7 +154,7 @@ describe("dates", () => {
 
   it.each([["2026-05-05", 0], ["2026-05-05T00:00", 0], ["2026-05-05T22:30", 22]])("keeps the local day of %s", async (date, hours) => {
     const { result } = await create(date);
-    const saved = repos.accountTransactions.getLocalById(result.id)!.date;
+    const saved = repos.accountTransactions.stored(result.id)!.date;
     expect([saved.getMonth(), saved.getDate(), saved.getHours()]).toEqual([4, 5, hours]);
   });
 
@@ -147,6 +178,29 @@ describe("protected records", () => {
     expect((await run(tool, args)).success).toBe(false);
     expect(repos.accountTransactions.delete).not.toHaveBeenCalled();
     expect(repos.categories.delete).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ["accountTransactions_create", { accountId: "acc1", value: -1, description: "x", date: "2026-05-10", categoryId: "transfer" }],
+    ["accountTransactions_update", { id: "tx1", categoryId: "transfer" }],
+    ["creditCardsTransactions_update", { id: "ctx1", categoryId: "transfer" }],
+    ["recurrentTransactions_update", { id: "rec1", categoryId: "transfer" }],
+    ["categories_update", { id: "lunch", parentId: "transfer" }],
+  ])("%s does not use an internal category", async (tool, args) => {
+    expect(await run(tool, args)).toMatchObject({ success: false, errors: [expect.stringContaining("only by the app")] });
+  });
+
+  it("lets a common entry leave the transfer category", async () => {
+    repos.accountTransactions.put(new AccountsRegistry("wrong", RegistryType.ACCOUNT, "acc1", -9, "Mercado", new Date(2026, 4, 3), true, [], "transfer"));
+    expect((await run("accountTransactions_update", { id: "wrong", categoryId: "food" })).success).toBe(true);
+    expect(repos.accountTransactions.stored("wrong")).toMatchObject({ categoryId: "food" });
+  });
+
+  it("offers null only for the fields that accept it", () => {
+    tools.useDomains(["accounts"]);
+    const { properties } = tools.buildToolSchema().find((tool) => tool.function.name === "accounts_update")!.function.parameters as any;
+    expect(properties.color.type).toEqual(["string", "null"]);
+    expect(properties.initialBalance.type).toBe("number");
   });
 
   it("does not delete through a create tool", async () => {
@@ -176,6 +230,7 @@ describe("confirmation question", () => {
     const text = await question("accounts_delete_by_id", { id: "acc1" });
     expect(text).toContain("Registros vinculados: 2 (lançamento de conta)");
     expect(text).toContain("Registros vinculados: 1 (cartão de crédito)");
+    expect(await question("creditCards_delete_by_id", { id: "card1" })).toContain("Registros vinculados: 1 (fatura)");
     expect(await question("categories_delete_by_id", { id: "food" })).toContain("Registros vinculados: 1 (categoria)");
   });
 

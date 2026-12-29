@@ -1,10 +1,19 @@
 import type { DocumentModel, Result } from "@models";
 import { parseLocalDate } from "@utils/LocalDate";
+import type { BlendedMatch } from "@features/semantic-search/models/meaningBlend";
+import { prepareMeaningSearch } from "@features/semantic-search/services/meaningSearch";
 
+import type { DateRange } from "@repositories";
+
+import { ALL_TIME } from "../../../data/repositories/coverage";
 import { Similarity } from "../utils/stringSimilarity";
+import { describeMissing, type Coverage } from "./records";
+import { DOWNLOAD_HISTORY } from "./types";
 
 export const DEFAULT_RESULTS = 5;
 export const MAX_RESULTS = 20;
+/** Over the whole history, otherwise a long one would bring weak matches. */
+const MAX_MEANING_RESULTS = 10;
 
 export interface SearchFacets {
   date?: Date;
@@ -30,7 +39,9 @@ export interface SearchParams {
 
 export interface SearchSource<M extends DocumentModel> {
   domain: string;
-  items: M[];
+  /** Visits the records in parts. Not all of them may be on this device, see Coverage. */
+  read: (visit: (items: M[]) => void, range: DateRange) => Promise<Coverage>;
+  include?: (item: M) => boolean;
   /** Text the user may remember about the item. */
   text: (item: M) => (string | undefined | null)[];
   toResult: (item: M) => object;
@@ -48,18 +59,20 @@ interface Candidate<M> {
 }
 
 /**
- * The only place that decides how well a text matches, for every domain.
- * Hybrid search plugs in here: it receives candidates that already passed the exact
- * filters and returns scores from 0 to 1, leaving out the ones without a match.
+ * The only place that decides how well a text matches, for every domain. Leaves out the
+ * candidates without a match. Matches by meaning only appear when the user turned on the
+ * local model. The scores do not depend on the other candidates, so parts can be compared.
  */
-export async function rankCandidates<M>(
-  _domain: string,
-  query: string,
-  candidates: Candidate<M>[]
-): Promise<{ item: M; score: number }[]> {
-  return new Similarity<Candidate<M>>(({ text }) => text)
-    .rank(query, candidates)
-    .map(({ item: { item }, score }) => ({ item, score }));
+async function prepareRanking<M>(domain: string, query: string, publicList?: Candidate<M>[]) {
+  const words = new Similarity<Candidate<M>>(({ text }) => text);
+  const blend = await prepareMeaningSearch(domain, query, publicList);
+  return (candidates: Candidate<M>[]): BlendedMatch<M>[] =>
+    blend(words.rank(query, candidates), candidates).map((match) => ({ ...match, item: match.item.item }));
+}
+
+/** For the short public lists of the app, always whole. */
+export async function rankCandidates<M>(domain: string, query: string, candidates: Candidate<M>[]): Promise<BlendedMatch<M>[]> {
+  return (await prepareRanking(domain, query, candidates))(candidates);
 }
 
 const FILTER_FACET: Partial<Record<keyof SearchParams, keyof SearchFacets>> = {
@@ -88,42 +101,76 @@ export async function searchDomain<M extends DocumentModel>(
   const filter = buildFilter(source, params);
   if (!filter.success) return filter;
 
+  const { used, matches, range } = filter.result;
   const query = String(params.query ?? "").trim();
-  const candidates = source.items.filter(filter.result.matches);
-  if (!query && !filter.result.used) {
+  if (!query && !used) {
     return { success: false, errors: "Provide a query or at least one filter." };
   }
 
-  const ranked = query
-    ? await rankCandidates(source.domain, query, candidates.map((item) => ({
-        id: item.id,
-        text: source.text(item).filter(Boolean).join(" "),
-        item,
-      })))
-    : candidates.map((item) => ({ item, score: 1 }));
+  const limit = Math.min(MAX_RESULTS, Math.max(1, Math.round(Number(params.limit) || DEFAULT_RESULTS)));
+  const rank = query ? await prepareRanking<M>(source.domain, query) : null;
+  const dateOf = ({ item }: { item: M }) => source.facets?.(item).date?.getTime() || 0;
+  const best = (rows: BlendedMatch<M>[], count: number) => rows
+    .sort((a, b) => b.score - a.score || dateOf(b) - dateOf(a))
+    .slice(0, count);
+
+  // Only the best of each part stay in memory, the history can be long
+  let byWords: BlendedMatch<M>[] = [];
+  let byMeaning: BlendedMatch<M>[] = [];
+  let wordCount = 0;
+  let tied = { score: 0, count: 0 };
+  let candidateCount = 0;
+  const fewCandidates: M[] = [];
+  const coverage = await source.read((items) => {
+    const candidates = items.filter((item) => (source.include?.(item) ?? true) && matches(item));
+    candidateCount += candidates.length;
+    if (fewCandidates.length <= DEFAULT_RESULTS) fewCandidates.push(...candidates.slice(0, DEFAULT_RESULTS + 1));
+
+    const rows: BlendedMatch<M>[] = rank
+      ? rank(candidates.map((item) => ({ id: item.id, text: source.text(item).filter(Boolean).join(" "), item })))
+      : candidates.map((item) => ({ item, score: 1, textScore: 1, matchedBy: "text" }));
+    const words = rows.filter(({ matchedBy }) => matchedBy === "text");
+    wordCount += words.length;
+    for (const { textScore } of words) {
+      if (textScore > tied.score) tied = { score: textScore, count: 1 };
+      else if (textScore === tied.score) tied.count += 1;
+    }
+    byWords = best([...byWords, ...words], limit);
+    byMeaning = best([...byMeaning, ...rows.filter(({ matchedBy }) => matchedBy === "meaning")], MAX_MEANING_RESULTS);
+  }, range);
+
+  const unchecked = coverage.complete ? null
+    : `Only the history on this device was checked. Not checked: ${describeMissing(coverage)}.`;
+  const found = wordCount + byMeaning.length;
+  if (!found && unchecked) {
+    return {
+      success: false,
+      errors: `${unchecked} Do not say that the record does not exist. Tell the user which period was not checked and offer to narrow the period or to download the missing history with ${DOWNLOAD_HISTORY}.`,
+    };
+  }
 
   // With few records it is more useful to show them than to say that nothing was found
-  if (query && !ranked.length && candidates.length > 0 && candidates.length <= DEFAULT_RESULTS) {
+  if (query && !found && candidateCount > 0 && candidateCount <= DEFAULT_RESULTS) {
     return {
       success: true,
-      result: candidates.map(source.toResult),
+      result: fewCandidates.map(source.toResult),
       notice: `Nothing matches "${query}". These are all the available records; use one only if it is clearly what the user meant, otherwise ask.`,
     };
   }
 
-  const dateOf = ({ item }: { item: M }) => source.facets?.(item).date?.getTime() || 0;
-  ranked.sort((a, b) => b.score - a.score || dateOf(b) - dateOf(a));
-
-  const limit = Math.min(MAX_RESULTS, Math.max(1, Math.round(Number(params.limit) || DEFAULT_RESULTS)));
-  const tied = query ? ranked.filter(({ score }) => score === ranked[0].score).length : 0;
+  const shown = best([...byWords, ...byMeaning], limit);
+  const shownByMeaning = shown.filter(({ matchedBy }) => matchedBy === "meaning").map(({ item }) => item.id);
   const notices = [
-    ...(ranked.length > limit ? [`Showing ${limit} of ${ranked.length} matches. Use filters or a higher limit to see the others.`] : []),
-    ...(tied > 1 ? [`Ambiguous: ${tied} records match the query equally well, most recent first. Before changing or deleting one, narrow it with filters or ask the user which one.`] : []),
+    ...(unchecked ? [`${unchecked} There may be other matches there: say so, and offer ${DOWNLOAD_HISTORY} if it matters.`] : []),
+    ...(found > limit ? [`Showing ${limit} of ${unchecked ? "at least " : ""}${found} matches. Use filters or a higher limit to see the others.`] : []),
+    // Counted by the words alone, so that a match by meaning never hides an ambiguity
+    ...(query && tied.count > 1 ? [`Ambiguous: ${tied.count} records match the query equally well, most recent first. Before changing or deleting one, narrow it with filters or ask the user which one.`] : []),
+    ...(shownByMeaning.length ? [`Found by similar meaning, not by the words: ${shownByMeaning.join(", ")}. Never change or delete one of these without asking the user which record it is.`] : []),
   ];
 
   return {
     success: true,
-    result: ranked.slice(0, limit).map(({ item }) => source.toResult(item)),
+    result: shown.map(({ item }) => source.toResult(item)),
     ...(notices.length ? { notice: notices.join(" ") } : {}),
   };
 }
@@ -131,7 +178,7 @@ export async function searchDomain<M extends DocumentModel>(
 function buildFilter<M extends DocumentModel>(
   { domain, filters = [], facets, expandCategory }: SearchSource<M>,
   params: SearchParams
-): Result<{ used: boolean; matches: (item: M) => boolean }> {
+): Result<{ used: boolean; matches: (item: M) => boolean; range: DateRange }> {
   const used = (Object.keys(FILTER_FACET) as (keyof SearchParams)[]).filter((name) => params[name] !== undefined && params[name] !== null);
   const unsupported = used.filter((name) => !filters.includes(FILTER_FACET[name]!));
   if (unsupported.length) {
@@ -159,13 +206,14 @@ function buildFilter<M extends DocumentModel>(
   if (min !== undefined && max !== undefined && min > max) errors.push("'minAmount' must not be greater than 'maxAmount'.");
   if (params.direction && !["expense", "income"].includes(params.direction)) errors.push("'direction' must be expense or income.");
   if (errors.length) return { success: false, errors };
-  if (!used.length || !facets) return { success: true, result: { used: false, matches: () => true } };
+  if (!used.length || !facets) return { success: true, result: { used: false, matches: () => true, range: ALL_TIME } };
 
   const categories = params.categoryId ? expandCategory?.(params.categoryId) ?? [params.categoryId] : undefined;
   return {
     success: true,
     result: {
       used: true,
+      range: { start: from ?? ALL_TIME.start, end: to ?? ALL_TIME.end },
       matches: (item) => {
         const { date, value = 0, accountId, cardId, categoryId } = facets(item);
         return (!from || (!!date && date >= from))

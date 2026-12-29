@@ -1,7 +1,5 @@
-import { OpenAI } from "openai";
 import {
   ChatCompletionAssistantMessageParam,
-  ChatCompletionFunctionTool,
   ChatCompletionMessage,
   ChatCompletionMessageFunctionToolCall,
   ChatCompletionMessageParam,
@@ -14,7 +12,8 @@ import getRepositories, { Repositories } from "@repositories";
 import { AiCallContext, type AiModel, type AIHistoryMessage, type AIMessageProcessing } from "@models";
 import { addResourceUse } from "@resourceUse";
 
-import { clearOpenRouterSessionCache, createOpenAIClient } from "./createOpenAIClient";
+import { AiProviderError, type AssistantHistoryMessage, type AssistantProvider } from "./models/aiProvider";
+import { getActiveProvider } from "./services/activeProvider";
 import { AssistantTools } from "./tools/AssistantToolsDefinition";
 import type {
   AssistantRunResult,
@@ -72,6 +71,8 @@ export const MAX_STEPS_WITHOUT_USER = 25;
 /** The same call failing this many times will not start working. */
 const MAX_REPEATED_FAILURES = 3;
 
+type RecordedUsage = { model: string; input?: number; cachedInput?: number | null; output?: number };
+
 type Session = {
   context: AiCallContext;
   cancelled: boolean;
@@ -84,7 +85,6 @@ type Session = {
 };
 
 export default class AssistantController {
-  private openai: OpenAI | null = null;
  
   private readonly toolRegistry: AssistantTools = new AssistantTools(
     this.repositories,
@@ -105,6 +105,7 @@ export default class AssistantController {
     public onOnboardingModeChanged?: OnboardingModeListener,
     public model: string = getAssistantModel(),
     private readonly repositories: Repositories = getRepositories(),
+    private readonly getProvider: () => AssistantProvider = getActiveProvider,
   ) {
 
     this.toolRegistry.onWriteRejected = () => this.reportWriteRejected();
@@ -164,8 +165,8 @@ export default class AssistantController {
   }
 
   /** Shows a message from the app itself. Only valid when no tool call is waiting for its result. */
-  private say(context: AiCallContext, content: string) {
-    context.history.push(this.enrichHistoryMessage({ role: "assistant", content }, context.model || this.model));
+  private say(context: AiCallContext, content: string, usage?: RecordedUsage) {
+    context.history.push(this.enrichHistoryMessage({ role: "assistant", content }, usage?.model || context.model || this.model, usage));
     this.notifyContext(context);
   }
 
@@ -222,13 +223,6 @@ export default class AssistantController {
     };
   }
 
-  private async getOpenAIClient(): Promise<OpenAI> {
-    if (!this.openai) {
-      this.openai = await createOpenAIClient();
-    }
-    return this.openai;
-  }
-
   async run(text: string, userLanguage: string): Promise<AssistantRunResult> {
     await this.ready;
     const context = this.createRunContext(text, userLanguage);
@@ -255,15 +249,19 @@ export default class AssistantController {
           currentModel: this.model,
         });
         if (session.cancelled) { context.finishReason = "interrupted_by_user"; break; }
-        this.flushNotices(context);
+        if (this.pendingNotices.length) {
+          this.flushNotices(context);
+          // Some providers only accept requests that end with a message from the user
+          context.history.push(this.enrichHistoryMessage({ role: "user", content: describeCurrentDateTime() }, this.model));
+        }
         if (++session.steps > MAX_STEPS_WITHOUT_USER || this.isRepeatingFailure(session)) {
           context.finishReason = "stopped_without_progress";
           context.warnings.push("stopped_without_progress");
           this.say(context, getAssistantMessages().stepLimit);
           break;
         }
-        const { allowed } = await ensureMonthlyLimit(this.repositories);
-        if (!allowed) {
+        const provider = this.getProvider();
+        if (provider.usesAppBudget && !(await ensureMonthlyLimit(this.repositories)).allowed) {
           limitResult = { success: false, result: MONTHLY_LIMIT_REACHED_MESSAGE };
           context.finishReason = "blocked_by_monthly_limit";
           context.warnings.push(MONTHLY_LIMIT_REACHED_MESSAGE);
@@ -271,32 +269,46 @@ export default class AssistantController {
           break;
         }
 
-        const toolSchema = this.toolRegistry.buildToolSchema();
-        const completion = await this.requestCompletion(context.history, toolSchema, session.abort.signal);
-        const choice = completion.choices[0];
-        logger.debug("run:completion", {
-          contextId: context.id,
-          choiceCount: completion.choices?.length ?? 0,
-          completionModel: completion.model,
+        const toolSchema = this.toolRegistry.buildToolSchema(provider.needsStableTools ? "all" : "in_use");
+        const completion = await provider.complete({
+          messages: context.history,
+          tools: toolSchema,
+          appModel: this.model,
+          signal: session.abort.signal,
         });
+        const { message, outcome } = completion;
+        logger.debug("run:completion", { contextId: context.id, outcome, completionModel: completion.model });
         const usage = this.recordUsage(completion, context);
         if (session.cancelled) { context.finishReason = "interrupted_by_user"; break; }
         context.model = completion.model || context.model || this.model;
-        context.provider = (completion as any).provider || "OpenRouter";
+        context.provider = completion.servedBy;
 
-        if (!choice) { context.finishReason = "no_choice_returned"; break; }
+        if (!message) { context.finishReason = "no_choice_returned"; break; }
+
+        const content = message.content?.trim() ?? "";
+        const problem = outcome === "refused" ? Lang.assistant.provider.responseRefused
+          : outcome === "truncated" ? Lang.assistant.provider.responseCut
+          : !content && !message.tool_calls?.length ? Lang.assistant.provider.responseEmpty
+          : null;
+        if (problem) {
+          context.finishReason = `response_${outcome}`;
+          context.warnings.push(`response_${outcome}`);
+          this.say(context, [content, problem].filter(Boolean).join("\n\n"), usage);
+          break;
+        }
 
         const toolCalls = this.appendAssistantResponse(
-          choice.message,
+          message,
           context,
           toolSchema.map(t => t.function.name),
-          usage
+          usage,
+          { native: completion.native, alwaysCallsTools: provider.alwaysCallsTools }
         )
           .filter(call => call?.type === "function")
         logger.debug("run:toolCalls", {
           contextId: context.id,
           toolCalls: toolCalls.map(call => call.function.name),
-          hasAssistantContent: Boolean(choice.message?.content),
+          hasAssistantContent: Boolean(content),
         });
 
         if (!toolCalls.length) {context.finishReason = "assistant_no_tool_calls"; break; }
@@ -329,7 +341,11 @@ export default class AssistantController {
         logger.error("run:error", { contextId: context.id, error });
         context.finishReason = "internal_error";
         context.warnings.push(`internal_error: ${error}`);
-        if (!this.getPendingToolCalls(context).length) this.say(context, getAssistantMessages().requestFailed);
+        if (!this.getPendingToolCalls(context).length) {
+          this.say(context, error instanceof AiProviderError
+            ? Lang.assistant.provider.errors[error.kind]
+            : getAssistantMessages().requestFailed);
+        }
       }
     } finally {
       context.finishedAt = new Date();
@@ -437,51 +453,19 @@ export default class AssistantController {
     return Array.from(pending.values());
   }
 
-  private async requestCompletion(
-    messages: AIHistoryMessage[],
-    tools: ChatCompletionFunctionTool[],
-    signal?: AbortSignal
-  ) {
-    addResourceUse({ ai: { [this.model]: { requests: 1 } } });
-    const openai = await this.getOpenAIClient();
-    try {
-      return await openai.chat.completions.create({
-        model: this.model,
-        messages: messages.map(toRequestMessage),
-        tools,
-        tool_choice: "required",
-        parallel_tool_calls: true,
-        ...(this.model.includes("gpt-5")
-          ? { reasoning_effort: "none" }
-          : { temperature: 0.1 }),
-      }, { signal });
-    } catch (error) {
-      this.handleCompletionError(error);
-      throw error;
-    }
-  }
-
-  private handleCompletionError(error: unknown) {
-    logger.error("requestCompletion:error", { error });
-    const { status } = (error ?? {}) as { status?: number };
-    if (status !== 401 && status !== 403) return;
-
-    // The key was refused: get another one next time. Nothing else in the session is related to it.
-    this.openai = null;
-    clearOpenRouterSessionCache();
-  }
-
   private appendAssistantResponse(
-    message: ChatCompletionMessage,
+    message: Pick<ChatCompletionMessage, "content" | "tool_calls">,
     context: AiCallContext,
     toolNames: string[],
-    usage?: { model: string; input?: number; cachedInput?: number | null; output?: number }
+    usage?: RecordedUsage,
+    { native, alwaysCallsTools = true }: { native?: AssistantHistoryMessage["native"]; alwaysCallsTools?: boolean } = {}
   ): ChatCompletionMessageToolCall[] {
-    const assistantMessage: ChatCompletionAssistantMessageParam & {available_tools: string[]} = {
+    const assistantMessage: ChatCompletionAssistantMessageParam & {available_tools: string[]} & Pick<AssistantHistoryMessage, "native"> = {
       role: "assistant",
       content: message.content,
       available_tools: toolNames,
       tool_calls: message.tool_calls,
+      ...(native ? { native } : {}),
     };
     context.history.push(
       this.enrichHistoryMessage(
@@ -490,7 +474,7 @@ export default class AssistantController {
         { input: usage?.input, cachedInput: usage?.cachedInput, output: usage?.output }
       )
     );
-    if (message.content && message.content.trim().length > 0) {
+    if (alwaysCallsTools && message.content && message.content.trim().length > 0) {
       context.warnings.push("model_return_plain_text");
     }
 
@@ -672,7 +656,7 @@ export default class AssistantController {
           return { success: false, errors: `Not executed: the user did not confirm and replied "${answer}". Follow this reply. Only call the tool again if the user asks for it.` };
         }
       }
-      return session.cancelled ? null : commit();
+      return session.cancelled ? null : commit(session.abort.signal);
     }
 
     const result = await this.toolRegistry.execute(name, args);
@@ -730,10 +714,4 @@ function parseArguments(raw?: string): Result<Record<string, unknown>> {
     // Reported below, together with JSON that is not an object
   }
   return { success: false, errors: "The arguments are not a valid JSON object. Send the call again." };
-}
-
-/** Fields we keep in the history for the app must not be sent, and paid for, in every request. */
-function toRequestMessage(message: AIHistoryMessage): ChatCompletionMessageParam {
-  const { processing, available_tools, ...request } = message as AIHistoryMessage & { available_tools?: string[] };
-  return request as ChatCompletionMessageParam;
 }

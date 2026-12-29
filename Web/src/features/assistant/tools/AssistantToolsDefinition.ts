@@ -1,6 +1,5 @@
 import type { AssistantToolDefinition } from "./types";
-import { Similarity } from '../utils/stringSimilarity';
-import { AppNavigationTool, navigateToRoute, RoutesDefinition, routesDefinition } from "./routesDefinition";
+import { AppNavigationTool, navigateToRoute, routesDefinition } from "./routesDefinition";
 import { AssistantToolsBase, DomainToolName, emptyParamsSchema, ToUserTool } from "./AssistantToolsBase";
 
 import { iconNamesList } from "@componentsDeprecated/Icons";
@@ -16,8 +15,16 @@ import {
   RecurrentTransaction,
   toSignedValue,
 } from "@models";
+import { formatInvoice } from "./changePreview";
 import { formatLocalDateTime } from "../utils/dateHelpers";
-import { DEFAULT_RESULTS, searchParameters, type SearchParams } from "./domainSearch";
+import { DEFAULT_RESULTS, rankCandidates, searchParameters, type SearchParams } from "./domainSearch";
+
+const iconCandidates = [...new Set(iconNamesList)].filter(Boolean).map((name) => ({ id: name, text: name.replaceAll("-", " "), item: name }));
+const screenCandidates = routesDefinition.map((route) => ({
+  id: route.url,
+  text: `${route.url} - ${route.description}:\n - ${JSON.stringify({ queryParams: route.queryParams, pathParams: route.pathParams, domains: route.domains })}`,
+  item: route,
+}));
 
 export class AssistantTools extends AssistantToolsBase {
 
@@ -93,7 +100,7 @@ export class AssistantTools extends AssistantToolsBase {
       toResult: (item) => ({
         id: item.id, description: item.description, value: toSignedValue(item),
         date: formatLocalDateTime(item.date),
-        invoice: `${item.year}-${String(item.month).padStart(2, "0")}`,
+        invoice: formatInvoice(item),
         card: cardName(item.cardId),
         category: categoryName(item.categoryId),
       }),
@@ -120,9 +127,9 @@ export class AssistantTools extends AssistantToolsBase {
       execute: async ({ query }: { query: string }) => {
         return {
           success: true,
-          result: new Similarity<string>(n => n)
-            .rank(String(query ?? ""), iconNamesList, DEFAULT_RESULTS)
-            .map(rank => rank.item),
+          result: (await rankCandidates("icons", String(query ?? ""), iconCandidates))
+            .slice(0, DEFAULT_RESULTS)
+            .map(({ item }) => item),
         };
       },
       userInfo: (args) => `Procurando Ícone '${args.query}'`
@@ -185,6 +192,7 @@ export class AssistantTools extends AssistantToolsBase {
         },
         userInfo: (args) => `Procurando em '${args.domain}'${args.query ? ` por '${args.query}'` : ""}`
       },
+      this.createDownloadTool(),
       {
         name: AppNavigationTool.NAVIGATE,
         description: `Use when the user wants to "go to" or "see something". Use ${AppNavigationTool.LIST_SCREENS} to obtain the routes url to show in the user interface.`,
@@ -211,12 +219,10 @@ export class AssistantTools extends AssistantToolsBase {
         description: "List the available routes urls and their parameters to use when user wants to see something. (search in english)",
         parameters: this.createSearchParamsSchemema(),
         execute: async ({ query }) => {
-          const similarity = new Similarity<RoutesDefinition>(({ url: name, description, queryParams, pathParams, domains}) => 
-            `${name} - ${description}:\n - ${JSON.stringify({ queryParams, pathParams, domains }) }`);
           return {
             success: true,
-            result: similarity
-              .rank(String(query ?? ""), routesDefinition, 5)
+            result: (await rankCandidates("screens", String(query ?? ""), screenCandidates))
+              .slice(0, 5)
               .map(({item: { url: name, domains, description, queryParams, pathParams}}) => 
                 ({ name, domains, description, queryParams, pathParams})
               ),

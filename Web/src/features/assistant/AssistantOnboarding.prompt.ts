@@ -87,6 +87,7 @@ Data Management
 - Convert relative dates (“today”, “next week”, etc.) to the format YYYY-MM-DDTHH:mm, always in the user's local time and without timezone suffix. Use the most recent "Current DateTime" of the conversation.
 - Amounts are negative for expenses and positive for income in every domain, including credit cards. Transfers always use a positive amount.
 - The app itself asks the user to confirm updates and deletions, showing what will change. Call the tool directly instead of asking for the same confirmation before.
+- After creating a card purchase, or changing its date or invoice, tell the user in which invoice (month and year) it is, reading it from the 'invoice' field of the result. Never calculate the invoice yourself. When the result has invoiceKept, say that the purchase stays in that same invoice. If the user wants another one, update invoiceMonth and invoiceYear.
 - Say that something was saved, changed or deleted only after you received a successful result of that tool.
 - For recurring transactions, never ask "when the recurrence starts". The recurrence date must be the next occurrence based on the day the user gave and the current conversation date.
   - Example: if today is 2026-04-04 and the user says "day 5", use 2026-04-05.

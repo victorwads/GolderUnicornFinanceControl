@@ -11,6 +11,7 @@ import AssistantController, { MAX_STEPS_WITHOUT_USER, type QuestionKind } from "
 import { clearOpenRouterSessionCache, createOpenAIClient } from "./createOpenAIClient";
 import { MONTHLY_LIMIT_REACHED_MESSAGE } from "./costControl";
 import { getAssistantMessages } from "./assistantMessages";
+import { OpenRouterProvider } from "./services/openRouterProvider";
 import { createRepositories } from "./tools/testRepositories";
 
 type Call = [name: string, args: Record<string, unknown> | string];
@@ -38,11 +39,12 @@ function create(steps: Step[], ask: (message: string, kind: QuestionKind) => Pro
     };
   });
   vi.mocked(createOpenAIClient).mockResolvedValue({ chat: { completions: { create: completion } } } as any);
+  const provider = new OpenRouterProvider();
   const onNavigate = vi.fn();
   const onContextChanged = vi.fn((context: AiCallContext) => { lastContext = context; });
   const controller = new AssistantController(
     (message, kind) => { asked.push({ message, kind }); return ask(message, kind); },
-    vi.fn(), onNavigate, onContextChanged, vi.fn(), "gpt-5.4-mini", repos.asRepositories,
+    vi.fn(), onNavigate, onContextChanged, vi.fn(), "gpt-5.4-mini", repos.asRepositories, () => provider,
   );
   return { controller, sent, onNavigate, onContextChanged, completion };
 }
@@ -68,7 +70,7 @@ describe("confirmation", () => {
     const { controller, sent } = create([[rename], [finish]]);
     await controller.run("renomeia", "pt-BR");
     expect(asked).toEqual([{ kind: "confirm", message: expect.stringContaining("Nome: Conta A → Outra") }]);
-    expect(repos.accounts.getLocalById("acc1")?.name).toBe("Outra");
+    expect(repos.accounts.stored("acc1")?.name).toBe("Outra");
     expect(lastResult(sent[1])).toMatchObject({ success: true });
   });
 
@@ -77,6 +79,13 @@ describe("confirmation", () => {
     await controller.run("apaga", "pt-BR");
     expect(repos.accounts.delete).not.toHaveBeenCalled();
     expect(lastResult(sent[1])).toMatchObject({ success: false, errors: expect.stringContaining(`"${reply}"`) });
+  });
+
+  it.each([["sim", 1], ["não", 0]])("downloads the missing history only when the reply is %s", async (reply, downloads) => {
+    const { controller } = create([[["download_history", { domains: ["accountTransactions"] }]], [finish]], async () => reply);
+    await controller.run("procura", "pt-BR");
+    expect(asked[0].message).toContain("Posso baixar do servidor");
+    expect(repos.accountTransactions.walk).toHaveBeenCalledTimes(downloads);
   });
 
   it("creates without asking", async () => {
