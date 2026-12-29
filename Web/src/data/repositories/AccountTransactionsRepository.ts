@@ -1,7 +1,7 @@
 import RepositoryWithCrypt from './RepositoryWithCrypt';
 
 import { Collections } from "../firebase/Collections";
-import { AccountsRegistry as AccountTransaction } from '@models';
+import { AccountsRegistry as AccountTransaction, TransferTransaction } from '@models';
 
 export default class AccountTransactionsRepository extends RepositoryWithCrypt<AccountTransaction> {
   constructor() {
@@ -10,6 +10,11 @@ export default class AccountTransactionsRepository extends RepositoryWithCrypt<A
       `${Collections.Users}/{userId}/${Collections.AccountsRegistries}`,
        AccountTransaction,
       );
+  }
+
+  /** The two sides of a transfer only make sense together. */
+  protected override getAtomicKey(model: AccountTransaction): string | undefined {
+    return (model as Partial<TransferTransaction>).transfer?.transferId || undefined;
   }
 
   private _firstRegistryDate: Date = new Date();

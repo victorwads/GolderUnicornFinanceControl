@@ -4,6 +4,7 @@ type Map = { [key: string]: any };
 export type Hash = { buffer: ArrayBuffer; hex: string; }
 
 type EncryptorVersion = boolean | number | undefined;
+type Failures = { count: number };
   
 export default class Encryptor {
 
@@ -14,26 +15,43 @@ export default class Encryptor {
   private static ENCRYPTED_PREFIX = '$O';
 
   private secretKeys: Record<string, CryptoKey> = {};
-  private numberHandler: NumericEncryptor | null = null;
+  private numberHandlers: Record<string, NumericEncryptor> = {};
 
   async initWithPass(pass: string, version: EncryptorVersion = this.version) {
     if (!pass) throw new Error('A password is required for encryption.');
 
     const hash = await Encryptor.createHash(pass);
-    this.initWithHash(hash, version);
+    await this.initWithHash(hash, version);
   }
 
   async initWithHash(hash: Hash, version: EncryptorVersion = this.version) {
-    this.numberHandler = new NumericEncryptor(hash.hex);
-    this.secretKeys[String(version)] = await this.generateKey(hash.buffer);
+    const secretKey = await this.generateKey(hash.buffer);
+    this.numberHandlers[String(version)] = new NumericEncryptor(hash.hex);
+    this.secretKeys[String(version)] = secretKey;
   }
 
   async encrypt<T extends Map>(data: T, ignoreKeys: string[] = [], maxDepth?: number): Promise<T> {
     return this.encryptData(data, ignoreKeys, maxDepth);
   }
 
+  /**
+   * Values that cannot be decrypted are returned as they are stored. The result then
+   * keeps the `encrypted` mark, and encrypt() refuses objects that have it: otherwise
+   * the ciphertext would be encrypted again and the original lost.
+   */
   async decrypt<T extends {[key: string]: any}>(data: T, customValueDecoder: (value: any) => any = (v) => v): Promise<T> {
-    return await this.decryptData(data, customValueDecoder, data.encrypted);
+    const failures = { count: 0 };
+    const result = await this.decryptData(data, customValueDecoder, data.encrypted, failures);
+    if (failures.count > 0) result.encrypted = data.encrypted;
+    return result;
+  }
+
+  /** Numbers have no integrity check: only strings can prove that a key is the right one. */
+  async canDecrypt(value: string, version: EncryptorVersion = this.version): Promise<boolean> {
+    if (!value.startsWith(Encryptor.ENCRYPTED_PREFIX) || !this.secretKeys[String(version)]) return false;
+    const failures = { count: 0 };
+    await this.decryptData(value, (v) => v, version, failures);
+    return failures.count === 0;
   }
 
   private async encryptData(data: any, ignoreKeys: string[] = [], maxDepth?: number): Promise<any> {
@@ -52,11 +70,11 @@ export default class Encryptor {
     switch (typeof data) {
       case 'number':
       case 'boolean': 
-        return Number.isNaN(data) ? undefined : this.numberHandler?.encrypt(data);
+        return Number.isNaN(data) ? undefined : this.encryptNumber(data);
       case 'string':
         return Encryptor.ENCRYPTED_PREFIX + await this.encryptString(data);
       case 'object':
-        if (data instanceof Date) return this.numberHandler?.encrypt(data);
+        if (data instanceof Date) return this.encryptNumber(data);
         if (data.constructor !== Object) return data;
         if (data.encrypted === false) {
           // delete data.encrypted;
@@ -83,23 +101,26 @@ export default class Encryptor {
     throw new Error(`Invalid crypt value of type: ${typeof data}`);
   }
 
-  private async decryptData(data: any, customValueDecoder: (value: any) => any, version: EncryptorVersion): Promise<any> {
+  private async decryptData(data: any, customValueDecoder: (value: any) => any, version: EncryptorVersion, failures: Failures): Promise<any> {
     if(null === data) return null;
     if (Array.isArray(data)) {
-      return await Promise.all(data.map(item => this.decryptData(item, customValueDecoder, version)));
+      return await Promise.all(data.map(item => this.decryptData(item, customValueDecoder, version, failures)));
     }
 
     let result: any = data;
     switch (typeof data) {
       case 'boolean': break;
-      case 'number': result = this.numberHandler?.decrypt(data); break;
+      case 'number':
+        // Encrypted numbers are always integers: a fraction was written in plain text
+        if (Number.isInteger(data)) result = this.numberHandlers[String(version)]?.decrypt(data) ?? data;
+        break;
       case 'string':
         if (data.startsWith(Encryptor.ENCRYPTED_PREFIX))
-          result = await this.decryptString(data.substring(Encryptor.ENCRYPTED_PREFIX.length), version);
+          result = await this.decryptString(data.substring(Encryptor.ENCRYPTED_PREFIX.length), version, failures);
         break;
       case 'object':
         if (!Object.keys(this.secretKeys).includes(String(data.encrypted))) break;
-        result = await this.decryptObject(data, customValueDecoder, data.encrypted);
+        result = await this.decryptObject(data, customValueDecoder, data.encrypted, failures);
         break;
       default:
         throw new Error(`error decrypting value of type: ${typeof data}`);
@@ -108,16 +129,22 @@ export default class Encryptor {
     return customValueDecoder(result);
   }
 
-  private async decryptObject(data: any, customValueDecoder: (value: any) => any, version: EncryptorVersion): Promise<any> {
+  private async decryptObject(data: any, customValueDecoder: (value: any) => any, version: EncryptorVersion, failures: Failures): Promise<any> {
     const sourceData = {...data};
     const decryptedData: any = {};
     delete sourceData.encrypted;
     for (const key in sourceData) {
       decryptedData[key] = customValueDecoder(
-        await this.decryptData(sourceData[key], customValueDecoder, version)
+        await this.decryptData(sourceData[key], customValueDecoder, version, failures)
       );
     }
     return decryptedData;
+  }
+
+  private encryptNumber(value: number | boolean | Date): number {
+    const handler = this.numberHandlers[String(this.version)];
+    if (!handler) throw new Error('Secret key is not initialized for version: ' + this.version);
+    return handler.encrypt(value);
   }
 
   private async encryptString(value: string): Promise<string> {
@@ -135,7 +162,7 @@ export default class Encryptor {
     return `${ivBase64}:${encryptedBase64}`;
   }
 
-  private async decryptString(value: string, version: EncryptorVersion): Promise<string> {
+  private async decryptString(value: string, version: EncryptorVersion, failures: Failures): Promise<string> {
     const secretKey = this.secretKeys[String(version)];
     if (!secretKey) throw new Error('Secret key is not initialized for version: ' + this.version);
 
@@ -150,7 +177,8 @@ export default class Encryptor {
       return decoder.decode(decrypted);
     } catch(err) {
       console.error("Error decrypting string", err);
-      return value;
+      failures.count++;
+      return Encryptor.ENCRYPTED_PREFIX + value;
     }
   }
 
@@ -159,8 +187,6 @@ export default class Encryptor {
       'raw', hashBuffer, { name: 'AES-GCM' }, false, ['encrypt', 'decrypt']
     );
   }
-
-  private invalidKey = new Error('Secret key is not initialized.');
 
   public static hashFromHex(hexHash: string): Hash {
     const { buffer} = Uint8Array

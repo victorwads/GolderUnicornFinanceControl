@@ -5,6 +5,12 @@ import RepositoryWithCrypt from './RepositoryWithCrypt';
 import { Collections } from "../firebase/Collections";
 import { Month } from "@utils/FinancialMonthPeriod";
 
+/** Months since year 0, so that December 2026 comes before January 2027. */
+const monthIndex = ({ year, month }: WithInvoiceTime) => year * 12 + month - 1;
+
+/** Longest run of months filled without gaps. */
+const MAX_VIRTUAL_MONTHS = 240;
+
 export default class CreditCardInvoicesRepository extends RepositoryWithCrypt<CreditCardInvoice> {
   constructor() {
     super(
@@ -35,35 +41,27 @@ export default class CreditCardInvoicesRepository extends RepositoryWithCrypt<Cr
       .filter((invoice) => invoice.cardId === cardId)
       .sort((a, b) => a.year - b.year || a.month - b.month);
 
-    const lastSavedInvoiceTime = CreditCardInvoicesRepository.getLastInvoiceTime(invoices);
-    const lastRegistryInvoiceTime = CreditCardInvoicesRepository.getLastInvoiceTime(
-      creditCardsRegistries.getRegistriesByCard(cardId)
-    );
+    const registries = creditCardsRegistries.getRegistriesByCard(cardId);
+    if (registries.length === 0) return invoices;
 
-    if (lastSavedInvoiceTime.year === lastRegistryInvoiceTime.year &&
-      lastSavedInvoiceTime.month === lastRegistryInvoiceTime.month) {
-      return invoices;
-    }
+    const registryMonths = registries.map(monthIndex);
+    const last = Math.max(...registryMonths);
+    // Without saved invoices, starts at the oldest entry of the card
+    const first = invoices.length > 0
+      ? monthIndex(CreditCardInvoicesRepository.getLastInvoiceTime(invoices)) + 1
+      : Math.min(...registryMonths);
+
+    // A wrong year in one entry must not create an invoice for every month in between
+    const withEntries = last - first > MAX_VIRTUAL_MONTHS ? new Set(registryMonths) : null;
 
     const futureInvoices = [];
-    const currentInvoiceTime: WithInvoiceTime = {...lastSavedInvoiceTime};
-    while (currentInvoiceTime.year < lastRegistryInvoiceTime.year || (
-      currentInvoiceTime.year === lastRegistryInvoiceTime.year &&
-      currentInvoiceTime.month < lastRegistryInvoiceTime.month
-    )) {
-      if (currentInvoiceTime.month === 12) {
-        currentInvoiceTime.year++;
-        currentInvoiceTime.month = 1;
-      } else {
-        currentInvoiceTime.month++;
-      }
-      const invoice = new CreditCardInvoice(
-        '', cardId,
-        new Date(currentInvoiceTime.year, currentInvoiceTime.month - 1, 1),
-        currentInvoiceTime.year, currentInvoiceTime.month,
-        0,
-      );
-      futureInvoices.push(invoice);
+    for (let index = first; index <= last; index++) {
+      if (withEntries && !withEntries.has(index)) continue;
+      const year = Math.floor(index / 12);
+      const month = index % 12 + 1;
+      futureInvoices.push(new CreditCardInvoice(
+        '', cardId, new Date(year, month - 1, 1), year, month, 0,
+      ));
     }
 
     return [...invoices, ...futureInvoices];
@@ -71,7 +69,7 @@ export default class CreditCardInvoicesRepository extends RepositoryWithCrypt<Cr
 
   static getLastInvoiceTime(times: WithInvoiceTime[]): WithInvoiceTime {
     return times.reduce((acc, time) => {
-      if (time.year > acc.year || time.month > acc.month) {
+      if (monthIndex(time) > monthIndex(acc)) {
         return { year: time.year, month: time.month };
       }
       return acc;

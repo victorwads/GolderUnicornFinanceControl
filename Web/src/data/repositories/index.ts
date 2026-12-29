@@ -24,6 +24,7 @@ export { default as AiCallsRepository } from './AiCallsRepository';
 export { default as CryptoPassRepository } from './CryptoPassRepository';
 export { default as RepositoryWithCrypt } from './RepositoryWithCrypt';
 export { default as BaseRepository } from './BaseRepository';
+export type { WriteState } from './BaseRepository';
 
 export class Repositories {
   constructor(
@@ -82,10 +83,11 @@ export async function resetRepositories(uid: string, secretHash?: Hash | null): 
   const encryptor = new Encryptor(CryptoPassRepository.ENCRYPTION_VERSION);
   repositorieInstances = { uid, instances, encryptor };
 
+  // Documents older than the password use a key made from the uid (version `true`).
+  // It is always loaded, so an interrupted migration can still read them.
+  await encryptor.initWithPass(uid, true);
   if(secretHash)
     await encryptor.initWithHash(secretHash);
-  else
-    await encryptor.initWithPass(uid, true);
 
   resetWaiter.done();
 

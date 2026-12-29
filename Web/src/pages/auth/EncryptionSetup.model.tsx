@@ -26,7 +26,10 @@ export function useEncryptionSetupModel({
   const [confirmPassword, setConfirmPassword] = useState(initPassword);
   const [error, setError] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
-  const [step, setStep] = useState<"password" | "backup">("password");
+  const [step, setStep] = useState<"password" | "backup">(() =>
+    // The page was reloaded after creating the password and before downloading the key
+    CryptoPassRepository.isAvailable(user.id) && CryptoPassRepository.isBackupPending(user.id) ? "backup" : "password"
+  );
   const [keyDownloaded, setKeyDownloaded] = useState(false);
 
   const handleSubmit = async (event: React.FormEvent) => {

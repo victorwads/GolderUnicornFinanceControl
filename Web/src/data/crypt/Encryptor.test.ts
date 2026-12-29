@@ -1,5 +1,6 @@
 import { TextEncoder, TextDecoder } from 'util';
 import crypto from 'crypto';
+import { beforeAll, describe, expect, test, vi } from 'vitest';
 
 import Encryptor from './Encryptor';
 Object.assign(globalThis, { TextDecoder, TextEncoder });
@@ -89,6 +90,38 @@ describe('FirebaseEncryptor', () => {
 
         expect(decryptedObject.day).toBeInstanceOf(Date);
         expect(decryptedObject.info.now).toBeInstanceOf(Date);
+    });
+
+    test('decrypts numbers with the key of the version that wrote them', async () => {
+        const legacy = new Encryptor(true);
+        await legacy.initWithPass('uid');
+        const original = { value: 100.5, day: new Date(0), name: 'a' };
+        const stored = await legacy.encrypt(original);
+
+        const current = new Encryptor(1);
+        await current.initWithPass('uid', true);
+        await current.initWithPass('password');
+
+        expect(await current.decrypt(stored)).toEqual(original);
+    });
+
+    test('keeps the mark and the ciphertext when the key is wrong, and refuses to encrypt it again', async () => {
+        vi.spyOn(console, 'error').mockImplementation(() => {});
+        const stored = await encryptor.encrypt({ name: 'John', age: 30 });
+        const wrong = new Encryptor();
+        await wrong.initWithPass('wrong');
+
+        const result: any = await wrong.decrypt(stored);
+        expect(result.name).toBe(stored.name);
+        expect(result.encrypted).toBe(true);
+        await expect(wrong.encrypt(result)).rejects.toThrow('reserved key');
+        vi.restoreAllMocks();
+    });
+
+    test('is ready as soon as initWithPass resolves', async () => {
+        const fresh = new Encryptor();
+        await fresh.initWithPass('p');
+        await expect(fresh.encrypt({ name: 'a' })).resolves.toHaveProperty('name');
     });
 
 });

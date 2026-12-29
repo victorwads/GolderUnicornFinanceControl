@@ -3,7 +3,7 @@ import { useEffect, useState, useCallback } from 'react';
 import { getAuth, onAuthStateChanged, User as FirebaseUser } from 'firebase/auth';
 import { RouterProvider } from 'react-router-dom';
 
-import getRepositories, {
+import {
   clearRepositories, CryptoPassRepository, getCurrentRepositoryUserId, resetRepositories,
   User
 } from '@repositories';
@@ -17,28 +17,56 @@ import { Progress } from './data/crypt/progress';
 import { FloatingProgress } from '@componentsDeprecated/progress/FloatingProgress';
 import AppLoading from '@layouts/core/AppLoading';
 
-let userID = getCurrentRepositoryUserId();
+let startedUserId: string | null = null;
 let callBack: (needPass: boolean, dbUser: User | null) => void = () => {};
 let progressCallback: (progress: Progress | null) => void = () => {};
 
 async function initUser(currentUser: FirebaseUser) {
-    if (currentUser.uid !== userID) {
-      userID = currentUser.uid;
-      const passRepository = new CryptoPassRepository(currentUser.uid, progress => progressCallback(progress));
-      const savedHash = await passRepository.getHash();
+  const { uid } = currentUser;
+  if (uid === startedUserId) return;
+  startedUserId = uid;
 
-      const repos = await resetRepositories(currentUser.uid, savedHash);
-      resetServices(currentUser.uid, repos);
-
-      const user = await getRepositories().user.getUserData();
-      callBack(!savedHash, user);
-
-      if(savedHash) {
-        if(!user.fullyMigrated) {
-          passRepository.updateEncryption(savedHash)
+  const passRepository = new CryptoPassRepository(uid, progress => progressCallback(progress));
+  // The account may be closed or changed while this waits for the network
+  const isCurrent = () => startedUserId === uid;
+  let savedHash = await passRepository.getHash();
+  let needsMigration = false;
+  if (savedHash) {
+    try {
+      const { status, fullyMigrated } = await passRepository.checkHash(savedHash);
+      if (!isCurrent()) return;
+      if (status === 'valid') {
+        passRepository.rememberHash(savedHash);
+        needsMigration = !fullyMigrated;
+      } else {
+        // Never start with a key that is not the one of this account
+        passRepository.forgetHash();
+        savedHash = null;
+        if (getCurrentRepositoryUserId() === uid) {
+          window.location.reload();
+          return;
         }
       }
+    } catch (error) {
+      console.error('Could not verify the saved encryption key', error);
     }
+  }
+
+  if (!isCurrent()) return;
+  const repos = await resetRepositories(uid, savedHash);
+  resetServices(uid, repos);
+
+  const user = await repos.user.getUserData().catch((error) => {
+    console.error('Could not load the user data', error);
+    return null;
+  });
+  if (!isCurrent()) return;
+  callBack(!savedHash, user);
+
+  if (savedHash && needsMigration) {
+    passRepository.updateEncryption(savedHash)
+      .catch(error => console.error('Encryption migration interrupted', error));
+  }
 }
 
 function App() {
@@ -47,10 +75,13 @@ function App() {
   const [firebaseUser, setFirebaseUser] = useState(() => getCurrentUser())
   const [dbUser, setDbUser] = useState<User | null>(null)
   const [needPass, setNeedPass] = useState(() => !CryptoPassRepository.isAvailable(firebaseUser?.uid));
+  // Survives a reload: the key file has to be downloaded once after creating the password
+  const [needBackup, setNeedBackup] = useState(() => CryptoPassRepository.isBackupPending(firebaseUser?.uid));
 
   callBack = (needPass, dbUser) => {
     setNeedPass(needPass);
     setDbUser(dbUser);
+    setNeedBackup(CryptoPassRepository.isBackupPending(dbUser?.id));
   }
   progressCallback = (progress) => {
     setProgress(progress);
@@ -62,7 +93,7 @@ function App() {
       if (currentUser) {
         initUser(currentUser);
       } else {
-        userID = null;
+        startedUserId = null;
         callBack(true, null);
         clearRepositories();
         clearServices();
@@ -73,16 +104,21 @@ function App() {
     })
   }, [initUser])
 
-  if (firebaseUser && needPass && (CryptoPassRepository.hasToken(firebaseUser.uid) || !dbUser))
+  if (firebaseUser && (needPass || needBackup) && !dbUser)
     return <AppLoading />;
+
+  const onEncryptionCompleted = () => {
+    setNeedBackup(CryptoPassRepository.isBackupPending(firebaseUser?.uid));
+    setNeedPass(false);
+  };
 
   return <>
     <FloatingProgress progress={progress} />
-    {firebaseUser && needPass
+    {firebaseUser && dbUser && (needPass || needBackup)
       ? (
-        dbUser?.privateHash
-          ? <EncryptionUnlockPage user={dbUser} onProgress={setProgress} onCompleted={() => setNeedPass(false)} />
-          : <EncryptionSetupPage user={dbUser || (() => { throw new Error("DB User is null") })()} onProgress={setProgress} onCompleted={() => setNeedPass(false)} />
+        needPass && dbUser.privateHash
+          ? <EncryptionUnlockPage user={dbUser} onProgress={setProgress} onCompleted={onEncryptionCompleted} />
+          : <EncryptionSetupPage user={dbUser} onProgress={setProgress} onCompleted={onEncryptionCompleted} />
       )
       : <RouterProvider router={firebaseUser ? privateRouter : publicRouter} />
     }

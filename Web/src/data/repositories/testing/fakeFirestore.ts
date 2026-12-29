@@ -1,0 +1,226 @@
+import { Timestamp } from "firebase/firestore";
+
+/**
+ * Small in-memory Firestore for the repository tests: one server, one local cache and
+ * writes that can be held (offline) or refused. Use with vi.mock("firebase/firestore").
+ */
+type Data = Record<string, any>;
+type Condition = { match: (data: Data) => boolean; order?: string; limit?: number };
+type Ref = { kind: "collection" | "query"; path: string; conditions: Condition[] };
+type DocRef = { kind: "doc"; id: string; path: string };
+
+const parentOf = (path: string) => path.slice(0, path.lastIndexOf("/"));
+const idOf = (path: string) => path.slice(path.lastIndexOf("/") + 1);
+
+/** Same as Firestore: Dates become Timestamps, undefined is refused. */
+function store(value: any): any {
+  if (value === undefined) throw new Error("Unsupported field value: undefined");
+  if (value instanceof Date) return Timestamp.fromDate(value);
+  if (Array.isArray(value)) return value.map(store);
+  if (value && value.constructor === Object)
+    return Object.fromEntries(Object.entries(value).map(([k, v]) => [k, store(v)]));
+  return value;
+}
+
+/** Firestore ranges and equality only match values of the same type. */
+function compare(actual: any, expected: any): number | null {
+  const a = actual instanceof Timestamp ? "timestamp" : typeof actual;
+  const b = expected instanceof Timestamp ? "timestamp" : typeof expected;
+  if (a !== b) return null;
+  if (a === "timestamp") return actual.toMillis() - expected.toMillis();
+  return actual < expected ? -1 : actual > expected ? 1 : 0;
+}
+
+export class FakeFirestore {
+  server = new Map<string, Data>();
+  local = new Map<string, Data>();
+  online = true;
+  /** Set to make the server refuse writes. */
+  writeError: Error | null = null;
+  readError: Error | null = null;
+  /** Documents sent by the server to getDocs(), per call. */
+  serverReads: number[] = [];
+  countQueries = 0;
+  /** Number of operations of each committed batch. */
+  batches: number[] = [];
+  private pending: { ops: [string, Data | null][]; undo: Map<string, Data | undefined>; resolve: () => void; reject: (e: Error) => void }[] = [];
+  private listeners = new Set<{ ref: Ref; next: (snap: any) => void; known: Map<string, Data> }>();
+  private nextId = 0;
+
+  /** A change made by another device. */
+  remoteSet(path: string, data: Data) { this.server.set(path, store(data)); }
+  remoteDelete(path: string) { this.server.delete(path); }
+
+  goOnline() {
+    this.online = true;
+    const queue = this.pending;
+    this.pending = [];
+    queue.forEach((write) => this.deliver(write));
+  }
+
+  /** Sends to the listeners what changed on the server. */
+  push() {
+    for (const listener of this.listeners) {
+      this.pull(listener.ref);
+      const now = new Map(this.select(this.local, listener.ref));
+      const changes: any[] = [];
+      now.forEach((data, path) => {
+        if (listener.known.get(path) !== data)
+          changes.push({ type: listener.known.has(path) ? "modified" : "added", doc: this.docSnap(path, data) });
+      });
+      listener.known.forEach((data, path) => {
+        if (!now.has(path)) changes.push({ type: "removed", doc: this.docSnap(path, data) });
+      });
+      listener.known = now;
+      listener.next({ docChanges: () => changes, metadata: { fromCache: false } });
+    }
+  }
+
+  private isPending(path: string) {
+    return this.pending.some((write) => write.ops.some(([p]) => p === path));
+  }
+
+  private docSnap(path: string, data: Data | undefined, fromCache = false) {
+    return {
+      id: idOf(path), ref: { kind: "doc", id: idOf(path), path },
+      exists: () => data !== undefined,
+      data: () => data && store(data),
+      metadata: { fromCache, hasPendingWrites: this.isPending(path) },
+    };
+  }
+
+  private select(source: Map<string, Data>, ref: Ref) {
+    const found = [...source].filter(([path, data]) =>
+      parentOf(path) === ref.path && ref.conditions.every((c) => c.match(data)));
+    const order = ref.conditions.find((c) => c.order)?.order;
+    // Between types, Firestore puts numbers before timestamps
+    const rank = (value: any) => [value instanceof Timestamp ? 1 : 0, Number(value instanceof Timestamp ? value.toMillis() : value)];
+    if (order) found.sort(([, a], [, b]) => {
+      const [x, y] = [rank(a[order]), rank(b[order])];
+      return y[0] - x[0] || y[1] - x[1];
+    });
+    return found.slice(0, ref.conditions.find((c) => c.limit)?.limit);
+  }
+
+  private snapshot(ref: Ref, fromCache: boolean) {
+    const docs = this.select(this.local, ref).map(([path, data]) => this.docSnap(path, data, fromCache));
+    return { docs, size: docs.length, empty: docs.length === 0, metadata: { fromCache } };
+  }
+
+  /** Server result into the local cache, keeping pending writes. */
+  private pull(ref: Ref): number {
+    const found = this.select(this.server, ref);
+    const paths = new Set(found.map(([path]) => path));
+    found.forEach(([path, data]) => { if (!this.isPending(path)) this.local.set(path, data); });
+    this.select(this.local, ref).forEach(([path]) => {
+      if (!paths.has(path) && !this.isPending(path)) this.local.delete(path);
+    });
+    return found.length;
+  }
+
+  private deliver(write: (typeof this.pending)[number]) {
+    if (this.writeError) {
+      write.undo.forEach((data, path) => data ? this.local.set(path, data) : this.local.delete(path));
+      write.reject(this.writeError);
+      return;
+    }
+    write.ops.forEach(([path]) => {
+      const data = this.local.get(path);
+      if (data) this.server.set(path, data);
+      else this.server.delete(path);
+    });
+    write.resolve();
+  }
+
+  private write(ops: [string, Data | null, boolean][]): Promise<void> {
+    const undo = new Map<string, Data | undefined>();
+    const applied: [string, Data | null][] = ops.map(([path, data, merge]) => {
+      if (!undo.has(path)) undo.set(path, this.local.get(path));
+      const base = merge ? this.local.get(path) ?? this.server.get(path) ?? {} : {};
+      const next = data && { ...base, ...store(data) };
+      if (next) this.local.set(path, next);
+      else this.local.delete(path);
+      return [path, next];
+    });
+    return new Promise((resolve, reject) => {
+      const write = { ops: applied, undo, resolve, reject };
+      if (this.online) this.deliver(write);
+      else this.pending.push(write);
+    });
+  }
+
+  /** Replacement for the functions of the "firebase/firestore" module. */
+  readonly api = {
+    getFirestore: () => ({}),
+    collection: (_db: unknown, path: string): Ref => ({ kind: "collection", path, conditions: [] }),
+    doc: (parent: any, ...path: string[]): DocRef => {
+      if (path.length > 0 && path.some((p) => !p)) throw new Error("Function doc() cannot be called with an empty path.");
+      const id = path.length ? path.join("/") : `auto-${++this.nextId}`;
+      const full = parent?.path ? `${parent.path}/${id}` : id;
+      return { kind: "doc", id: idOf(full), path: full };
+    },
+    where: (field: string, op: string, value: any): Condition => ({
+      match: (data) => {
+        const test = (expected: any) => compare(data[field], store(expected));
+        if (data[field] === undefined) return false;
+        if (op === "in") return value.some((v: any) => test(v) === 0);
+        const result = test(value);
+        if (result === null) return false;
+        if (op === "==") return result === 0;
+        if (op === ">") return result > 0;
+        throw new Error(`Operator not supported by the fake: ${op}`);
+      },
+    }),
+    or: (...conditions: Condition[]): Condition => ({ match: (data) => conditions.some((c) => c.match(data)) }),
+    /** Always descending. */
+    orderBy: (field: string): Condition => ({ match: (data) => data[field] !== undefined, order: field }),
+    limit: (limit: number): Condition => ({ match: () => true, limit }),
+    addDoc: async (ref: Ref, data: Data) => {
+      const created = this.api.doc(ref);
+      await this.write([[created.path, data, false]]);
+      return created;
+    },
+    query: (ref: Ref, ...conditions: Condition[]): Ref =>
+      ({ kind: "query", path: ref.path, conditions: [...ref.conditions, ...conditions] }),
+    getDocs: async (ref: Ref) => {
+      if (this.readError) throw this.readError;
+      if (!this.online) return this.snapshot(ref, true);
+      this.serverReads.push(this.pull(ref));
+      return this.snapshot(ref, false);
+    },
+    getDocsFromCache: async (ref: Ref) => this.snapshot(ref, true),
+    getDoc: async (ref: DocRef) => {
+      if (this.readError) throw this.readError;
+      if (this.online && !this.isPending(ref.path)) {
+        const data = this.server.get(ref.path);
+        if (data) this.local.set(ref.path, data); else this.local.delete(ref.path);
+      }
+      return this.docSnap(ref.path, this.local.get(ref.path), !this.online);
+    },
+    getDocFromCache: async (ref: DocRef) => this.docSnap(ref.path, this.local.get(ref.path), true),
+    getCountFromServer: async (ref: Ref) => {
+      this.countQueries++;
+      const count = this.select(this.server, ref).length;
+      return { data: () => ({ count }) };
+    },
+    setDoc: async (ref: DocRef, data: Data, options: { merge?: boolean } = {}) =>
+      this.write([[ref.path, data, Boolean(options.merge)]]),
+    deleteDoc: async (ref: DocRef) => this.write([[ref.path, null, false]]),
+    writeBatch: () => {
+      const ops: [string, Data | null, boolean][] = [];
+      return {
+        set: (ref: DocRef, data: Data, options: { merge?: boolean } = {}) => { ops.push([ref.path, data, Boolean(options.merge)]); },
+        delete: (ref: DocRef) => { ops.push([ref.path, null, false]); },
+        commit: async () => {
+          this.batches.push(ops.length);
+          return this.write(ops);
+        },
+      };
+    },
+    onSnapshot: (ref: Ref, next: (snap: any) => void) => {
+      const listener = { ref, next, known: new Map<string, Data>() };
+      this.listeners.add(listener);
+      return () => { this.listeners.delete(listener); };
+    },
+  };
+}
