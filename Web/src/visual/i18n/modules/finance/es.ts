@@ -311,6 +311,7 @@ const es: FinanceModuleTranslation = {
   },
   categoryTree: {
     hasChildren: "Esta categoría tiene subcategorías, así que no puede convertirse en subcategoría.",
+    internal: "La aplicación usa esta categoría y no se puede modificar.",
     expand: name => `Mostrar subcategorías de ${name}`,
     collapse: name => `Ocultar subcategorías de ${name}`,
   },

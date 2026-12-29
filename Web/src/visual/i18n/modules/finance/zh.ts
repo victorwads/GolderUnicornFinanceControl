@@ -311,6 +311,7 @@ const zh: FinanceModuleTranslation = {
   },
   categoryTree: {
     hasChildren: "该类别有子类别,因此不能变为子类别。",
+    internal: "应用正在使用此类别,无法修改。",
     expand: name => `显示子类别: ${name}`,
     collapse: name => `隐藏子类别: ${name}`,
   },

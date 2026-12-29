@@ -311,6 +311,7 @@ const ptBR: FinanceModuleTranslation = {
   },
   categoryTree: {
     hasChildren: "Esta categoria tem subcategorias, então não pode virar subcategoria.",
+    internal: "Esta categoria é usada pelo aplicativo e não pode ser alterada.",
     expand: name => `Mostrar subcategorias de ${name}`,
     collapse: name => `Ocultar subcategorias de ${name}`,
   },

@@ -111,18 +111,20 @@ export default function CategoriesList({
                       <PencilLine className="mr-2 h-4 w-4" />
                       {Lang.commons.edit}
                     </Button>
-                    <Button
-                      variant="secondary"
-                      size="sm"
-                      className="shrink-0"
-                      onClick={(event) => {
-                        event.stopPropagation();
-                        navigate(new ToCreateCategoryRoute(category.id));
-                      }}
-                    >
-                      <Plus className="mr-1 h-4 w-4" />
-                      {Lang.commons.add}
-                    </Button>
+                    {!category.isInternal && (
+                      <Button
+                        variant="secondary"
+                        size="sm"
+                        className="shrink-0"
+                        onClick={(event) => {
+                          event.stopPropagation();
+                          navigate(new ToCreateCategoryRoute(category.id));
+                        }}
+                      >
+                        <Plus className="mr-1 h-4 w-4" />
+                        {Lang.commons.add}
+                      </Button>
+                    )}
                     {category.children.length > 0 && (
                       <Button
                         type="button"
@@ -191,6 +193,8 @@ export interface Category {
   icon: LucideIcon;
   color: string;
   parentId?: string;
+  /** A category of the app, which takes no subcategories. */
+  isInternal?: boolean;
 }
 
 export interface CategoryTreeNode extends Category {

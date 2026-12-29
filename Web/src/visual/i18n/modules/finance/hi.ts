@@ -311,6 +311,7 @@ const hi: FinanceModuleTranslation = {
   },
   categoryTree: {
     hasChildren: "इस श्रेणी की उप-श्रेणियाँ हैं, इसलिए यह उप-श्रेणी नहीं बन सकती।",
+    internal: "ऐप इस श्रेणी का उपयोग करता है, इसे बदला नहीं जा सकता।",
     expand: name => `उप-श्रेणियाँ दिखाएँ: ${name}`,
     collapse: name => `उप-श्रेणियाँ छिपाएँ: ${name}`,
   },

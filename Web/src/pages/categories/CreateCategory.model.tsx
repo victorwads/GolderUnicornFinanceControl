@@ -4,7 +4,7 @@ import { useNavigate, useParams, useSearchParams } from "react-router-dom";
 
 import { SelectListOption } from "@components/ui/select-list";
 import { useDeleteRecord } from "@features/record-deletion";
-import { Category } from "@models";
+import { Category, INTERNAL_CATEGORY_IDS } from "@models";
 import { useFormSubmit } from "@pages/transactions/useFormSubmit";
 import getRepositories, { waitUntilReady } from "@repositories";
 import {
@@ -18,7 +18,8 @@ function buildCategoryOptions(currentCategoryId?: string): SelectListOption[] {
   return getRepositories()
     .categories
     .getAllRoots()
-    .filter((category) => category.id !== currentCategoryId)
+    // Nothing is filed under the categories the app gives to its own entries
+    .filter((category) => category.id !== currentCategoryId && !INTERNAL_CATEGORY_IDS.includes(category.id))
     .map((category) => ({
       label: category.name,
       value: category.id,
@@ -32,6 +33,8 @@ export function useCreateCategoryModel(): CreateCategoryViewModel {
   const { id } = useParams<{ id?: string }>();
   const [searchParams] = useSearchParams();
   const isEdit = !!id;
+  /** Used by the app for transfers and card invoices: shown, never changed. */
+  const isInternal = !!id && INTERNAL_CATEGORY_IDS.includes(id);
   const [categories, setCategories] = useState<SelectListOption[]>([]);
   const [hasChildren, setHasChildren] = useState(false);
 
@@ -53,7 +56,8 @@ export function useCreateCategoryModel(): CreateCategoryViewModel {
 
       const repositories = getRepositories();
       const existingCategory = id ? repositories.categories.getLocalById(id) : undefined;
-      const selectedParentCategoryId = searchParams.get("parentCategory") || "";
+      const askedParent = searchParams.get("parentCategory") || "";
+      const selectedParentCategoryId = INTERNAL_CATEGORY_IDS.includes(askedParent) ? "" : askedParent;
       if (id && (!existingCategory || existingCategory._deletedAt)) {
         router("/categories", { replace: true });
         return;
@@ -94,6 +98,8 @@ export function useCreateCategoryModel(): CreateCategoryViewModel {
   const deletion = useDeleteRecord("category", id, () => router("/categories"));
 
   const onSubmit = useFormSubmit(async (data: CategoryForm) => {
+    if (isInternal) return false;
+
     const name = data.name.trim();
     if (!name) {
       window.alert(Lang.commons.fillAllFields);
@@ -137,6 +143,7 @@ export function useCreateCategoryModel(): CreateCategoryViewModel {
     onSubmit,
     categories,
     hasChildren,
+    isInternal,
     deletion,
   };
 }

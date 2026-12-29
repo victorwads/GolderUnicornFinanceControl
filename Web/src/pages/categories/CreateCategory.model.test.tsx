@@ -39,6 +39,20 @@ it("does not let a category with subcategories become one", async () => {
   await waitFor(() => expect(result.current.hasChildren).toBe(true));
 });
 
+it("changes nothing of a category that the app uses, nor nests under it", async () => {
+  const invoice = new Category("fatura", "Fatura Cartão de Crédito");
+  store.categories.getLocalById = () => invoice;
+  store.categories.getAllRoots = () => [{ ...invoice, children: [] }, { ...home, children: [rent] }];
+  const result = open("fatura");
+  await waitFor(() => expect(result.current.watch("name")).toBe(invoice.name));
+  expect(result.current.isInternal).toBe(true);
+  await act(async () => result.current.onSubmit(form));
+  expect(set).not.toHaveBeenCalled();
+
+  const other = open("home");
+  await waitFor(() => expect(other.current.categories.map(({ value }) => value)).toEqual([]));
+});
+
 it("saves nothing over a category that was deleted", async () => {
   const result = open("gone");
   await act(async () => result.current?.onSubmit(form));

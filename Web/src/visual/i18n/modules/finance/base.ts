@@ -311,6 +311,7 @@ export default interface FinanceModuleTranslation extends Translation {
   };
   categoryTree: {
     hasChildren: string;
+    internal: string;
     expand: (name: string) => string;
     collapse: (name: string) => string;
   };

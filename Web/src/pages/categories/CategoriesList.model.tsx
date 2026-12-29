@@ -3,7 +3,7 @@ import { useNavigate, useParams } from "react-router-dom";
 import { type LucideIcon } from "lucide-react";
 
 import getRepositories, { waitUntilReady } from "@repositories";
-import { Category as CategoryModel, RootCategory } from "@models";
+import { Category as CategoryModel, INTERNAL_CATEGORY_IDS, RootCategory } from "@models";
 import Icon, { getIconByCaseInsensitiveName } from "@components/Icons";
 import {
   Category,
@@ -35,6 +35,7 @@ function toVisualCategory(category: CategoryModel): Category {
     icon: makeCategoryIcon(iconName),
     color,
     parentId: category.parentId,
+    isInternal: INTERNAL_CATEGORY_IDS.includes(category.id),
   };
 }
 

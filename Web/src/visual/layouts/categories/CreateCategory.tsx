@@ -22,6 +22,7 @@ export default function CreateCategory({
     deletion,
     categories,
     hasChildren,
+    isInternal,
   }
 }: {
   model: CreateCategoryViewModel
@@ -40,6 +41,10 @@ export default function CreateCategory({
       </header>
 
       <form onSubmit={handleSubmit(onSubmit)} className={cn("space-y-6 p-4", isLandscapeLayout ? "mx-auto max-w-3xl pb-28" : "")}>
+        {isInternal && (
+          <p className="rounded-lg border border-border bg-muted/50 p-4 text-sm" role="status">{Lang.categoryTree.internal}</p>
+        )}
+        <fieldset className="space-y-6" disabled={isInternal}>
         <DescriptionField label={Lang.categories.categoryName}>
           <Input {...register("name")} placeholder="Ex: Restaurantes" />
         </DescriptionField>
@@ -78,7 +83,8 @@ export default function CreateCategory({
             />
           )}
         </DescriptionField>
-      
+        </fieldset>
+
         <DeleteRecord model={deletion} />
       </form>
 
@@ -97,6 +103,7 @@ export default function CreateCategory({
           </Button>
           <Button 
             type="submit" 
+            disabled={isInternal}
             className="flex-1"
             onClick={handleSubmit(onSubmit)}
           >
@@ -133,4 +140,6 @@ export interface CreateCategoryViewModel {
   categories: SelectListOption[];
   /** A category with subcategories cannot become one. */
   hasChildren: boolean;
+  /** A category of the app, which cannot be changed. */
+  isInternal: boolean;
 }
