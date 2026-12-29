@@ -322,12 +322,13 @@ export function useTimelineImportModel(): TimelineImportViewModel {
               ...matched,
               category: categoriesById.get(matched.categoryId || "") || "Sem categoria",
               dateLabel: matched.date.toLocaleString(CurrentLangInfo.short),
-              type: matched.value >= 0 ? "income" as const : "expense" as const,
+              // In a card a purchase is saved as positive, and a refund as negative
+              type: (matched.value >= 0) === isCredit ? "expense" as const : "income" as const,
             }
           : undefined,
       };
     });
-  }, [accountOptions, cards, state.transactions, state.importType, state.selectedAccountId, state.selectedCardId, kinds, selectedIds, state.duplicateHints, categoriesById]);
+  }, [accountOptions, cards, state.transactions, state.importType, state.selectedAccountId, state.selectedCardId, kinds, selectedIds, isCredit, state.duplicateHints, categoriesById]);
 
   const sumSelected = (type: "income" | "expense") => previewItems
     .filter((item) => item.selected && item.type === type)

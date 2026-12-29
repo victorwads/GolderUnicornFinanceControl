@@ -190,10 +190,15 @@ const SelectList = React.forwardRef<HTMLButtonElement, SelectListProps>(
             <ChevronDown className="ml-2 h-4 w-4 shrink-0 opacity-50" />
           </Button>
         </PopoverTrigger>
-        <PopoverContent className="w-[var(--radix-popover-trigger-width)] max-h-[24rem] overflow-hidden p-0" align="start">
-          <Command className="max-h-[24rem]" filter={filterByLabel}>
+        {/* On a short screen only what fits beside the trigger: the list scrolls inside it */}
+        <PopoverContent
+          className="flex w-[var(--radix-popover-trigger-width)] max-h-[min(24rem,var(--radix-popover-content-available-height))] flex-col overflow-hidden p-0"
+          align="start"
+          collisionPadding={8}
+        >
+          <Command className="h-auto min-h-0" filter={filterByLabel}>
             <CommandInput placeholder={`${Lang.commons.search}...`} />
-            <CommandList className="max-h-[calc(24rem-2.75rem)]">
+            <CommandList className="max-h-none min-h-0 flex-1">
               <CommandEmpty>{Lang.commons.noResults}</CommandEmpty>
               <CommandGroup>
                 {renderOptions(options)}

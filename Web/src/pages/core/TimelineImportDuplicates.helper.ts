@@ -25,7 +25,9 @@ interface Candidate {
   id?: string;
   categoryId?: string;
   tags?: string[];
+  /** Without the sign, to compare. */
   value: number;
+  savedValue: number;
   description: string;
   normalizedDescription: string;
   date: Date;
@@ -72,6 +74,7 @@ function toCandidate(registry: AccountsRegistry | CreditCardRegistry): Candidate
     categoryId: registry.categoryId,
     tags: registry.tags,
     value: normalizeValue(registry.value),
+    savedValue: registry.value,
     description: registry.description,
     normalizedDescription: normalizeText(registry.description),
     date: registry.date,
@@ -109,7 +112,7 @@ export function analyzeOfxDuplicates(
         matched: {
           id: exactMatch.id,
           description: exactMatch.description,
-          value: exactMatch.value,
+          value: exactMatch.savedValue,
           date: exactMatch.date,
           categoryId: exactMatch.categoryId,
           tags: exactMatch.tags,
@@ -130,7 +133,7 @@ export function analyzeOfxDuplicates(
         matched: {
           id: sameValueSameHour.id,
           description: sameValueSameHour.description,
-          value: sameValueSameHour.value,
+          value: sameValueSameHour.savedValue,
           date: sameValueSameHour.date,
           categoryId: sameValueSameHour.categoryId,
           tags: sameValueSameHour.tags,
@@ -151,7 +154,7 @@ export function analyzeOfxDuplicates(
         matched: {
           id: sameValueWithinOneHour.id,
           description: sameValueWithinOneHour.description,
-          value: sameValueWithinOneHour.value,
+          value: sameValueWithinOneHour.savedValue,
           date: sameValueWithinOneHour.date,
           categoryId: sameValueWithinOneHour.categoryId,
           tags: sameValueWithinOneHour.tags,
@@ -172,7 +175,7 @@ export function analyzeOfxDuplicates(
         matched: {
           id: sameValueNearDate.id,
           description: sameValueNearDate.description,
-          value: sameValueNearDate.value,
+          value: sameValueNearDate.savedValue,
           date: sameValueNearDate.date,
           categoryId: sameValueNearDate.categoryId,
           tags: sameValueNearDate.tags,

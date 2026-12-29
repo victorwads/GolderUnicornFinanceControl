@@ -1,4 +1,4 @@
-import { act, render, renderHook, screen, waitFor } from "@testing-library/react";
+import { act, fireEvent, render, renderHook, screen, waitFor } from "@testing-library/react";
 import type { ReactNode } from "react";
 import { MemoryRouter } from "react-router-dom";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -201,6 +201,30 @@ describe("credits in the file of a card", () => {
     expect(importButton().disabled).toBe(true);
     unmount();
   });
+
+  // Already imported, or only with the same value on the same day
+  it.each([["recognized", lines], ["similar", lines.map(({ fitId, ...line }) => ({ ...line, memo: `${line.memo} 2` }))]])(
+    "shows what already exists with the sign of the line of the file (%s)", async (_, file) => {
+      for (const [path, indexes, signs] of [
+        ["/timeline/import?card=card", [0, 2], ["-", "+"]],
+        ["/timeline/import?account=acc", [0, 1, 2], ["-", "+", "+"]],
+      ] as const) {
+        const first = await open(lines, path);
+        if (path.includes("card")) act(() => first.result.current.togglePreviewItem(first.result.current.previewItems[2].id));
+        await importNow(first.result);
+        first.unmount();
+
+        const { result, unmount } = await open(indexes.map((index) => file[index]), path);
+        await waitFor(() => expect(result.current.previewItems.every(({ duplicateState }) => duplicateState === "blocked")).toBe(true));
+        const view = render(<TimelineImport model={result.current} />);
+        view.container.querySelectorAll("button.mt-3").forEach((button) => fireEvent.click(button));
+        const shown = screen.getAllByText(/^[+-] /).map(({ textContent }) => textContent![0]);
+        expect(shown).toEqual(signs.flatMap((sign) => [sign, sign]));
+        view.unmount();
+        unmount();
+      }
+    },
+  );
 
   it("keeps the signs of a bank account", async () => {
     const { result, unmount } = await open(lines, "/timeline/import?account=acc");

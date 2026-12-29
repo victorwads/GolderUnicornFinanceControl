@@ -209,7 +209,7 @@ export default function TimelineImport({ model }: { model: TimelineImportViewMod
                   </div>
                   <div className="mt-3 grid grid-cols-2 gap-2">
                     {previewIncome > 0 && (
-                      <Card className="border border-border/50 bg-gradient-card p-3">
+                      <Card className="border border-border/50 bg-gradient-card p-2 sm:p-3">
                         <p className="mb-1 text-xs text-muted-foreground">{importType === "credit" ? Lang.timeline.importOfxRefunds : Lang.timeline.summaryIncomeLabel}</p>
                         <div className="flex items-center gap-2">
                           <TrendingUp className="h-4 w-4 text-success" />
@@ -218,7 +218,7 @@ export default function TimelineImport({ model }: { model: TimelineImportViewMod
                       </Card>
                     )}
                     {previewExpense > 0 && (
-                      <Card className="border border-border/50 bg-gradient-card p-3">
+                      <Card className="border border-border/50 bg-gradient-card p-2 sm:p-3">
                         <p className="mb-1 text-xs text-muted-foreground">{importType === "credit" ? Lang.timeline.importOfxPurchases : Lang.timeline.summaryExpenseLabel}</p>
                         <div className="flex items-center gap-2">
                           <TrendingDown className="h-4 w-4 text-expense" />
