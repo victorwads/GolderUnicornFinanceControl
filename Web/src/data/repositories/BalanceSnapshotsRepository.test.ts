@@ -450,6 +450,34 @@ describe("monthly balances", () => {
     expect(fake.server.has("Users/u/BalanceSnapshots/a")).toBe(false);
   });
 
+  it("does not come back when a calculation goes on after the account was left", async () => {
+    await saveBoth();
+    await settle();
+    const listeners = vi.spyOn(fake.api, "onSnapshot");
+    balances.stop();
+    const opened = (await balances.open(["a"])).get("a")!;
+    await settle();
+    expect(opened.canSave).toBe(false);
+    await expect(balances.save(opened, { "2026-02": 5 })).resolves.toBe(false);
+    balances.start();
+    expect(listeners).not.toHaveBeenCalled();
+    expect(Object.keys(stored()!.balances)).toEqual([JANUARY, MAY]);
+
+    // The next sign-in has its own
+    await start();
+    expect(await validMonths()).toEqual([JANUARY, MAY]);
+    await expect(balances.save(await open(), { "2026-02": 5 })).resolves.toBe(true);
+  });
+
+  it("listens again after a failure that is not a refusal", async () => {
+    const listen = fake.api.onSnapshot;
+    let fail: (error: Error) => void = () => {};
+    fake.api.onSnapshot = ((ref: any, options: any, next: any, onError: any) => { fail = onError; return listen(ref, options, next); }) as any;
+    await start();
+    fail(new Error("unavailable"));
+    expect((await open()).canSave).toBe(true);
+  });
+
   it("returns the revision of when it was opened", async () => {
     const opened = await open();
     expect(opened.getRevision(MAY)).toBe(balances.getRevision("a", MAY));

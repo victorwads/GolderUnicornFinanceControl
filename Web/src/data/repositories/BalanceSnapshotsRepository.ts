@@ -79,6 +79,7 @@ export default class BalanceSnapshotsRepository {
   private pending = false;
   private denied = false;
   private unsubscribe?: () => void;
+  private wasLeft = false;
   private listeners = new Set<() => void>();
   /** Counters changed here, by "account/month/config", with the value the listener has not told yet. */
   private unseen = new Map<string, number>();
@@ -159,7 +160,7 @@ export default class BalanceSnapshotsRepository {
   public async open(accountIds: string[]): Promise<Map<string, AccountBalances>> {
     this.start();
     const deadline = Date.now() + FIRST_READ_TIMEOUT_MS;
-    const isWaiting = () => (!this.documents || (!this.isLive() && !isOffline())) && !this.denied && Date.now() < deadline;
+    const isWaiting = () => (!this.documents || (!this.isLive() && !isOffline())) && !this.denied && !this.wasLeft && Date.now() < deadline;
     while (isWaiting()) await sleep(POLL_MS);
 
     const decoded = await Promise.all(accountIds.map(async (accountId) => (
@@ -402,7 +403,7 @@ export default class BalanceSnapshotsRepository {
   }
 
   public start(): void {
-    if (this.unsubscribe || this.denied) return;
+    if (this.unsubscribe || this.denied || this.wasLeft) return;
     // Metadata tells when the server confirmed what came from the local cache
     this.unsubscribe = onSnapshot(this.ref, { includeMetadataChanges: true }, (snapshot) => {
       const isFirst = !this.documents;
@@ -413,14 +414,20 @@ export default class BalanceSnapshotsRepository {
       if (isFirst || snapshot.docChanges().length > 0) this.listeners.forEach((listener) => listener());
     }, (error) => {
       console.error("Monthly balances are not available", error);
-      this.stop();
+      this.disconnect();
       if ((error as { code?: string }).code !== "permission-denied") return;
       this.denied = true;
       ProjectStorage.remove(this.acceptedKey);
     });
   }
 
+  /** The account was left, for good: a calculation still running must not listen or save again. */
   public stop(): void {
+    this.wasLeft = true;
+    this.disconnect();
+  }
+
+  private disconnect(): void {
     this.unsubscribe?.();
     this.unsubscribe = undefined;
     this.confirmed = false;
