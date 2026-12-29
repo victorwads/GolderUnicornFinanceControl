@@ -83,22 +83,23 @@ export default function CategoriesList({
                 className="cursor-pointer border-b border-border/50 p-4"
                 onClick={() => category.children.length > 0 && toggleCategory(category.id)}
               >
-                <div className="flex items-start gap-3">
+                {/* The buttons go below the name when both do not fit */}
+                <div className="flex flex-wrap items-start gap-3">
                   <div
                     className="mt-0.5 flex h-12 w-12 shrink-0 items-center justify-center rounded-2xl"
                     style={{ backgroundColor: `${category.color}20` }}
                   >
                     <RootIcon className="h-6 w-6" style={{ color: category.color }} />
                   </div>
-                  <div className="min-w-0 flex-1">
-                    <p className="text-base font-semibold text-foreground">{category.name}</p>
+                  <div className="min-w-[9rem] flex-1">
+                    <p className="break-words text-base font-semibold text-foreground">{category.name}</p>
                     <p className="mt-1 text-sm text-muted-foreground">
                       {category.children.length === 0
                         ? Lang.categories.noSubcategories
                         : Lang.categories.subcategoriesCount(category.children.length)}
                     </p>
                   </div>
-                  <div className="flex shrink-0 items-center gap-2">
+                  <div className="ml-auto flex shrink-0 items-center gap-2">
                     <Button
                       variant={isRootSelected ? "default" : "outline"}
                       size="sm"

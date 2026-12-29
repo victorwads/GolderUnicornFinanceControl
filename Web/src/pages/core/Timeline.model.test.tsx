@@ -10,7 +10,7 @@ import { useTimelineModel } from './Timeline.model';
 
 const { repositories, services } = vi.hoisted(() => ({ repositories: {} as any, services: {} as any }));
 vi.mock('@repositories', () => ({ default: () => repositories, waitUntilReady: async () => undefined }));
-vi.mock('@services', () => ({ getServices: () => services, sumBalances: () => 0 }));
+vi.mock('@services', () => ({ getServices: () => services, sumBalances: () => 0, getBalanceStatus: () => 'current' }));
 
 process.env.TZ = 'America/Sao_Paulo';
 

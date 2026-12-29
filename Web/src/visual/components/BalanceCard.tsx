@@ -1,24 +1,17 @@
 import { Eye, EyeOff } from "lucide-react";
 import { useState } from "react";
 import { Card } from "@components/ui/card";
-import { Skeleton } from "@components/ui/skeleton";
+import { BalanceStatus, BalanceValue } from "@components/BalanceValue";
 
 interface BalanceCardProps {
   accountsCount: number;
   totalBalance: number | null;
+  status: BalanceStatus;
 }
 
-export const BalanceCard = ({ accountsCount, totalBalance }: BalanceCardProps) => {
+export const BalanceCard = ({ accountsCount, totalBalance, status }: BalanceCardProps) => {
   const [isVisible, setIsVisible] = useState(true);
   const locale = CurrentLangInfo.short;
-  const formattedBalance =
-    totalBalance === null
-      ? null
-      : totalBalance.toLocaleString(locale, {
-          style: "currency",
-          currency: "BRL",
-          minimumFractionDigits: 2,
-        });
   const formattedDate = new Date().toLocaleDateString(locale);
 
   return (
@@ -38,10 +31,10 @@ export const BalanceCard = ({ accountsCount, totalBalance }: BalanceCardProps) =
         </div>
 
         <div className="mb-2">
-          {totalBalance === null ? (
-            <Skeleton className="h-9 w-48 bg-white/20" />
-          ) : isVisible ? (
-            <h2 className="text-3xl font-bold tracking-tight">{formattedBalance}</h2>
+          {isVisible || status === "loading" || status === "unavailable" ? (
+            <h2 className="text-3xl font-bold tracking-tight">
+              <BalanceValue value={totalBalance} status={status} skeletonClassName="h-9 w-48 bg-white/20" noteClassName="text-white/80" />
+            </h2>
           ) : (
             <div className="flex gap-2">
               {[...Array(6)].map((_, i) => (

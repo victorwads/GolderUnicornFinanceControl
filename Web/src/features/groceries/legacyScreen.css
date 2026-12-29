@@ -1,0 +1,56 @@
+/*
+ * The pantry screens use the variables of the old theme, which no screen applies anymore. They are
+ * defined here from the colors of the current theme, so that light and dark both work.
+ */
+.legacy-screen {
+  --spacing-xxs: 0.14em;
+  --spacing-xs: 0.28em;
+  --spacing-sm: 0.57em;
+  --spacing-md: 0.85em;
+  --spacing-lg: 1.15em;
+  --font-size-md: 1rem;
+  --font-size-lg: 1.25rem;
+  --primary-color: hsl(var(--primary));
+  --color-danger: hsl(var(--destructive));
+  --bg-color-default: hsl(var(--background));
+  --bg-color-highlight: hsl(var(--muted));
+  --bg-color-shadow: hsl(var(--accent));
+  --bg-color-input: hsl(var(--muted));
+  --font-color-default: hsl(var(--foreground));
+  --font-color-input: hsl(var(--foreground));
+}
+
+.legacy-screen h2,
+.legacy-screen h3 {
+  font-weight: 700;
+}
+
+.legacy-screen .Button,
+.legacy-screen .PantryAction {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 40px;
+  padding: var(--spacing-sm) var(--spacing-md);
+  border: 1px solid hsl(var(--border));
+  border-radius: 8px;
+  background-color: var(--bg-color-highlight);
+  color: inherit;
+  text-decoration: none;
+  cursor: pointer;
+}
+
+.legacy-screen .PantryActions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--spacing-sm);
+  margin: var(--spacing-sm) 0;
+}
+
+.legacy-screen .TrashDeleteButton {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--spacing-sm);
+  background-color: var(--color-danger);
+  color: hsl(var(--destructive-foreground));
+}

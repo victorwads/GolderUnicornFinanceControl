@@ -54,10 +54,10 @@ export default function UnpaidInvoices({ model }: { model: UnpaidInvoicesViewMod
             <Card className="flex items-center gap-4 border-border/50 p-4 transition-colors hover:bg-accent/50">
               <div className="min-w-0 flex-1">
                 <p className="truncate font-semibold text-foreground">{invoice.cardName} • {invoice.month}</p>
-                <p className="flex items-center gap-2 text-sm text-muted-foreground">
+                <div className="flex items-center gap-2 text-sm text-muted-foreground">
                   {texts.dueOn}: {invoice.dueDate}
                   {invoice.isOverdue && <Badge variant="destructive">{texts.overdue}</Badge>}
-                </p>
+                </div>
               </div>
               <p className="font-bold text-foreground">{invoice.total}</p>
               <ChevronRight className="h-5 w-5 text-muted-foreground" />

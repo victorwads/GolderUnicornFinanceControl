@@ -21,5 +21,15 @@ export default interface GroceriesModuleTranslation extends Translation {
     thisWeek: string;
     thisMonth: string;
     valid: string;
+    opened: string;
+    back: string;
+    removedItems: string;
+    deleteSelected: string;
+    confirmDelete: string;
+    scanWithCamera: string;
+    stopCamera: string;
+    scanFromImage: string;
+    scanFailed: string;
+    cameraFailed: string;
   };
 }

@@ -7,6 +7,7 @@ import getRepositories from '@repositories';
 import { GroceryItemModel } from '@models';
 
 import './GroceriesMainScreen.css';
+import './legacyScreen.css';
 import GroceryList from './GroceryList';
 
 const GroceriesTrashScreen = () => {
@@ -29,7 +30,7 @@ const GroceriesTrashScreen = () => {
 
   const deleteSelected = async () => {
     if (selected.size === 0) return;
-    if (!window.confirm('Delete selected items permanently?')) return;
+    if (!window.confirm(Lang.groceries.confirmDelete)) return;
     const { groceries } = getRepositories();
     for (const id of Array.from(selected)) {
       const item = new GroceryItemModel(id, '', 0, false, undefined, undefined, undefined, undefined, undefined, false, true);
@@ -40,17 +41,17 @@ const GroceriesTrashScreen = () => {
   };
 
   return (
-    <Container screen spaced>
+    <Container screen spaced className="legacy-screen">
       <ContainerFixedContent>
         <div className="GroceryHeader">
-          <h2>Groceries Trash - {items.length}</h2>
-          <Link to="/groceries" className="TrashButton">
+          <h2>{Lang.groceries.removedItems} - {items.length}</h2>
+          <Link to="/groceries" className="TrashButton" aria-label={Lang.groceries.back}>
             <Icon icon={Icons.faArrowLeft} />
           </Link>
         </div>
         {items.length > 0 && (
-          <button className="FloatButton TrashDeleteButton" onClick={deleteSelected}>
-            <Icon icon={Icons.faTrash} size="2x" />
+          <button className="PantryAction TrashDeleteButton" disabled={selected.size === 0} onClick={deleteSelected}>
+            <Icon icon={Icons.faTrash} /> {Lang.groceries.deleteSelected}
           </button>
         )}
       </ContainerFixedContent>

@@ -3,7 +3,8 @@ import { useNavigate, useParams } from "react-router-dom";
 
 import { toast } from "@hooks/use-toast";
 import getRepositories, { waitUntilReady } from "@repositories";
-import { getServices } from "@services";
+import { getBalanceStatus, getServices } from "@services";
+import type { BalanceStatus } from "@components/BalanceValue";
 import { WithInfoAccount } from "@models";
 import {
   Account,
@@ -30,6 +31,7 @@ export function useAccountsListModel(): AccountsListViewModel {
   const { id } = useParams<{ id?: string }>();
   const [accounts, setAccounts] = useState<Omit<Account, "balance">[]>([]);
   const [balances, setBalances] = useState<Map<string, number> | null>(null);
+  const [balanceStatus, setBalanceStatus] = useState<BalanceStatus>("loading");
   const [showArchived, setShowArchived] = useState(false);
 
   useEffect(() => {
@@ -52,7 +54,10 @@ export function useAccountsListModel(): AccountsListViewModel {
         repositories.accounts.addUpdatedEventListenner(sync),
         getServices().balance.watch(
           () => repositories.accounts.getCache().map(({ id }) => id), undefined,
-          ({ accounts, complete }) => { if (complete) setBalances(accounts); },
+          (result) => {
+            setBalances(result.accounts);
+            setBalanceStatus(getBalanceStatus(result));
+          },
         ),
       ];
     };
@@ -100,6 +105,7 @@ export function useAccountsListModel(): AccountsListViewModel {
     accounts: accounts
       .filter((account) => showArchived || !account.archived)
       .map((account) => ({ ...account, balance: balances?.get(account.id) ?? null })),
+    balanceStatus,
     selectedAccountId: id,
     hasArchived: accounts.some((account) => account.archived),
     showArchived,

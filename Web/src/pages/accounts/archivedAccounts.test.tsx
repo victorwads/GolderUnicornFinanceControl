@@ -32,7 +32,7 @@ it("opens each account with a real button and never nests one button in another"
   const navigate = vi.fn();
   render(<AccountsList model={{
     navigate, accounts: [{ id: "old", name: "old", bank: "Banco", balance: 1, color: "#000", archived: true }],
-    hasArchived: true, showArchived: true, setShowArchived: vi.fn(), unarchive: vi.fn(),
+    balanceStatus: "current", hasArchived: true, showArchived: true, setShowArchived: vi.fn(), unarchive: vi.fn(),
   }} />);
   const open = screen.getByRole("button", { name: "old" });
   open.focus();

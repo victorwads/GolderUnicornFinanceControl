@@ -1,5 +1,6 @@
 import { TransactionItem } from "@components/TransactionItem";
 import { TimelineMonthNavigator } from "@components/TimelineMonthNavigator";
+import { BalanceStatus, BalanceValue } from "@components/BalanceValue";
 import { HistoryNotice, HistoryState } from "@components/HistoryNotice";
 import { LoadingIndicator } from "@components/LoadingIndicator";
 import { SpeedDial } from "@components/SpeedDial";
@@ -45,6 +46,7 @@ export default function Timeline({ model, embedded = false }: TimelineProps) {
     toggleSearch,
     timelineData,
     summary,
+    balanceStatus,
     isLoading,
     history,
     searchHistory,
@@ -122,11 +124,12 @@ export default function Timeline({ model, embedded = false }: TimelineProps) {
             </div>
             <div>
               <p className="text-xs text-muted-foreground mb-1">{texts.summaryBalanceLabel}</p>
-              {summary === null || summary.balance === null ? (
-                <Skeleton className="h-8 w-32" />
-              ) : (
-                <p className="text-2xl font-bold text-foreground">{formatCurrency(summary.balance)}</p>
-              )}
+              <BalanceValue
+                value={summary?.balance}
+                status={balanceStatus}
+                className="text-2xl font-bold text-foreground"
+                skeletonClassName="h-8 w-32"
+              />
             </div>
           </div>
         </Card>
@@ -572,6 +575,7 @@ export interface TimelineViewModel {
   timelineData: TimelineData | null;
   /** The balance is null until it is known. */
   summary: { income: number; expense: number; balance: number | null } | null;
+  balanceStatus: BalanceStatus;
   /** The items shown stay on the screen while others are loaded. */
   isLoading: boolean;
   history: HistoryState;

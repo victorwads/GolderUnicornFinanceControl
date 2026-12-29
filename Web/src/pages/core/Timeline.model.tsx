@@ -2,7 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useLocation, useNavigate, useSearchParams } from "react-router-dom";
 
 import getRepositories, { waitUntilReady } from "@repositories";
-import { getServices, sumBalances, TimelineFilterParams } from "@services";
+import { getBalanceStatus, getServices, sumBalances, TimelineFilterParams } from "@services";
 import {
   AccountsRegistry,
   CreditCardRegistry,
@@ -33,6 +33,7 @@ import {
 } from "@layouts/core/Timeline";
 import { TimelineParam } from "@features/tabs/timeline/TimelineScreen.model";
 
+import type { BalanceStatus } from "@components/BalanceValue";
 import type { HistoryState } from "@components/HistoryNotice";
 import { summarizeTransactions } from "./transactionSummary";
 
@@ -130,6 +131,7 @@ export function useTimelineModel(): TimelineViewModel {
   const [timelineData, setTimelineData] = useState<TimelineData | null>(null);
   const [totals, setTotals] = useState<{ income: number; expense: number } | null>(null);
   const [balance, setBalance] = useState<number | null>(null);
+  const [balanceStatus, setBalanceStatus] = useState<BalanceStatus>("loading");
   const [isLoading, setIsLoading] = useState(false);
   const [history, setHistory] = useState<HistoryState>({ status: "complete" });
   /** What the person chose in the notice of missing history, for the request it was about. */
@@ -425,6 +427,8 @@ export function useTimelineModel(): TimelineViewModel {
     let active = true;
     let stop: (() => void) | undefined;
     const { accountIds, period } = routeState;
+    // The one on the screen is of another period or accounts
+    setBalanceStatus("loading");
 
     waitUntilReady("accounts").then(() => {
       if (!active) return;
@@ -432,9 +436,12 @@ export function useTimelineModel(): TimelineViewModel {
       stop = balance.watch(
         () => accountIds.length > 0 ? accountIds : getRepositories().accounts.getCache(true).map(({ id }) => id),
         period?.end,
-        ({ accounts, complete }) => {
-          if (!complete) setBalance(null);
-          else setBalance(accountIds.length > 0 ? sumBalances(accounts.values()) : balance.sumTimeline(accounts));
+        (result) => {
+          const { accounts } = result;
+          const status = getBalanceStatus(result);
+          const total = accountIds.length > 0 ? sumBalances(accounts.values()) : balance.sumTimeline(accounts);
+          setBalance(status === "unavailable" ? null : total);
+          setBalanceStatus(status);
         },
       );
     });
@@ -618,6 +625,7 @@ export function useTimelineModel(): TimelineViewModel {
     toggleSearch: () => setIsSearchOpen((value) => !value),
     timelineData,
     summary: totals && { ...totals, balance },
+    balanceStatus,
     isLoading,
     history,
     searchHistory: () => setChoice({ request, useServer: true, attempt: attempt + 1 }),

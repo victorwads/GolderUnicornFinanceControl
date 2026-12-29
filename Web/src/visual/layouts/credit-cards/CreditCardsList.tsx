@@ -81,7 +81,8 @@ export default function CreditCardsList({
           <Card
             key={card.id}
             className={cn(
-              "relative p-4 flex items-center gap-4 hover:bg-accent/50 transition-colors border-border/50",
+              // A long balance goes below the name on a narrow screen, instead of cutting it
+              "relative p-4 flex flex-wrap items-center gap-x-4 gap-y-2 hover:bg-accent/50 transition-colors border-border/50",
               selectedCreditCardId === card.id ? "border-primary/50 bg-accent/60 ring-1 ring-primary/20" : ""
             )}
           >
@@ -111,10 +112,10 @@ export default function CreditCardsList({
                 <CreditCard className="h-6 w-6 text-white" />
               )}
             </div>
-            <div className="flex-1 min-w-0">
+            <div className="flex-1 min-w-[8rem]">
               <p className="text-base font-semibold text-foreground truncate">{card.name}</p>
               <p className="text-sm text-muted-foreground">{card.brand}</p>
-              <div className="mt-1 flex items-center gap-1 text-sm text-muted-foreground">
+              <div className="mt-1 flex flex-wrap items-center gap-x-1 text-sm text-muted-foreground">
                 {Lang.invoices.cardTotal}:
                 {card.invoice === null
                   ? <Skeleton className="inline-block h-4 w-16" />
@@ -136,7 +137,7 @@ export default function CreditCardsList({
                 </div>
               )}
             </div>
-            <div className="text-right flex items-center gap-3">
+            <div className="ml-auto text-right flex items-center gap-3">
               <div>
                 <p className="text-sm text-muted-foreground">{Lang.commons.limit}</p>
                 <p className="text-base font-bold text-foreground">

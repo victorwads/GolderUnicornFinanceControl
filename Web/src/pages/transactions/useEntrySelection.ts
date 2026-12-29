@@ -35,8 +35,14 @@ export function useEntrySelection(summary: InvoiceSummary | null): EntrySelectio
       saving.current = true;
       setIsSaving(true);
       try {
-        await getServices().invoices.moveEntries(entries, months, withFollowing);
+        const leftBehind = await getServices().invoices.moveEntries(entries, months, withFollowing);
         setSelection(null);
+        if (leftBehind.length > 0) {
+          const list = leftBehind
+            .map(({ description, installment, month, year }) => `${description} ${installment!.number}/${installment!.total} (${String(month).padStart(2, "0")}/${year})`)
+            .join(", ");
+          toast({ title: Lang.invoices.leftBehindTitle, description: Lang.invoices.leftBehind(list) });
+        }
       } catch (error) {
         console.error("Could not move the purchases", error);
         toast({ variant: "destructive", title: Lang.formSave.errorTitle, description: Lang.invoices.moveError });

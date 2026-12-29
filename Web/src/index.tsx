@@ -26,7 +26,8 @@ ReactDOM.createRoot(document.getElementById("root") as HTMLElement).render(
     <TranslationProvider>
       <AppUpdatesProvider>
         <VarsProvider>
-          <ThemeProvider attribute="class" defaultTheme="dark" enableSystem={false}>
+          {/* next-themes renders a script meant for server pages; as a data block React 19 does not warn about it */}
+          <ThemeProvider attribute="class" defaultTheme="dark" enableSystem={false} scriptProps={{ type: "application/json" }}>
             <ThemeColorProvider>
               <DensityProvider>
                 <TooltipProvider>

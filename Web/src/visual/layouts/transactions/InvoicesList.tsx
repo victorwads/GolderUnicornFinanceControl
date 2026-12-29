@@ -130,8 +130,8 @@ export default function InvoicesList({
   return (
     <div className={cn(embedded ? "relative flex h-full min-h-0 flex-col" : "relative mx-auto max-w-7xl")}>
       <header className="sticky top-0 z-20 bg-background/95 backdrop-blur supports-[backdrop-filter]:bg-background/60 border-b border-border">
-        <div className="p-4 grid grid-cols-[auto_1fr_auto] items-center gap-4">
-          <div className="flex items-center gap-3">
+        <div className="p-4 grid grid-cols-[minmax(0,1fr)_auto] sm:grid-cols-[auto_1fr_auto] items-center gap-4">
+          <div className="flex min-w-0 items-center gap-3">
             <Button
               variant="ghost"
               size="icon"
@@ -139,12 +139,12 @@ export default function InvoicesList({
             >
               <ArrowLeft className="h-5 w-5" />
             </Button>
-            <div>
+            <div className="min-w-0">
               <div className="flex items-center gap-2">
-                <h1 className="text-2xl font-bold text-foreground">{texts.title}</h1>
+                <h1 className="truncate text-2xl font-bold text-foreground">{texts.title}</h1>
                 <LoadingIndicator isLoading={isLoading} label={Lang.timeline.loadingEntries} />
               </div>
-              <p className="text-sm text-muted-foreground">{creditCardName}</p>
+              <p className="truncate text-sm text-muted-foreground">{creditCardName}</p>
             </div>
           </div>
           <TimelineMonthNavigator
@@ -152,7 +152,7 @@ export default function InvoicesList({
             monthRange={monthRange}
             onPrevious={goToPreviousMonth}
             onNext={goToNextMonth}
-            className="justify-self-center"
+            className="order-last col-span-2 justify-self-center sm:order-none sm:col-span-1"
           />
           <Popover>
             <PopoverTrigger asChild>

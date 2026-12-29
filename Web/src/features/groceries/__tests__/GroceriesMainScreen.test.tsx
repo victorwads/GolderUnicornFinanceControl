@@ -27,6 +27,8 @@ test('renders grocery items from repository', () => {
 });
 
 test('shows correct expiration labels based on date', () => {
+  // The dates of the items follow the chosen language
+  (globalThis as any).CurrentLangInfo = { short: 'pt-BR' };
   const now = new Date();
   const day = 1000 * 60 * 60 * 24;
   items = [

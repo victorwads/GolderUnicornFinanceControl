@@ -55,6 +55,8 @@ export default interface FinanceModuleTranslation extends Translation {
     };
     moreActions: string;
     loadingEntries: string;
+    balanceUnavailable: string;
+    balanceOutdated: string;
     historyOffline: string;
     historyPartial: string;
     historyFailed: string;
@@ -220,6 +222,8 @@ export default interface FinanceModuleTranslation extends Translation {
     moveToNext: string;
     withFollowing: string;
     moveError: string;
+    leftBehindTitle: string;
+    leftBehind: (list: string) => string;
     currentInvoice: string;
     back: string;
   };

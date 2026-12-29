@@ -20,7 +20,17 @@ const hi: GroceriesModuleTranslation = {
     expiringSoon: "जल्द समाप्त हो रहा है",
     thisWeek: "इस सप्ताह",
     thisMonth: "इस महीने",
-    valid: "मान्य"
+    valid: "मान्य",
+    opened: "खुला / उपयोग में",
+    back: "वापस",
+    removedItems: "हटाए गए आइटम",
+    deleteSelected: "चुने हुए हटाएँ",
+    confirmDelete: "चुने हुए आइटम हमेशा के लिए हटाएँ?",
+    scanWithCamera: "कैमरे से पढ़ें",
+    stopCamera: "कैमरा बंद करें",
+    scanFromImage: "तस्वीर से पढ़ें",
+    scanFailed: "तस्वीर में कोई कोड नहीं मिला।",
+    cameraFailed: "कैमरा उपयोग नहीं हो सका। ब्राउज़र की अनुमति जाँचें।",
   }
 };
 

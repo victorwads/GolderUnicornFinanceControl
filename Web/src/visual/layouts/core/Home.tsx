@@ -1,4 +1,5 @@
 import { BalanceCard } from "@components/BalanceCard";
+import { BalanceStatus, BalanceValue } from "@components/BalanceValue";
 import { QuickActions } from "@components/QuickActions";
 import { Card } from "@components/ui/card";
 import { CreditCard, Wallet } from "lucide-react";
@@ -20,6 +21,7 @@ export default function Home({ model }: HomeProps) {
     accounts,
     totalInvoices,
     totalBalance,
+    balanceStatus,
     openAccordions,
     handleAccordionChange,
     userName,
@@ -42,7 +44,7 @@ export default function Home({ model }: HomeProps) {
       </header>
 
       <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
-        <BalanceCard accountsCount={accounts.length} totalBalance={totalBalance} />
+        <BalanceCard accountsCount={accounts.length} totalBalance={totalBalance} status={balanceStatus} />
 
         <section>
           <h2 className="text-lg font-semibold text-foreground mb-3">{Lang.visual.home.quickActions}</h2>
@@ -86,11 +88,12 @@ export default function Home({ model }: HomeProps) {
                         <p className="text-sm font-medium text-foreground truncate">{account.name}</p>
                         <p className="text-xs text-muted-foreground">{account.bank}</p>
                       </div>
-                      {!account.balance && account.balance !== 0 ? (
-                        <Skeleton className="h-5 w-20" />
-                      ) : (
-                        <p className="text-sm font-bold text-foreground">{formatCurrency(account.balance || 0)}</p>
-                      )}
+                      <BalanceValue
+                        value={account.balance}
+                        status={balanceStatus}
+                        className="text-right text-sm font-bold text-foreground"
+                        skeletonClassName="h-5 w-20"
+                      />
                     </button>
                   ))}
                 </div>
@@ -188,6 +191,7 @@ export interface HomeViewModel {
   accounts: Account[];
   totalInvoices: number | null;
   totalBalance: number | null;
+  balanceStatus: BalanceStatus;
   openAccordions: string[];
   handleAccordionChange: (accordionId: string) => (value: string) => void;
 }

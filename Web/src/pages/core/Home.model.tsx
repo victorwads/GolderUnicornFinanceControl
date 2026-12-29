@@ -4,7 +4,8 @@ import { CreditCard, Account, HomeViewModel } from "@layouts/core/Home";
 import getRepositories, { CreditCardWithInfos, waitUntilReady } from "@repositories";
 import { WithInfoAccount } from "@models";
 import { getCurrentUser } from "@configs";
-import { getServices, sumBalances } from "@services";
+import { getBalanceStatus, getServices, sumBalances } from "@services";
+import type { BalanceStatus } from "@components/BalanceValue";
 import routes from "@features/navigate";
 
 export function useHomeModel(): HomeViewModel {
@@ -14,6 +15,7 @@ export function useHomeModel(): HomeViewModel {
   const [accountBalances, setAccountBalances] = useState<Record<string, number | undefined>>({});
   const [cardInvoices, setCardInvoices] = useState<Record<string, { name: string; value: number | null }>>({});
   const [totalBalance, setTotalBalance] = useState<number | null>(null);
+  const [balanceStatus, setBalanceStatus] = useState<BalanceStatus>("loading");
   const [totalInvoices, setTotalInvoices] = useState<number | null>(null);
 
   useEffect(() => {
@@ -36,11 +38,12 @@ export function useHomeModel(): HomeViewModel {
       dispose = [
         repo.addUpdatedEventListenner(syncAccounts),
         // Reads only the saved balances and the current month
-        getServices().balance.watch(() => repo.getCache().map(({ id }) => id), undefined, ({ accounts: balances, complete }) => {
-          // With entries missing on this device the values would be wrong: keep the last ones
-          if (!complete) return;
+        getServices().balance.watch(() => repo.getCache().map(({ id }) => id), undefined, (result) => {
+          const { accounts: balances } = result;
+          setBalanceStatus(getBalanceStatus(result));
           setAccountBalances(Object.fromEntries(balances));
-          setTotalBalance(sumBalances(
+          // Nothing known is not a total of zero
+          setTotalBalance(getBalanceStatus(result) === "unavailable" ? null : sumBalances(
             repo.getCache().filter(({ includeInTotal }) => includeInTotal).map(({ id }) => balances.get(id) ?? 0)
           ));
         }),
@@ -142,6 +145,7 @@ export function useHomeModel(): HomeViewModel {
     accounts: accountsWithBalances,
     totalInvoices,
     totalBalance,
+    balanceStatus,
     openAccordions,
     handleAccordionChange,
   };

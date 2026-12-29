@@ -20,7 +20,17 @@ const zh: GroceriesModuleTranslation = {
     expiringSoon: "即将过期",
     thisWeek: "本周",
     thisMonth: "本月",
-    valid: "有效"
+    valid: "有效",
+    opened: "已开封 / 使用中",
+    back: "返回",
+    removedItems: "已删除的物品",
+    deleteSelected: "删除所选",
+    confirmDelete: "要永久删除所选物品吗?",
+    scanWithCamera: "用相机扫描",
+    stopCamera: "关闭相机",
+    scanFromImage: "从图片读取",
+    scanFailed: "图片中未找到条码。",
+    cameraFailed: "无法使用相机,请检查浏览器权限。",
   }
 };
 

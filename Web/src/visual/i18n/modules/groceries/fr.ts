@@ -20,7 +20,17 @@ const fr: GroceriesModuleTranslation = {
     expiringSoon: "Expire bientôt",
     thisWeek: "Cette semaine",
     thisMonth: "Ce mois-ci",
-    valid: "Valide"
+    valid: "Valide",
+    opened: "Ouvert / en cours",
+    back: "Retour",
+    removedItems: "Articles supprimés",
+    deleteSelected: "Supprimer la sélection",
+    confirmDelete: "Supprimer définitivement les articles sélectionnés ?",
+    scanWithCamera: "Scanner avec l’appareil photo",
+    stopCamera: "Arrêter l’appareil photo",
+    scanFromImage: "Lire depuis une image",
+    scanFailed: "Aucun code n’a été trouvé dans l’image.",
+    cameraFailed: "Impossible d’utiliser l’appareil photo. Vérifiez l’autorisation du navigateur.",
   }
 };
 

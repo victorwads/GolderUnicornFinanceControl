@@ -1,5 +1,5 @@
 import { webcrypto } from 'crypto';
-import { act, renderHook, waitFor } from '@testing-library/react';
+import { act, render, renderHook, waitFor } from '@testing-library/react';
 import type { ReactNode } from 'react';
 import { MemoryRouter } from 'react-router-dom';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -20,6 +20,8 @@ import { AccountsRegistry, RegistryType } from '@models';
 import getRepositories, { clearRepositories, getBalanceSnapshots, resetRepositories, waitUntilReady } from '@repositories';
 import { clearServices, getServices, resetServices } from '@services';
 import Encryptor from '../../data/crypt/Encryptor';
+import { BalanceValue } from '@components/BalanceValue';
+import { useAccountsListModel } from '../accounts/AccountsList.model';
 import { useHomeModel } from './Home.model';
 import { useTimelineModel } from './Timeline.model';
 
@@ -192,6 +194,60 @@ describe('reads of the screens, with the real repositories', () => {
     home.unmount();
     timeline.unmount();
   }, 20_000);
+
+  it('never shows a partial balance as the current one on a device without the history', async () => {
+    const first = await openHome();
+    await waitFor(() => expect(savedMonths().length).toBeGreaterThanOrEqual(MONTHS - 1));
+    first.unmount();
+    await openNewDevice();
+    const home = await openHome();
+    expect(home.result.current.balanceStatus).toBe('current');
+
+    // Offline, the payment discards the saved balances, and the past is not here to be summed
+    Object.defineProperty(navigator, 'onLine', { value: false, configurable: true });
+    fake.online = false;
+    await act(async () => {
+      await getServices().invoices.close('c', { year: 2026, month: 8 }, 100, { accountId: 'a', date: NOW, amount: 50 });
+    });
+    await waitFor(() => expect(home.result.current.balanceStatus).toBe('outdated'));
+    expect(home.result.current.totalBalance).toBeCloseTo(A + B, 3);
+    home.unmount();
+
+    await reopen();
+    const views = [
+      renderHook(useHomeModel, { wrapper: wrapper() }),
+      renderHook(useAccountsListModel, { wrapper: wrapper('/accounts') }),
+      renderHook(useTimelineModel, { wrapper: wrapper('/timeline') }),
+    ] as const;
+    const [again, list, timeline] = views;
+    for (const { result } of views) await waitFor(() => expect(result.current.balanceStatus).toBe('unavailable'));
+    expect(again.result.current.totalBalance).toBeNull();
+    expect(list.result.current.accounts.every(({ balance }) => balance === null)).toBe(true);
+    expect(timeline.result.current.summary?.balance ?? null).toBeNull();
+
+    await act(async () => {
+      Object.defineProperty(navigator, 'onLine', { value: true, configurable: true });
+      fake.goOnline();
+      window.dispatchEvent(new Event('online'));
+    });
+    for (const { result } of views) await waitFor(() => expect(result.current.balanceStatus).toBe('current'), { timeout: 5000 });
+    expect(again.result.current.totalBalance).toBeCloseTo(A + B - 50, 3);
+    expect(timeline.result.current.summary?.balance).toBeCloseTo(A + B - 50, 3);
+    views.forEach(({ unmount }) => unmount());
+  }, 20_000);
+
+  it('a balance that is not current always says so', () => {
+    const text = (status: 'current' | 'outdated' | 'unavailable' | 'loading') => {
+      const { container, unmount } = render(<BalanceValue value={500} status={status} />);
+      const found = container.textContent!;
+      unmount();
+      return found;
+    };
+    expect(text('current')).toMatch(/^R\$\s500,00$/);
+    expect(text('outdated')).toContain(Lang.timeline.balanceOutdated);
+    expect(text('unavailable')).toBe(Lang.timeline.balanceUnavailable);
+    expect(text('loading')).toBe('');
+  });
 
   it.each(['saved', 'only in memory'])('a large import in past months never leaves an old balance (%s)', async (mode) => {
     if (mode === 'only in memory') vi.spyOn(getBalanceSnapshots(), 'open').mockRejectedValue(new Error('permission-denied'));

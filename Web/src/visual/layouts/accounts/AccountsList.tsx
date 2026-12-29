@@ -3,7 +3,7 @@ import { Card } from "@components/ui/card";
 import { Badge } from "@components/ui/badge";
 import { Checkbox } from "@components/ui/checkbox";
 import { Label } from "@components/ui/label";
-import { Skeleton } from "@components/ui/skeleton";
+import { BalanceStatus, BalanceValue } from "@components/BalanceValue";
 import { ArrowLeft, Plus, Wallet, ChevronRight } from "lucide-react";
 import { resolveBankResourceUrl } from "@lib/assetUrls";
 import { cn } from "@lib/utils";
@@ -26,6 +26,7 @@ export default function AccountsList({
   model: {
     navigate,
     accounts,
+    balanceStatus,
     selectedAccountId,
     hasArchived,
     showArchived,
@@ -37,13 +38,6 @@ export default function AccountsList({
   model: AccountsListViewModel;
   embedded?: boolean;
 }) {
-  const formatCurrency = (value: number) =>
-    value.toLocaleString(CurrentLangInfo.short, {
-      style: "currency",
-      currency: "BRL",
-      minimumFractionDigits: 2,
-    });
-
   return (
     <div className={cn("mx-auto", embedded ? "min-h-full" : "max-w-4xl")}>
       <header className="sticky top-0 z-10 bg-background/95 backdrop-blur supports-[backdrop-filter]:bg-background/60 border-b border-border p-4">
@@ -81,7 +75,8 @@ export default function AccountsList({
           <Card
             key={account.id}
             className={cn(
-              "relative p-4 flex items-center gap-4 hover:bg-accent/50 transition-colors border-border/50",
+              // A long balance goes below the name on a narrow screen, instead of cutting it
+              "relative p-4 flex flex-wrap items-center gap-x-4 gap-y-2 hover:bg-accent/50 transition-colors border-border/50",
               selectedAccountId === account.id ? "border-primary/50 bg-accent/60 ring-1 ring-primary/20" : ""
             )}
           >
@@ -111,7 +106,7 @@ export default function AccountsList({
                 <Wallet className="h-6 w-6 text-white" />
               )}
             </div>
-            <div className="flex-1 min-w-0">
+            <div className="flex-1 min-w-[8rem]">
               <p className="text-base font-semibold text-foreground truncate">{account.name}</p>
               <p className="text-sm text-muted-foreground">{account.bank}</p>
               {account.archived && (
@@ -130,14 +125,15 @@ export default function AccountsList({
                 </div>
               )}
             </div>
-            <div className="text-right flex items-center gap-3">
+            <div className="ml-auto text-right flex items-center gap-3">
               <div>
                 <p className="text-sm text-muted-foreground">{Lang.commons.balance}</p>
-                {account.balance === null ? (
-                  <Skeleton className="h-6 w-20" />
-                ) : (
-                  <p className="text-base font-bold text-foreground">{formatCurrency(account.balance)}</p>
-                )}
+                <BalanceValue
+                  value={account.balance}
+                  status={balanceStatus}
+                  className="text-base font-bold text-foreground"
+                  skeletonClassName="h-6 w-20"
+                />
               </div>
               <ChevronRight className="h-5 w-5 text-muted-foreground" />
             </div>
@@ -162,6 +158,7 @@ export interface Account {
 export interface AccountsListViewModel {
   navigate: (route: AccountsRoute) => void;
   accounts: Account[];
+  balanceStatus: BalanceStatus;
   selectedAccountId?: string;
   hasArchived: boolean;
   showArchived: boolean;
