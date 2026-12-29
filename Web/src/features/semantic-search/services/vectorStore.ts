@@ -1,4 +1,4 @@
-import type { StoredVector, VectorStore } from './types';
+import type { StoredVector, VectorStore } from '../models/types';
 
 const DATABASE_PREFIX = 'semantic-search:';
 const VECTORS = 'vectors';
@@ -110,9 +110,10 @@ export class IndexedDbVectorStore implements VectorStore {
       database.transaction(VECTORS).objectStore(VECTORS).getAll(range),
     );
     const cipher = await this.cipher;
-    const vectors = await Promise.all(
-      records.filter((record) => record.modelId === modelId).map((record) => cipher.decrypt(record)),
-    );
+    const own = records.filter((record) => record.modelId === modelId);
+    const vectors = await Promise.all(own.map((record) => cipher.decrypt(record)));
+    // Written before the encryption password changed: nothing can read them again.
+    await this.remove(namespace, own.filter((_, index) => !vectors[index]).map(({ id }) => id));
     return vectors.filter((vector) => vector !== null);
   }
 

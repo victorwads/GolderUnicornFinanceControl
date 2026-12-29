@@ -1,11 +1,11 @@
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { clearSemanticSearch, contentHash, getActiveSemanticSearch, SemanticSearch } from './semanticSearch';
-import type { Embedder, EmbeddingRole, ModelStatus } from './types';
+import type { Embedder, EmbeddingRole, ModelStatus } from '../models/types';
 import { MemoryVectorStore } from './vectorStore';
 
 /** Meaning by keyword: enough to tell text ranking from vector ranking. */
 class FakeEmbedder implements Embedder {
-  status: ModelStatus = { state: 'idle', totalBytes: 1 };
+  status: ModelStatus = { state: 'idle' };
   embedded: string[] = [];
   error: Error | null = null;
   disposed = false;
@@ -21,7 +21,7 @@ class FakeEmbedder implements Embedder {
 
   async load() {
     if (this.error) throw this.error;
-    this.status = { state: 'ready', device: 'wasm', loadMs: 0 };
+    this.status = { state: 'ready', loadMs: 0 };
     this.listeners.forEach((listener) => listener(this.status));
   }
 
@@ -61,7 +61,7 @@ describe('SemanticSearch', () => {
     const { engine, embedder } = createEngine();
     const collection = engine.collection('t');
     expect(await collection.sync([power, market])).toMatchObject({ status: 'degraded', embedded: 0, missing: 2 });
-    expect((await collection.search('supermercado')).mode).toBe('text');
+    expect(await collection.prepareQuery('supermercado')).toBeNull();
     await expect(engine.embed(['x'], 'query')).rejects.toThrow();
     expect(embedder.embedded).toEqual([]);
     expect(embedder.status.state).toBe('idle');
@@ -74,9 +74,8 @@ describe('SemanticSearch', () => {
     expect(await engine.loadModel()).toBe(true);
     await collection.reindex();
     expect(embedder.embedded).toHaveLength(2);
-    const response = await collection.search('conta de luz');
-    expect(response).toMatchObject({ mode: 'hybrid', coverage: 1 });
-    expect(response.results[0].document).toBe(power);
+    const relevanceOf = (await collection.prepareQuery('conta de luz'))!;
+    expect(['power', 'market', 'unknown'].map(relevanceOf)).toEqual([1, 0, 0]);
   });
 
   it('embeds only new and changed documents and deletes missing ones', async () => {
@@ -91,7 +90,6 @@ describe('SemanticSearch', () => {
     expect((await store.load('t', 'fake-v1')).map((item) => item.id).sort()).toEqual(['new', 'power']);
     await collection.remove(['power']);
     expect(await store.load('t', 'fake-v1')).toHaveLength(1);
-    expect((await collection.search('enel')).results.map((hit) => hit.id)).not.toContain('power');
   });
 
   it('reuses stored vectors in the next session, without the model', async () => {
@@ -137,13 +135,13 @@ describe('SemanticSearch', () => {
     expect(await engine.loadModel()).toBe(false);
     const collection = engine.collection('t');
     expect(await collection.sync([power, market])).toMatchObject({ status: 'degraded', missing: 2, error: embedder.error });
-    expect(await collection.search('enel')).toMatchObject({ mode: 'text', results: [{ id: 'power' }] });
+    expect(await collection.prepareQuery('enel')).toBeNull();
 
     embedder.error = null;
     await engine.loadModel();
     expect(await collection.reindex()).toMatchObject({ status: 'complete' });
     embedder.error = new Error('worker crashed');
-    expect(await collection.search('enel')).toMatchObject({ mode: 'text', results: [{ id: 'power' }] });
+    expect(await collection.prepareQuery('enel')).toBeNull();
   });
 
   it('answers with text when the query vector takes too long', async () => {
@@ -152,7 +150,54 @@ describe('SemanticSearch', () => {
     const collection = engine.collection('t');
     await collection.sync([power]);
     embedder.beforeReturn = () => new Promise(() => undefined);
-    expect((await collection.search('enel', { timeoutMs: 5 })).mode).toBe('text');
+    expect(await collection.prepareQuery('enel', 5)).toBeNull();
+  });
+
+  it('embeds equal texts once', async () => {
+    const { engine, embedder, store } = createEngine();
+    await engine.loadModel();
+    const collection = engine.collection('t');
+    const twins = ['a', 'b', 'c'].map((id) => ({ id, text: 'Uber' }));
+    expect(await collection.sync(twins)).toMatchObject({ status: 'complete', embedded: 3 });
+    await collection.upsert([{ id: 'd', text: 'Uber' }]);
+    expect(embedder.embedded).toEqual(['Uber']);
+    expect(await store.load('t', 'fake-v1')).toHaveLength(4);
+  });
+
+  it('pauses between batches, reports the progress and resumes', async () => {
+    const { engine, embedder } = createEngine();
+    await engine.loadModel();
+    const collection = engine.collection('t');
+    const others = ['a', 'b', 'c', 'd'].map((id) => ({ id, text: 'Loja ' + id }));
+    embedder.beforeReturn = () => engine.pause();
+    expect(await collection.sync([power, ...others])).toMatchObject({ status: 'degraded', embedded: 4, missing: 1 });
+    expect(engine.state).toMatchObject({ paused: true, indexed: 4, total: 5 });
+    expect((await collection.prepareQuery('luz'))!('power')).toBe(1);
+
+    embedder.beforeReturn = () => undefined;
+    engine.resume();
+    await collection.reindex();
+    expect(engine.state).toMatchObject({ paused: false, indexed: 5, total: 5 });
+    expect(engine.state).toBe(engine.state);
+  });
+
+  it('deletes unknown vectors only after a whole list, and reuses them until then', async () => {
+    const store = new PersistentStore();
+    const first = createEngine(new FakeEmbedder(), store);
+    await first.engine.loadModel();
+    await first.engine.collection('t').sync([power, market]);
+    first.engine.close();
+
+    const { engine, embedder } = createEngine(new FakeEmbedder(), store);
+    const collection = engine.collection('t');
+    expect(await collection.upsert([power])).toMatchObject({ reused: 1, removed: 0 });
+    expect(engine.state.isPartial).toBe(true);
+    expect(await collection.upsert([market])).toMatchObject({ status: 'complete', missing: 0 });
+    expect(embedder.embedded).toEqual([]);
+
+    expect(await collection.sync([power])).toMatchObject({ removed: 1 });
+    expect(engine.state.isPartial).toBe(false);
+    expect(await store.load('t', 'fake-v1')).toHaveLength(1);
   });
 
   it('works in memory when storage fails', async () => {
@@ -163,7 +208,7 @@ describe('SemanticSearch', () => {
     const report = await collection.sync([power]);
     expect(report).toMatchObject({ status: 'complete', embedded: 1 });
     expect(report.error?.message).toBe('quota');
-    expect((await collection.search('luz')).mode).toBe('hybrid');
+    expect((await collection.prepareQuery('luz'))!('power')).toBe(1);
   });
 
   it('discards a vector whose document changed or was deleted while it was computed', async () => {
@@ -189,7 +234,7 @@ describe('SemanticSearch', () => {
     let finish = () => undefined as void;
     embedder.beforeReturn = () => new Promise<void>((resolve) => { finish = resolve; });
     const running = collection.upsert([market]);
-    await new Promise((resolve) => setTimeout(resolve));
+    await vi.waitFor(() => expect(embedder.embedded).toContain(market.text));
     expect(getActiveSemanticSearch('user')).toBe(engine);
     expect(getActiveSemanticSearch('other')).toBeNull();
 

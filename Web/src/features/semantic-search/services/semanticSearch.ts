@@ -1,23 +1,22 @@
-import { rankHybrid } from './hybridRanking';
-import { DEFAULT_EMBEDDING_MODEL } from './models';
+import { cosineSimilarity } from '../models/cosineSimilarity';
+import { relevanceOf } from '../models/embeddingModel';
 import type {
   Embedder,
-  EmbeddingModelConfig,
   EmbeddingRole,
   ModelStatus,
   RankableDocument,
-  SearchOptions,
-  SearchResponse,
+  SemanticSearchState,
   StoredVector,
   SyncProgress,
   SyncReport,
   VectorStore,
-} from './types';
+} from '../models/types';
+import { whenIdle } from './idle';
 import { deleteAllSemanticSearchData, IndexedDbVectorStore, MemoryVectorStore } from './vectorStore';
-import { WorkerEmbedder } from './workerEmbedder';
 
-const BATCH_SIZE = 16;
-const DEFAULT_QUERY_TIMEOUT_MS = 1500;
+/** Small, so that pausing is quick and a search never waits long for its turn. */
+const BATCH_SIZE = 4;
+const QUERY_TIMEOUT_MS = 1500;
 
 export interface SemanticSearchOptions {
   userId: string;
@@ -26,10 +25,9 @@ export interface SemanticSearchOptions {
    * Without it the vectors stay in memory and nothing is written to disk.
    */
   encryptionSecret: ArrayBuffer | null;
-  model?: EmbeddingModelConfig;
-  /** Replaces the real model; used in tests. */
-  embedder?: Embedder;
+  embedder: Embedder;
   store?: VectorStore;
+  paused?: boolean;
 }
 
 interface EngineContext {
@@ -37,7 +35,11 @@ interface EngineContext {
   store: VectorStore;
   /** False until the app asks for the model; no download may start before that. */
   isModelRequested(): boolean;
+  isPaused(): boolean;
   isClosed(): boolean;
+  /** Collections share one model, so their batches take turns, each when the browser is idle. */
+  takeTurn<T>(action: () => Promise<T>): Promise<T>;
+  notify(): void;
   storageReady: Promise<void>;
 }
 
@@ -82,6 +84,8 @@ export class SemanticCollection<T extends RankableDocument = RankableDocument> {
   /** Stored ids that no longer match a document. */
   private readonly staleIds = new Set<string>();
   private storedLoaded = false;
+  /** False until a whole list was seen: before that, an unknown stored vector is not garbage. */
+  private isWhole = false;
   private work: Promise<unknown> = Promise.resolve();
 
   constructor(private readonly namespace: string, private readonly context: EngineContext) {}
@@ -90,16 +94,26 @@ export class SemanticCollection<T extends RankableDocument = RankableDocument> {
     return this.documents.size;
   }
 
+  get missing(): number {
+    return this.missingIds().length;
+  }
+
+  /** Some documents may be unknown, for example a history that is only partly on this device. */
+  get isPartial(): boolean {
+    return this.documents.size > 0 && !this.isWhole;
+  }
+
   /**
    * Makes the collection match this complete list: new and changed documents are
-   * embedded, missing ones are deleted. Do not call it with a list still loading.
-   * Text search sees the new list at once; the promise resolves when vectors are done.
+   * embedded, missing ones are deleted. For an incomplete list use upsert().
+   * The promise resolves when the vectors are done.
    */
   sync(documents: readonly T[], onProgress?: (progress: SyncProgress) => void): Promise<SyncReport> {
     const incoming = new Set(documents.map((document) => document.id));
     const removed = [...this.documents.keys()].filter((id) => !incoming.has(id));
     removed.forEach((id) => this.forget(id));
     documents.forEach((document) => this.put(document));
+    this.isWhole = true;
     return this.reindex(removed.length, onProgress);
   }
 
@@ -122,28 +136,20 @@ export class SemanticCollection<T extends RankableDocument = RankableDocument> {
     return run;
   }
 
-  async search(query: string, options: SearchOptions = {}): Promise<SearchResponse<T>> {
-    const { embedder } = this.context;
+  /**
+   * Embeds the query and returns how related each document is, from 0 to 1. Documents
+   * without a vector count as 0; null means that the model could not answer in time.
+   */
+  async prepareQuery(query: string, timeoutMs = QUERY_TIMEOUT_MS): Promise<((id: string) => number) | null> {
     const canUseVectors = Boolean(query.trim()) && this.vectors.size > 0
       && this.context.isModelRequested() && !this.context.isClosed();
-    const embedded = canUseVectors
-      ? await withTimeout(embedder.embed([query], 'query'), options.timeoutMs ?? DEFAULT_QUERY_TIMEOUT_MS)
-      : null;
-    const queryVector = embedded?.[0] ?? null;
-
-    const hits = rankHybrid({
-      query,
-      documents: this.documents.values(),
-      queryVector,
-      vectorOf: (id) => this.currentVector(id),
-      limit: options.limit,
-      vectorWeight: options.vectorWeight,
-      minVectorScore: options.minVectorScore ?? embedder.minVectorScore,
-    });
-    return {
-      mode: queryVector ? 'hybrid' : 'text',
-      coverage: this.documents.size ? 1 - this.missingIds().length / this.documents.size : 1,
-      results: hits.map((hit) => ({ ...hit, document: this.documents.get(hit.id)! })),
+    if (!canUseVectors) return null;
+    const embedded = await withTimeout(this.context.embedder.embed([query], 'query'), timeoutMs);
+    const queryVector = embedded?.[0];
+    if (!queryVector) return null;
+    return (id) => {
+      const vector = this.currentVector(id);
+      return vector ? relevanceOf(cosineSimilarity(queryVector, vector)) : 0;
     };
   }
 
@@ -157,8 +163,9 @@ export class SemanticCollection<T extends RankableDocument = RankableDocument> {
 
   private put(document: T): void {
     if (this.context.isClosed()) return;
+    const isSameText = this.documents.get(document.id)?.text === document.text;
     this.documents.set(document.id, document);
-    this.hashes.set(document.id, contentHash(document.text));
+    if (!isSameText) this.hashes.set(document.id, contentHash(document.text));
     this.staleIds.delete(document.id);
   }
 
@@ -186,23 +193,30 @@ export class SemanticCollection<T extends RankableDocument = RankableDocument> {
     const missingBefore = new Set(this.missingIds());
 
     try {
-      removed += await this.loadStored();
+      await this.loadStored();
     } catch (reason) {
       error = toError(reason);
     }
     const reused = [...missingBefore].filter((id) => this.currentVector(id)).length;
+    removed += this.dropOrphans();
     try {
       await this.removeStale();
     } catch (reason) {
       error = toError(reason);
     }
 
+    this.context.notify();
+
     if (this.context.isModelRequested()) {
-      const pending = this.missingIds();
-      for (let start = 0; start < pending.length && !this.context.isClosed(); start += BATCH_SIZE) {
+      const groups = this.groupByText(this.missingIds());
+      const total = groups.reduce((sum, ids) => sum + ids.length, 0);
+      let done = 0;
+      let batch: string[][];
+      while ((batch = groups.splice(0, BATCH_SIZE)).length > 0) {
+        if (this.context.isClosed() || this.context.isPaused()) break;
         let created: StoredVector[];
         try {
-          created = await this.embedBatch(pending.slice(start, start + BATCH_SIZE));
+          created = await this.context.takeTurn(() => this.embedBatch(batch));
         } catch (reason) {
           error = toError(reason);
           break;
@@ -214,7 +228,9 @@ export class SemanticCollection<T extends RankableDocument = RankableDocument> {
           // The vectors still work in memory; only the next session has to rebuild them.
           error = toError(reason);
         }
-        onProgress?.({ done: Math.min(start + BATCH_SIZE, pending.length), total: pending.length });
+        done += batch.reduce((sum, ids) => sum + ids.length, 0);
+        onProgress?.({ done, total });
+        this.context.notify();
       }
       // A document may have been deleted while its batch was being saved.
       await this.removeStale().catch((reason) => { error = toError(reason); });
@@ -232,42 +248,64 @@ export class SemanticCollection<T extends RankableDocument = RankableDocument> {
     };
   }
 
-  private async embedBatch(ids: string[]): Promise<StoredVector[]> {
-    // The document may have changed or gone since the list was made.
-    const items = ids.flatMap((id) => {
-      const document = this.documents.get(id);
-      const hash = this.hashes.get(id);
-      return document && hash ? [{ id, hash, text: document.text }] : [];
-    });
-    const vectors = await this.context.embedder.embed(items.map((item) => item.text), 'document');
-    if (vectors.length !== items.length) throw new Error('Embedder returned an unexpected number of vectors');
-
-    const created: StoredVector[] = [];
-    items.forEach(({ id, hash }, index) => {
-      if (this.hashes.get(id) !== hash) return;
-      this.vectors.set(id, { hash, vector: vectors[index] });
-      created.push({ namespace: this.namespace, id, hash, vector: vectors[index] });
-    });
-    return created;
+  /** The same purchase repeats many times: equal texts are embedded once. */
+  private groupByText(ids: string[]): string[][] {
+    const groups = new Map<string, string[]>();
+    for (const id of ids) {
+      const hash = this.hashes.get(id)!;
+      const group = groups.get(hash);
+      if (group) group.push(id);
+      else groups.set(hash, [id]);
+    }
+    return [...groups.values()];
   }
 
-  /** Reads the saved vectors once. Returns how many belong to deleted documents. */
-  private async loadStored(): Promise<number> {
-    if (this.storedLoaded || this.context.isClosed()) return 0;
+  private async embedBatch(groups: string[][]): Promise<StoredVector[]> {
+    // Documents may have changed or gone since the list was made.
+    const items = groups.flatMap((ids) => {
+      const id = ids.find((candidate) => this.documents.has(candidate));
+      return id ? [{ ids, hash: this.hashes.get(id)!, text: this.documents.get(id)!.text }] : [];
+    });
+    const missing = items.filter(({ hash }) => !this.vectorOfHash(hash));
+    const vectors = missing.length
+      ? await this.context.embedder.embed(missing.map((item) => item.text), 'document')
+      : [];
+    if (vectors.length !== missing.length) throw new Error('Embedder returned an unexpected number of vectors');
+    const created = new Map(missing.map(({ hash }, index) => [hash, vectors[index]]));
+
+    return items.flatMap(({ ids, hash }) => {
+      const vector = created.get(hash) ?? this.vectorOfHash(hash);
+      if (!vector) return [];
+      return ids.filter((id) => this.hashes.get(id) === hash).map((id) => {
+        this.vectors.set(id, { hash, vector });
+        return { namespace: this.namespace, id, hash, vector };
+      });
+    });
+  }
+
+  private vectorOfHash(hash: string): Float32Array | undefined {
+    for (const indexed of this.vectors.values()) if (indexed.hash === hash) return indexed.vector;
+    return undefined;
+  }
+
+  /** Reads the saved vectors once. */
+  private async loadStored(): Promise<void> {
+    if (this.storedLoaded || this.context.isClosed()) return;
     await this.context.storageReady;
     const stored = await this.context.store.load(this.namespace, this.context.embedder.modelId);
-    if (this.context.isClosed()) return 0;
+    if (this.context.isClosed()) return;
     this.storedLoaded = true;
-    let orphans = 0;
     for (const { id, hash, vector } of stored) {
-      if (this.documents.has(id)) {
-        if (!this.currentVector(id)) this.vectors.set(id, { hash, vector });
-      } else if (!this.staleIds.has(id)) {
-        this.staleIds.add(id);
-        orphans += 1;
-      }
+      if (!this.currentVector(id) && !this.staleIds.has(id)) this.vectors.set(id, { hash, vector });
     }
-    return orphans;
+  }
+
+  /** Vectors of documents that no longer exist, which only a whole list can tell. */
+  private dropOrphans(): number {
+    if (!this.isWhole) return 0;
+    const orphans = [...this.vectors.keys()].filter((id) => !this.documents.has(id));
+    orphans.forEach((id) => this.forget(id));
+    return orphans.length;
   }
 
   private async removeStale(): Promise<void> {
@@ -287,28 +325,38 @@ export class SemanticSearch {
   private readonly store: VectorStore;
   private readonly context: EngineContext;
   private readonly collections = new Map<string, SemanticCollection<any>>();
+  private readonly listeners = new Set<() => void>();
+  private turn: Promise<unknown> = Promise.resolve();
   private modelRequested = false;
+  private paused: boolean;
   private closed = false;
+  private snapshot: SemanticSearchState;
 
   constructor(options: SemanticSearchOptions) {
     if (!options.userId) throw new Error('SemanticSearch requires a user id');
     this.userId = options.userId;
-    this.embedder = options.embedder ?? new WorkerEmbedder({ model: options.model ?? DEFAULT_EMBEDDING_MODEL });
+    this.embedder = options.embedder;
     this.store = options.store ?? (options.encryptionSecret && typeof indexedDB !== 'undefined'
       ? new IndexedDbVectorStore(options.userId, options.encryptionSecret)
       : new MemoryVectorStore());
+    this.paused = options.paused ?? false;
+    this.snapshot = { model: this.embedder.status, paused: this.paused, indexed: 0, total: 0, isPartial: false };
     this.context = {
       embedder: this.embedder,
       store: this.store,
       isModelRequested: () => this.modelRequested,
+      isPaused: () => this.paused,
       isClosed: () => this.closed,
+      takeTurn: (action) => {
+        const run = this.turn.then(() => whenIdle()).then(action);
+        this.turn = run.catch(() => undefined);
+        return run;
+      },
+      notify: () => this.notify(),
       storageReady: this.store.pruneOtherModels(this.embedder.modelId).catch(() => undefined),
     };
     activeEngines.add(this);
-    // Also covers a model that failed at first and recovered on a later search.
-    this.embedder.subscribe((status) => {
-      if (status.state === 'ready') this.reindexAll();
-    });
+    this.embedder.subscribe(() => this.notify());
   }
 
   /** Identifies the vector space of embed(). */
@@ -329,8 +377,26 @@ export class SemanticSearch {
     return this.embedder.status;
   }
 
-  onModelStatus(listener: (status: ModelStatus) => void): () => void {
-    return this.embedder.subscribe(listener);
+  /** The same object until something changes, as useSyncExternalStore requires. */
+  get state(): SemanticSearchState {
+    return this.snapshot;
+  }
+
+  subscribe(listener: () => void): () => void {
+    this.listeners.add(listener);
+    return () => this.listeners.delete(listener);
+  }
+
+  /** Stops creating vectors after the current batch. Search keeps using the ones that exist. */
+  pause(): void {
+    this.paused = true;
+    this.notify();
+  }
+
+  resume(): void {
+    this.paused = false;
+    this.notify();
+    this.reindexAll();
   }
 
   /**
@@ -371,6 +437,20 @@ export class SemanticSearch {
   async destroy(): Promise<void> {
     this.release();
     await this.store.destroy();
+  }
+
+  private notify(): void {
+    if (this.closed) return;
+    let total = 0;
+    let missing = 0;
+    let isPartial = false;
+    for (const collection of this.collections.values()) {
+      isPartial ||= collection.isPartial;
+      total += collection.size;
+      missing += collection.missing;
+    }
+    this.snapshot = { model: this.embedder.status, paused: this.paused, indexed: total - missing, total, isPartial };
+    this.listeners.forEach((listener) => listener());
   }
 
   private reindexAll(): void {
