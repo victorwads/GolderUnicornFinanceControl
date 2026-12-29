@@ -174,8 +174,8 @@ export default function AIChatbox({ model }: AIChatboxProps) {
                       onTouchStart={model.onMicrophonePressStart}
                       onTouchEnd={model.onMicrophonePressEnd}
                       onTouchCancel={model.onMicrophonePressEnd}
-                      title={model.isListening ? Lang.assistant.micStop : Lang.assistant.micStart}
-                      aria-label={model.isListening ? Lang.assistant.micStop : Lang.assistant.micStart}
+                      title={model.isListening ? Lang.speech.micStop : Lang.speech.micStart}
+                      aria-label={model.isListening ? Lang.speech.micStop : Lang.speech.micStart}
                     >
                       {model.isListening ? (
                         <>
