@@ -4,12 +4,13 @@ import { MemoryRouter, useLocation } from 'react-router-dom';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { AccountsRegistry, RegistryType } from '@models';
 import FinancialMonthPeriod from '@utils/FinancialMonthPeriod';
+import { FakePeriodRepository } from '../../data/service/testing/fakePeriodData';
 import TimelineService from '../../data/service/TimelineService';
 import { useTimelineModel } from './Timeline.model';
 
 const { repositories, services } = vi.hoisted(() => ({ repositories: {} as any, services: {} as any }));
 vi.mock('@repositories', () => ({ default: () => repositories, waitUntilReady: async () => undefined }));
-vi.mock('@services', () => ({ getServices: () => services }));
+vi.mock('@services', () => ({ getServices: () => services, sumBalances: () => 0 }));
 
 process.env.TZ = 'America/Sao_Paulo';
 
@@ -23,6 +24,8 @@ const wrapper = (path: string) => ({ children }: { children: ReactNode }) => (
 );
 const entry = (id: string, date?: Date) => new AccountsRegistry(id, RegistryType.ACCOUNT, 'a', 10, id, date as Date, true);
 
+let entries: FakePeriodRepository<AccountsRegistry>;
+
 describe('timeline model in America/Sao_Paulo', () => {
   beforeEach(() => {
     (globalThis as any).CurrentLangInfo = { short: 'pt-BR' };
@@ -34,11 +37,12 @@ describe('timeline model in America/Sao_Paulo', () => {
     const account = { id: 'a', name: 'Conta', bank: {} };
     repositories.accounts = { getCacheWithBank: () => [account], getLocalById: () => account, addUpdatedEventListenner: listen };
     repositories.categories = { getCache: () => [], getLocalById: () => undefined, addUpdatedEventListenner: listen };
-    repositories.accountTransactions = { getCache: () => items, firstRegistryDate: items[0].date, addUpdatedEventListenner: listen };
+    entries = repositories.accountTransactions = Object.assign(new FakePeriodRepository(items, ({ date }) => date), { addUpdatedEventListenner: listen });
     repositories.creditCards = { getLocalById: () => undefined, addUpdatedEventListenner: listen };
-    repositories.creditCardsInvoices = { getCache: () => [], addUpdatedEventListenner: listen };
+    repositories.creditCardsInvoices = Object.assign(new FakePeriodRepository([], () => undefined), { addUpdatedEventListenner: listen });
     services.timeline = new TimelineService(repositories, new FinancialMonthPeriod(1));
-    services.balance = { getBalance: () => 0 };
+    services.balance = { watch: () => () => undefined };
+    Object.defineProperty(navigator, 'onLine', { value: true, configurable: true });
   });
   async function open(path: string) {
     const { result } = renderHook(useTimelineModel, { wrapper: wrapper(path) });
@@ -61,5 +65,50 @@ describe('timeline model in America/Sao_Paulo', () => {
     act(() => result.current.applyFilters());
     expect(new URLSearchParams(search).get('since')).toBe('2026-03-01');
     expect(new URLSearchParams(search).get('until')).toBe('2026-03-30');
+  });
+
+  it('searches only this device until asked to use the server, which can be cancelled', async () => {
+    const { result } = await open('/timeline?monthKey=2026-03');
+    const walkLocal = vi.spyOn(entries, 'walkLocal').mockImplementation(async (_, visit) => {
+      await visit([entries.items[1]]);
+      return { complete: false, confirmed: false };
+    });
+    let finish = () => {};
+    const walk = vi.spyOn(entries, 'walk').mockImplementation(async (options, visit) => {
+      await visit([entries.items[1]]);
+      await new Promise<void>((resolve) => { finish = resolve; options.signal!.addEventListener('abort', () => resolve()); });
+      if (options.signal!.aborted) return { complete: false, confirmed: false };
+      await visit([entries.items[0]]);
+      return { complete: true, confirmed: true };
+    });
+    const ids = () => Object.values(result.current.timelineData!).flat().map(({ id }) => id);
+
+    act(() => result.current.setSearchText('f'));
+    act(() => result.current.setSearchText('before'));
+    await waitFor(() => expect(result.current.history.status).toBe('partial'));
+    expect(walkLocal).toHaveBeenCalledTimes(1);
+    expect(walk).not.toHaveBeenCalled();
+
+    act(() => result.current.searchHistory());
+    await waitFor(() => expect(result.current.history).toEqual({ status: 'searching', progress: 'março de 2026' }));
+    act(() => result.current.cancelHistorySearch());
+    await waitFor(() => expect(result.current.history.status).toBe('partial'));
+
+    act(() => result.current.searchHistory());
+    await waitFor(() => expect(walk).toHaveBeenCalledTimes(2));
+    await act(async () => finish());
+    await waitFor(() => expect(result.current.history.status).toBe('complete'));
+    expect(ids()).toEqual(['before']);
+  });
+
+  it('says when it could not read, and tries again', async () => {
+    const load = vi.spyOn(entries, 'loadPeriod').mockRejectedValueOnce(new Error('unavailable'));
+    const { result } = renderHook(useTimelineModel, { wrapper: wrapper('/timeline?monthKey=2026-03') });
+    await waitFor(() => expect(result.current.history.status).toBe('failed'));
+    expect(result.current.isLoading).toBe(false);
+    act(() => result.current.searchHistory());
+    await waitFor(() => expect(result.current.history.status).toBe('complete'));
+    expect(load).toHaveBeenCalledTimes(2);
+    expect(Object.values(result.current.timelineData!).flat().map(({ id }) => id)).toEqual(['last', 'first']);
   });
 });

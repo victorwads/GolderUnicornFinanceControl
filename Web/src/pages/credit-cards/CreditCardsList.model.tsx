@@ -2,6 +2,7 @@ import { useEffect, useState } from "react";
 import { useNavigate, useParams } from "react-router-dom";
 
 import getRepositories, { waitUntilReady } from "@repositories";
+import { getServices } from "@services";
 import {
   CreditCard,
   CreditCardsListViewModel,
@@ -42,7 +43,7 @@ function getBrandLogoUrl(brand: string): string | undefined {
   }
 }
 
-function toVisualCreditCards(): CreditCard[] {
+function toVisualCreditCards(): Omit<CreditCard, "invoice">[] {
   return getRepositories()
     .creditCards
     .getCache()
@@ -60,11 +61,12 @@ function toVisualCreditCards(): CreditCard[] {
 export function useCreditCardsListModel(): CreditCardsListViewModel {
   const router = useNavigate();
   const { id } = useParams<{ id?: string }>();
-  const [creditCards, setCreditCards] = useState<CreditCard[]>([]);
+  const [creditCards, setCreditCards] = useState<Omit<CreditCard, "invoice">[]>([]);
+  const [invoices, setInvoices] = useState<Map<string, number>>(new Map());
 
   useEffect(() => {
     let active = true;
-    let dispose: (() => void) | undefined;
+    let dispose: Array<() => void> = [];
 
     const sync = () => {
       if (!active) return;
@@ -76,14 +78,28 @@ export function useCreditCardsListModel(): CreditCardsListViewModel {
       if (!active) return;
 
       sync();
-      dispose = getRepositories().creditCards.addUpdatedEventListenner(sync);
+      const cards = getRepositories().creditCards;
+      const watch = () => getServices().invoices.watchCurrent(
+        () => cards.getCache(),
+        (current) => setInvoices(new Map([...current].map(([id, { total }]) => [id, total]))),
+        (error) => console.error("Could not load the invoices", error),
+      );
+      let stop = watch();
+      dispose = [
+        () => stop(),
+        cards.addUpdatedEventListenner(() => {
+          sync();
+          stop();
+          stop = watch();
+        }),
+      ];
     };
 
     load();
 
     return () => {
       active = false;
-      dispose?.();
+      dispose.forEach((unsubscribe) => unsubscribe());
     };
   }, []);
 
@@ -109,7 +125,7 @@ export function useCreditCardsListModel(): CreditCardsListViewModel {
 
   return {
     navigate,
-    creditCards,
+    creditCards: creditCards.map((card) => ({ ...card, invoice: invoices.get(card.id) ?? null })),
     selectedCreditCardId: id,
   };
 }

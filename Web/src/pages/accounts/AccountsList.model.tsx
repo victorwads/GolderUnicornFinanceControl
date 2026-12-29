@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import { useNavigate, useParams } from "react-router-dom";
 
+import { toast } from "@hooks/use-toast";
 import getRepositories, { waitUntilReady } from "@repositories";
 import { getServices } from "@services";
 import { WithInfoAccount } from "@models";
@@ -13,23 +14,23 @@ import {
   ToMoreRoute,
 } from "@layouts/accounts/AccountsList";
 
-function toVisualAccounts(accounts: WithInfoAccount[]): Account[] {
-  const { balance } = getServices();
-
+function toVisualAccounts(accounts: WithInfoAccount[]): Omit<Account, "balance">[] {
   return accounts.map((account) => ({
     id: String(account.id),
     name: account.name,
     bank: account.bank.name,
     bankLogoUrl: account.bank.logoUrl,
-    balance: balance.getBalance(account.id),
     color: account.color || "#64748b",
+    archived: !!account.archived,
   }));
 }
 
 export function useAccountsListModel(): AccountsListViewModel {
   const router = useNavigate();
   const { id } = useParams<{ id?: string }>();
-  const [accounts, setAccounts] = useState<Account[]>([]);
+  const [accounts, setAccounts] = useState<Omit<Account, "balance">[]>([]);
+  const [balances, setBalances] = useState<Map<string, number> | null>(null);
+  const [showArchived, setShowArchived] = useState(false);
 
   useEffect(() => {
     let active = true;
@@ -37,11 +38,11 @@ export function useAccountsListModel(): AccountsListViewModel {
 
     const sync = () => {
       if (!active) return;
-      setAccounts(toVisualAccounts(getRepositories().accounts.getCacheWithBank(false)));
+      setAccounts(toVisualAccounts(getRepositories().accounts.getCacheWithBank(true)));
     };
 
     const load = async () => {
-      await waitUntilReady("banks", "accounts", "accountTransactions", "creditCardsInvoices");
+      await waitUntilReady("banks", "accounts");
       if (!active) return;
 
       sync();
@@ -49,8 +50,10 @@ export function useAccountsListModel(): AccountsListViewModel {
       const repositories = getRepositories();
       dispose = [
         repositories.accounts.addUpdatedEventListenner(sync),
-        repositories.accountTransactions.addUpdatedEventListenner(sync),
-        repositories.creditCardsInvoices.addUpdatedEventListenner(sync),
+        getServices().balance.watch(
+          () => repositories.accounts.getCache().map(({ id }) => id), undefined,
+          ({ accounts, complete }) => { if (complete) setBalances(accounts); },
+        ),
       ];
     };
 
@@ -82,9 +85,25 @@ export function useAccountsListModel(): AccountsListViewModel {
     }
   }
 
+  async function unarchive(accountId: string) {
+    try {
+      await getRepositories().accounts.set({ id: accountId, archived: false }, true);
+      toast({ title: Lang.accountArchive.unarchived });
+    } catch (error) {
+      console.error("Could not unarchive the account", error);
+      toast({ variant: "destructive", title: Lang.accountArchive.unarchiveFailed });
+    }
+  }
+
   return {
     navigate,
-    accounts,
+    accounts: accounts
+      .filter((account) => showArchived || !account.archived)
+      .map((account) => ({ ...account, balance: balances?.get(account.id) ?? null })),
     selectedAccountId: id,
+    hasArchived: accounts.some((account) => account.archived),
+    showArchived,
+    setShowArchived,
+    unarchive,
   };
 }

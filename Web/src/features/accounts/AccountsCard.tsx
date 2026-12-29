@@ -49,9 +49,9 @@ const AccountItem = ({ account }: AccountItemParams) => {
   const [balance, setBalance] = useState<number|true>(true)
 
   useEffect(() => {
-    waitUntilReady('accountTransactions', 'creditCardsInvoices').then(() => {
+    waitUntilReady('accounts').then(() => {
       const { balance } = getServices();
-      setBalance(balance.getBalance(account.id))
+      balance.load([account.id]).then(({ accounts }) => setBalance(accounts.get(account.id) ?? 0));
     });
   }, [account.id]);
 

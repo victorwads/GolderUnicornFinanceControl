@@ -54,7 +54,7 @@ const AccountItem = ({ account }: { account: WithInfoAccount }) => {
 
   useEffect(() => {
     const { balance } = getServices();
-    setBalance(balance.getBalance(account.id))
+    balance.load([account.id]).then(({ accounts }) => setBalance(accounts.get(account.id) ?? 0));
   }, [account.id]);
 
   return <Link to={'/accounts/' + account.id} key={account.id}>

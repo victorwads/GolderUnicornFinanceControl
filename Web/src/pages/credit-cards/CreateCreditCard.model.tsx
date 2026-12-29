@@ -3,8 +3,10 @@ import { useForm } from "react-hook-form";
 import { useNavigate, useParams } from "react-router-dom";
 
 import { SelectListOption } from "@components/ui/select-list";
+import { useDeleteRecord } from "@features/record-deletion";
+import { buildAccountOptions } from "@pages/accounts/accountOptions";
 import { CreditCard } from "@models";
-import { useSingleSubmit } from "@pages/core/useSingleSubmit";
+import { useFormSubmit } from "@pages/transactions/useFormSubmit";
 import getRepositories, { waitUntilReady } from "@repositories";
 import {
   CreateCreditCardRoute,
@@ -22,19 +24,6 @@ function buildBrandOptions(): SelectListOption[] {
     { label: "Hipercard", value: "Hipercard", iconUrl: "hipercard.png" },
     { label: "Diners Club", value: "Diners Club", iconUrl: "diners.png" },
   ];
-}
-
-function buildAccountOptions(): SelectListOption[] {
-  return getRepositories()
-    .accounts
-    .getCacheWithBank(false)
-    .map((account) => ({
-      label: account.name,
-      value: account.id,
-      iconUrl: account.bank.logoUrl,
-      backgroundColor: account.color,
-    }))
-    .sort((left, right) => left.label.localeCompare(right.label));
 }
 
 export function useCreateCreditCardModel(): CreditCardViewModel {
@@ -62,9 +51,8 @@ export function useCreateCreditCardModel(): CreditCardViewModel {
       await waitUntilReady("accounts", "banks", "creditCards");
       if (!active) return;
 
-      setAccounts(buildAccountOptions());
-
       const creditCard = id ? getRepositories().creditCards.getLocalById(id) : undefined;
+      setAccounts(buildAccountOptions([creditCard?.accountId]).sort((left, right) => left.label.localeCompare(right.label)));
       if (!creditCard) return;
 
       reset({
@@ -84,7 +72,9 @@ export function useCreateCreditCardModel(): CreditCardViewModel {
     };
   }, [id, reset]);
 
-  const onSubmit = useSingleSubmit(async (data: CreditCardForm) => {
+  const deletion = useDeleteRecord("creditCard", id, () => router("/creditcards"));
+
+  const onSubmit = useFormSubmit(async (data: CreditCardForm) => {
     if (!data.name.trim() || !data.account || !data.brand) {
       window.alert(Lang.commons.fillAllFields);
       return false;
@@ -131,5 +121,6 @@ export function useCreateCreditCardModel(): CreditCardViewModel {
     onSubmit,
     brands,
     accounts,
+    deletion,
   };
 }

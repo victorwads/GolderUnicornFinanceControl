@@ -20,7 +20,7 @@ function toVisualRecurrents(): Recurrent[] {
 
   return repositories.recurrentTransactions
     .getCache()
-    .map((registry) => {
+    .map((registry): Recurrent => {
       const category = registry.categoryId
         ? repositories.categories.getLocalById(registry.categoryId)
         : undefined;
@@ -36,7 +36,7 @@ function toVisualRecurrents(): Recurrent[] {
         type: toSignedValue(registry) >= 0 ? "income" : "expense",
         frequency: "monthly",
         nextDate: nextMonthlyOccurrences(metadata?.recurrentDay || 1, 1)[0].toLocaleDateString(CurrentLangInfo.short),
-        category: category?.name || Lang.categories.title,
+        category: category?.name || Lang.recurrentList.noCategory,
         account: account || (isCreditCard ? Lang.creditcards.title : Lang.accounts.title),
         accountType: isCreditCard ? "creditCard" : "account",
         tags: registry.tags,

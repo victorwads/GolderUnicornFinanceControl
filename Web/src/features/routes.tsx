@@ -23,6 +23,7 @@ import ResourceUsagePage from '@pages/settings/ResourceUsage.page';
 import HomePage from '@pages/core/Home.page';
 import TimelinePage from '@pages/core/Timeline.page';
 import TimelineImportPage from '@pages/core/TimelineImport.page';
+import CategoryReviewPage from '@pages/transactions/CategoryReview.page';
 import CreateRecurrentPage from '@pages/transactions/CreateRecurrent.page';
 import RecurrentsListPage from '@pages/transactions/RecurrentsList.page';
 import InvoicesListPage from '@pages/transactions/InvoicesList.page';
@@ -36,6 +37,7 @@ import CategoriesListPage from '@pages/categories/CategoriesList.page';
 import CreateCategoryPage from '@pages/categories/CreateCategory.page';
 import CreditCardsListPage from '@pages/credit-cards/CreditCardsList.page';
 import CreateCreditCardPage from '@pages/credit-cards/CreateCreditCard.page';
+import UnpaidInvoicesPage from '@pages/credit-cards/UnpaidInvoices.page';
 import AddCreditCardTransactionPage from '@pages/credit-cards/AddCreditCardTransaction.page';
 import AssistantHistoryPage from '@pages/assistant/AssistantHistory.page';
 import AssistantConversationPage from '@pages/assistant/AssistantConversation.page';
@@ -48,6 +50,7 @@ const privateRouterRoutes = [
       { index: true, element: <HomePage /> },
       { path: 'timeline/filters', element: <TimelinePage /> },
       { path: 'timeline/import', element: <TimelineImportPage /> },
+      { path: 'timeline/uncategorized', element: <CategoryReviewPage /> },
       {
         path: 'timeline',
         element: (
@@ -138,6 +141,7 @@ const privateRouterRoutes = [
         children: [
           { index: true, element: <CreditCardsListPage /> },
           { path: 'create', element: <CreateCreditCardPage /> },
+          { path: 'unpaid', element: <UnpaidInvoicesPage /> },
           { path: ':id', element: <CreateCreditCardPage /> },
         ],
       },

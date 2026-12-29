@@ -3,8 +3,9 @@ import { useForm } from "react-hook-form";
 import { useNavigate, useParams } from "react-router-dom";
 
 import { SelectListOption } from "@components/ui/select-list";
+import { useDeleteRecord } from "@features/record-deletion";
 import { Account, AccountType } from "@models";
-import { useSingleSubmit } from "@pages/core/useSingleSubmit";
+import { useFormSubmit } from "@pages/transactions/useFormSubmit";
 import getRepositories, { waitUntilReady } from "@repositories";
 import {
   BankAccountForm,
@@ -49,6 +50,7 @@ export function useCreateBankAccountModel(): BankAccountViewModel {
       type: AccountType.CURRENT,
       color: "#3b82f6",
       includeInTotal: false,
+      archived: false,
     },
   });
 
@@ -66,11 +68,13 @@ export function useCreateBankAccountModel(): BankAccountViewModel {
 
       reset({
         name: account.name,
-        initialBalance: account.initialBalance,
+        // Old assistant updates may have saved it as null
+        initialBalance: account.initialBalance ?? 0,
         bank: account.bankId,
         type: account.type,
         color: account.color || "#3b82f6",
         includeInTotal: account.includeInTotal,
+        archived: !!account.archived,
       });
     };
 
@@ -81,14 +85,17 @@ export function useCreateBankAccountModel(): BankAccountViewModel {
     };
   }, [id, reset]);
 
-  const onSubmit = useSingleSubmit(async (data: BankAccountForm) => {
+  const deletion = useDeleteRecord("account", id, () => router("/accounts"));
+
+  const onSubmit = useFormSubmit(async (data: BankAccountForm) => {
     if (!data.name.trim() || !data.bank) {
       window.alert(Lang.commons.fillAllFields);
       return false;
     }
 
     const current = id ? getRepositories().accounts.getLocalById(id) : undefined;
-    if (id && !current) return false;
+    // Saving over a deleted account would bring it back
+    if (id && (!current || current._deletedAt)) return false;
 
     const nextAccount = new Account(
       current?.id || "",
@@ -96,7 +103,7 @@ export function useCreateBankAccountModel(): BankAccountViewModel {
       data.initialBalance,
       data.bank,
       data.type as AccountType,
-      current?.archived ?? false,
+      data.archived ?? current?.archived ?? false,
       data.color,
       data.includeInTotal,
     );
@@ -127,5 +134,6 @@ export function useCreateBankAccountModel(): BankAccountViewModel {
     onSubmit,
     banks,
     accountTypes,
+    deletion,
   };
 }

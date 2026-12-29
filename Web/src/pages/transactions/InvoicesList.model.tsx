@@ -2,8 +2,9 @@ import { useEffect, useMemo, useState } from "react";
 import { useNavigate, useParams } from "react-router-dom";
 
 import getRepositories, { waitUntilReady } from "@repositories";
-import { CreditCardInvoice, CreditCardRegistry, RegistryType, toSignedValue } from "@models";
+import { CreditCard, CreditCardRegistry, RegistryType, toSignedValue } from "@models";
 import { buildTimelineReturnPath, isTimelineDetailPath } from "@pages/core/timelineDetailNavigation";
+import { getCurrentInvoiceMonth, getInvoiceDay, getServices, type InvoiceSummary } from "@services";
 import { Month } from "@utils/FinancialMonthPeriod";
 import {
   Invoice,
@@ -12,6 +13,9 @@ import {
   ToMoreRoute,
   Transaction,
 } from "@layouts/transactions/InvoicesList";
+import type { HistoryState } from "@components/HistoryNotice";
+
+import { useInvoiceActions } from "./useInvoiceActions";
 
 type FilterView = "all" | "recurring" | "installments" | "single";
 
@@ -35,9 +39,7 @@ function formatMonthLabel(value: string) {
   return `${MONTHS[month - 1]}/${String(year).slice(2)}`;
 }
 
-function formatInvoiceDate(day: number, monthValue: string) {
-  const [year, month] = monthValue.split("-").map(Number);
-  const date = new Date(year, month - 1, day);
+function formatDate(date: Date) {
   return date.toLocaleDateString(CurrentLangInfo.short, {
     day: "2-digit",
     month: "2-digit",
@@ -45,21 +47,32 @@ function formatInvoiceDate(day: number, monthValue: string) {
   });
 }
 
-function isInvoiceClosed(monthValue: string) {
-  const now = new Date();
-  return monthValue < toMonthValue(now.getFullYear(), now.getMonth() + 1);
-}
+const EMPTY_INVOICE = {
+  closeDate: "", dueDate: "", isCurrent: false, state: "open" as const, suggestClose: false,
+  totalAmount: 0, entriesTotal: 0, difference: 0, duplicates: [], transactions: [],
+};
 
-function createVirtualInvoice(cardId: string, monthValue: string) {
-  const [year, month] = monthValue.split("-").map(Number);
-  return new CreditCardInvoice(
-    "",
-    cardId,
-    new Date(year, month - 1, 1),
-    year,
-    month,
-    0,
-  );
+function toVisualInvoice(summary: InvoiceSummary, card: CreditCard, transactions: Transaction[]): Invoice {
+  const { month, state, total, entriesTotal, difference, invoice, duplicates } = summary;
+  const current = getCurrentInvoiceMonth(card);
+  const closeDate = getInvoiceDay(month, card.closingDay);
+  return {
+    monthYear: toMonthValue(month.year, month.month),
+    closeDate: formatDate(closeDate),
+    dueDate: formatDate(getInvoiceDay(month, card.dueDay)),
+    isCurrent: current.year === month.year && current.month === month.month,
+    state,
+    suggestClose: state === "open" && closeDate <= new Date(),
+    payment: state !== "paid" ? undefined : {
+      account: getRepositories().accounts.getLocalById(invoice?.paymentAccountId)?.name ?? "",
+      date: formatDate(invoice!.paymentDate!),
+    },
+    totalAmount: total,
+    entriesTotal,
+    difference,
+    duplicates: duplicates.map(({ id, value, paid }) => ({ id, total: value, isPaid: paid })),
+    transactions,
+  };
 }
 
 function mapRegistryToTransaction(registry: CreditCardRegistry, onClick?: () => void): Transaction {
@@ -72,11 +85,7 @@ function mapRegistryToTransaction(registry: CreditCardRegistry, onClick?: () => 
     title: registry.description,
     category: category?.name || "Sem categoria",
     amount: Math.abs(registry.value),
-    date: registry.date.toLocaleDateString(CurrentLangInfo.short, {
-      day: "2-digit",
-      month: "2-digit",
-      year: "numeric",
-    }),
+    date: formatDate(registry.date),
     type: toSignedValue(registry) > 0 ? "income" : "expense",
     transactionType: registry.type === RegistryType.CREDIT_RECURRENT ? "recurring" : "credit",
     tags: registry.tags || [],
@@ -95,104 +104,75 @@ export function useInvoicesListModel(): InvoicesListViewModel {
   const [filterView, setFilterView] = useState<FilterView>("all");
   const [selectedMonth, setSelectedMonthState] = useState(() => parseInvoiceRouteValue(selected) || toMonthValue(new Date().getFullYear(), new Date().getMonth() + 1));
   const [creditCardName, setCreditCardName] = useState("");
-  const [currentInvoice, setCurrentInvoice] = useState<Invoice>({
-    monthYear: selectedMonth,
-    closeDate: "",
-    dueDate: "",
-    isClosed: false,
-    isPaid: false,
-    totalAmount: 0,
-    transactions: [],
-  });
+  const [isLoading, setIsLoading] = useState(true);
+  const [history, setHistory] = useState<HistoryState>({ status: "complete" });
+  const [attempt, setAttempt] = useState(0);
+  const [currentInvoice, setCurrentInvoice] = useState<Invoice>({ ...EMPTY_INVOICE, monthYear: selectedMonth });
+  /** The invoice on the screen, null while it is not completely known. */
+  const [summary, setSummary] = useState<InvoiceSummary | null>(null);
+  const actions = useInvoiceActions(summary);
 
-  useEffect(() => {
-    setSelectedMonthState((current) => parseInvoiceRouteValue(selected) || current);
-  }, [selected]);
-
+  // The invoice on the screen stays there until the new one is ready
   useEffect(() => {
     let active = true;
     let dispose: Array<() => void> = [];
+    setIsLoading(true);
+    setSummary(null);
 
-    const sync = () => {
-      if (!active || !cardId) return;
+    const fail = (error: unknown) => {
+      console.error("Could not load the invoice", error);
+      if (!active) return;
+      setHistory({ status: navigator.onLine === false ? "offline" : "failed" });
+      setIsLoading(false);
+    };
 
+    waitUntilReady("accounts", "banks", "creditCards", "categories").then(() => {
+      if (!active) return;
       const repositories = getRepositories();
-      const creditCard = repositories.creditCards.getLocalById(cardId);
-      const invoices = repositories.creditCardsInvoices.getInvoices(cardId);
-      const selectedFromRoute = parseInvoiceRouteValue(selected);
-      const currentInvoice = invoices.find((invoice) => invoice.name === CreditCardInvoice.nowName());
-      const fallbackMonth =
-        (currentInvoice ? toMonthValue(currentInvoice.year, currentInvoice.month) : undefined)
-        || (invoices[invoices.length - 1] ? toMonthValue(invoices[invoices.length - 1].year, invoices[invoices.length - 1].month) : toMonthValue(new Date().getFullYear(), new Date().getMonth() + 1));
-
-      const resolvedMonth = selectedFromRoute || fallbackMonth;
-      const matchedInvoice = invoices.find((invoice) => toMonthValue(invoice.year, invoice.month) === resolvedMonth);
-      const selectedInvoice = matchedInvoice
-        || (selectedFromRoute ? createVirtualInvoice(cardId, resolvedMonth) : invoices[invoices.length - 1]);
-
-      setSelectedMonthState(resolvedMonth);
-      setCreditCardName(creditCard?.name || "Cartão");
-
-      if (!selectedInvoice || !creditCard) {
-        setCurrentInvoice({
-          monthYear: resolvedMonth,
-          closeDate: "",
-          dueDate: "",
-          isClosed: isInvoiceClosed(resolvedMonth),
-          isPaid: false,
-          totalAmount: 0,
-          transactions: [],
-        });
+      const card = repositories.creditCards.getLocalById(cardId);
+      const today = new Date();
+      const { year, month } = card ? getCurrentInvoiceMonth(card) : { year: today.getFullYear(), month: today.getMonth() + 1 };
+      const monthValue = parseInvoiceRouteValue(selected) || toMonthValue(year, month);
+      setSelectedMonthState(monthValue);
+      setCreditCardName(card?.name || "Cartão");
+      if (!card) {
+        setCurrentInvoice({ ...EMPTY_INVOICE, monthYear: monthValue });
+        setIsLoading(false);
         return;
       }
 
-      const monthValue = toMonthValue(selectedInvoice.year, selectedInvoice.month);
-      const registries = repositories.creditCardsTransactions.getRegistriesByInvoice(selectedInvoice);
-      const transactions = [...registries]
-        .sort((left, right) => right.date.getTime() - left.date.getTime())
-        .map((registry) =>
-          mapRegistryToTransaction(
+      const [invoiceYear, invoiceMonth] = monthValue.split("-").map(Number);
+      const watch = () => getServices().invoices.watchMonth({ year: invoiceYear, month: invoiceMonth }, (invoices) => {
+        const invoice = invoices.get(card.id);
+        const transactions = [...invoice.entries]
+          .sort((left, right) => right.date.getTime() - left.date.getTime())
+          .map((registry) => mapRegistryToTransaction(
             registry,
-            () => router(`/creditcards/${cardId}/invoices/${toInvoiceRouteValue(monthValue)}/entry/credit/${registry.id}`),
-          )
-        );
+            () => router(`/creditcards/${card.id}/invoices/${toInvoiceRouteValue(monthValue)}/entry/credit/${registry.id}`),
+          ));
+        setCurrentInvoice(toVisualInvoice(invoice, repositories.creditCards.getLocalById(card.id) ?? card, transactions));
+        setSummary(invoices.complete ? invoice : null);
+        setHistory({ status: invoices.complete ? "complete" : navigator.onLine === false ? "offline" : "failed" });
+        setIsLoading(false);
+      }, fail);
 
-      setCurrentInvoice({
-        monthYear: monthValue,
-        closeDate: formatInvoiceDate(creditCard.closingDay, monthValue),
-        dueDate: formatInvoiceDate(creditCard.dueDay, monthValue),
-        isClosed: isInvoiceClosed(monthValue),
-        isPaid: selectedInvoice.paid,
-        // Invoices that were not saved yet have no value: use the entries, positive for purchases.
-        totalAmount: selectedInvoice.id
-          ? selectedInvoice.value
-          : registries.reduce((total, registry) => total + Math.round(registry.value * 100), 0) / 100,
-        transactions,
-      });
-    };
-
-    const load = async () => {
-      await waitUntilReady("creditCards", "creditCardsInvoices", "creditCardsTransactions", "categories");
-      if (!active) return;
-
-      sync();
-
-      const repositories = getRepositories();
+      let stop = watch();
+      const restart = () => {
+        stop();
+        stop = watch();
+      };
       dispose = [
-        repositories.creditCards.addUpdatedEventListenner(sync),
-        repositories.creditCardsInvoices.addUpdatedEventListenner(sync),
-        repositories.creditCardsTransactions.addUpdatedEventListenner(sync),
-        repositories.categories.addUpdatedEventListenner(sync),
+        () => stop(),
+        repositories.creditCards.addUpdatedEventListenner(restart),
+        repositories.categories.addUpdatedEventListenner(restart),
       ];
-    };
-
-    load();
+    }).catch(fail);
 
     return () => {
       active = false;
       dispose.forEach((unsubscribe) => unsubscribe());
     };
-  }, [cardId, router, selected]);
+  }, [attempt, cardId, router, selected]);
 
   const monthNavigator = useMemo(() => {
     const [year, month] = selectedMonth.split("-").map(Number);
@@ -264,5 +244,9 @@ export function useInvoicesListModel(): InvoicesListViewModel {
     groupedTransactions,
     goToPreviousMonth: () => setSelectedMonth(monthNavigator.previousValue),
     goToNextMonth: () => setSelectedMonth(monthNavigator.nextValue),
+    isLoading,
+    history,
+    retry: () => setAttempt((value) => value + 1),
+    actions,
   };
 }

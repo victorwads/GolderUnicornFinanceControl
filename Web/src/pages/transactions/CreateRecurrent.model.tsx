@@ -1,28 +1,22 @@
 import { useEffect, useState } from "react";
-import { useNavigate, useParams } from "react-router-dom";
+import { useNavigate, useParams, useSearchParams } from "react-router-dom";
 import { useForm } from "react-hook-form";
 
 import type { SelectListOption } from "@components/ui/select-list";
+import { useDeleteRecord } from "@features/record-deletion";
 import { RecurrentTransaction, RecurrentTransactionMetadata, toSignedValue, toStoredValue } from "@models";
 import getRepositories, { waitUntilReady } from "@repositories";
 import { nextMonthlyOccurrences } from "@utils/LocalDate";
-import { CreateRecurrentViewModel, RecurrentForm, ToPreviousRoute } from "@layouts/transactions/CreateRecurrent";
-import { useSingleSubmit } from "@pages/core/useSingleSubmit";
+import { CreateRecurrentViewModel, RecurrentDirection, RecurrentForm, ToPreviousRoute } from "@layouts/transactions/CreateRecurrent";
+import { useFormSubmit } from "@pages/transactions/useFormSubmit";
+import { buildAccountOptions } from "@pages/accounts/accountOptions";
 import { buildHierarchicalCategoryOptions } from "@pages/categories/categorySelectOptions";
 
 import { getRecurrentSourceId } from "./recurrentSource";
+import { useCategoryField } from "./useCategoryField";
 
 /** Same limit shown in the form, which submits without the native validation. */
 const MAX_RECURRENCE_DAY = 28;
-
-function buildAccountOptions(): SelectListOption[] {
-  return getRepositories().accounts.getCacheWithBank(true).map((account) => ({
-    label: account.name,
-    value: account.id,
-    iconUrl: account.bank.logoUrl,
-    backgroundColor: account.color,
-  }));
-}
 
 function buildCardOptions(): SelectListOption[] {
   return getRepositories().creditCards.getCacheWithBank().map((card) => ({
@@ -36,10 +30,14 @@ export function useCreateRecurrentModel(): CreateRecurrentViewModel {
   const navigate = useNavigate();
   const { id } = useParams<{ id?: string }>();
   const isEdit = !!id;
+  const [searchParams] = useSearchParams();
+  /** Set when the form is opened from a timeline filtered by one account. */
+  const filteredAccount = searchParams.get("account");
   const [registry, setRegistry] = useState<RecurrentTransaction | null>(null);
   const [accounts, setAccounts] = useState<SelectListOption[]>([]);
   const [cards, setCards] = useState<SelectListOption[]>([]);
   const [categories, setCategories] = useState<SelectListOption[]>([]);
+  const [chosenDirection, setChosenDirection] = useState<RecurrentDirection | null>(null);
 
   const { register, handleSubmit, setValue, watch, reset } = useForm<RecurrentForm>({
     defaultValues: {
@@ -58,9 +56,11 @@ export function useCreateRecurrentModel(): CreateRecurrentViewModel {
     let active = true;
     let dispose: Array<() => void> = [];
 
+    /** An archived account stays offered to the recurrence that already uses it. */
+    let inUse: string | undefined;
     const syncOptions = () => {
       if (!active) return;
-      setAccounts(buildAccountOptions());
+      setAccounts(buildAccountOptions([inUse]));
       setCards(buildCardOptions());
       setCategories(buildHierarchicalCategoryOptions(getRepositories().categories.getCache()));
     };
@@ -76,6 +76,7 @@ export function useCreateRecurrentModel(): CreateRecurrentViewModel {
         return;
       }
 
+      inUse = current && getRecurrentSourceId(current.recurrentMetadata);
       syncOptions();
       dispose = [
         repositories.accounts.addUpdatedEventListenner(syncOptions),
@@ -111,19 +112,34 @@ export function useCreateRecurrentModel(): CreateRecurrentViewModel {
   const amount = watch("amount");
   const accountOrCard = watch("accountOrCard");
 
+  const storedDirection: RecurrentDirection = registry && toSignedValue(registry) > 0 ? "income" : "expense";
+  // A card only takes expenses; an old card recurrence saved as income can still be corrected.
+  const canChooseDirection = type === "account" || (!!registry?.recurrentMetadata?.isCreditCard && storedDirection === "income");
+  const direction: RecurrentDirection = canChooseDirection ? chosenDirection ?? storedDirection : "expense";
+
+  const categoryField = useCategoryField({
+    watch,
+    setValue,
+    direction,
+    transactionId: registry?.id,
+  });
+
   // An account id is not valid for a card, and vice versa.
   useEffect(() => {
     const options = type === "creditcard" ? cards : accounts;
     if (options.length > 0 && !options.some((option) => option.value === accountOrCard)) {
-      setValue("accountOrCard", isEdit ? "" : options[0].value);
+      const preferred = options.find((option) => option.value === filteredAccount) ?? options[0];
+      setValue("accountOrCard", isEdit ? "" : preferred.value);
     }
-  }, [accountOrCard, accounts, cards, isEdit, setValue, type]);
+  }, [accountOrCard, accounts, cards, filteredAccount, isEdit, setValue, type]);
 
   function generatePreview() {
     return nextMonthlyOccurrences(recurrenceDay, 3);
   }
 
-  const onSubmit = useSingleSubmit(async (data: RecurrentForm) => {
+  const deletion = useDeleteRecord("recurrence", registry?.id, () => navigate("/recurrents"));
+
+  const onSubmit = useFormSubmit(async (data: RecurrentForm) => {
     if (isEdit && !registry) return false;
 
     const isCreditCard = data.type === "creditcard";
@@ -149,9 +165,7 @@ export function useCreateRecurrentModel(): CreateRecurrentViewModel {
         ? { isCreditCard: true, cardId: data.accountOrCard }
         : { isCreditCard: false, accountId: data.accountOrCard }),
     };
-    // The form has no income option: new recurrences are expenses and saved ones keep their direction.
-    const isIncome = !!registry && toSignedValue(registry) > 0;
-    const signedValue = Math.abs(data.amount) * (isIncome ? 1 : -1);
+    const signedValue = Math.abs(data.amount) * (direction === "income" ? 1 : -1);
 
     await getRepositories().recurrentTransactions.set(new RecurrentTransaction(
       registry?.id || "",
@@ -177,15 +191,20 @@ export function useCreateRecurrentModel(): CreateRecurrentViewModel {
     isEdit,
     register,
     handleSubmit,
-    setValue,
+    setValue: categoryField.setValue,
     watch,
     onSubmit,
     type,
+    direction,
+    canChooseDirection,
+    setDirection: setChosenDirection,
     recurrenceDay,
     amount,
     generatePreview,
     accounts,
     categories,
+    categorySuggestion: categoryField.categorySuggestion,
+    deletion,
     cards,
   };
 }

@@ -8,6 +8,7 @@ import './visual/shared.css';
 import TranslationProvider from "./i18n";
 
 import { Toaster } from "@components/ui/toaster";
+import WriteRejectionNotice from "@features/write-rejections/WriteRejectionNotice";
 import { Toaster as Sonner } from "@components/ui/sonner";
 import { TooltipProvider } from "@components/ui/tooltip";
 import { DensityProvider } from "@contexts/DensityContext";
@@ -31,6 +32,7 @@ ReactDOM.createRoot(document.getElementById("root") as HTMLElement).render(
                 <TooltipProvider>
                   <Toaster />
                   <Sonner />
+                  <WriteRejectionNotice />
                   <App />
                 </TooltipProvider>
               </DensityProvider>

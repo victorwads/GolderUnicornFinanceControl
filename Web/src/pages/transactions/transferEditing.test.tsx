@@ -51,8 +51,8 @@ beforeEach(() => {
   repositories.accounts = { getCacheWithBank: () => ['a', 'b', 'c'].map((id) => ({ id, name: id, bank: {} })) };
   repositories.categories = { getCache: () => [] };
   repositories.accountTransactions = {
-    getCache: () => saved.filter((item) => !item._deletedAt),
-    getLocalById: (id: string) => saved.find((item) => item.id === id),
+    loadById: async (id: string) => saved.find((item) => item.id === id),
+    loadTransferLegs: async (leg: any) => saved.filter((item: any) => !item._deletedAt && item.transfer?.transferId === leg.transfer.transferId),
     set, saveAll,
   };
 });
@@ -142,10 +142,12 @@ describe('transfer that cannot be edited', () => {
     expect(saveAll).not.toHaveBeenCalled();
   });
 
-  it.each(['transfer', 'account'])('leaves the %s form when the id does not exist', async (kind) => {
-    const hook = kind === 'transfer' ? useCreateTransferModel : useAccountTransactionModel;
-    renderHook(() => { hook(); }, { wrapper: wrapper(`${base}/${kind}/gone`, `${base}/${kind}/:id`) });
-    await waitFor(() => expect(pathname).toBe('/timeline'));
+  it.each(['transfer', 'account'])('says that the %s does not exist instead of showing a form', async (kind) => {
+    const { result } = renderHook(
+      () => (kind === 'transfer' ? useCreateTransferModel() : useAccountTransactionModel()),
+      { wrapper: wrapper(`${base}/${kind}/gone`, `${base}/${kind}/:id`) }
+    );
+    await waitFor(() => expect(result.current.opening?.state).toBe('missing'));
   });
 
   it.each(['transfer', 'account'])('does not create a record while the %s is loading', async (kind) => {

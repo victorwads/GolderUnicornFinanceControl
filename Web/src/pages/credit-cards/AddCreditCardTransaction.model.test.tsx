@@ -1,10 +1,11 @@
-import { act, renderHook, waitFor } from '@testing-library/react';
+import { act, fireEvent, render, renderHook, screen, waitFor } from '@testing-library/react';
 import type { ReactNode } from 'react';
 import { MemoryRouter, Route, Routes } from 'react-router-dom';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { CreditCard, CreditCardInvoice, CreditCardRegistry } from '@models';
+import { CreditCard, CreditCardRegistry } from '@models';
 import { useInvoicesListModel } from '@pages/transactions/InvoicesList.model';
 import { useAddCreditCardTransactionModel } from './AddCreditCardTransaction.model';
+import AddCreditCardTransactionPage from './AddCreditCardTransaction.page';
 
 const { repositories } = vi.hoisted(() => ({ repositories: {} as any }));
 vi.mock('@repositories', () => ({ default: () => repositories, waitUntilReady: async () => undefined }));
@@ -21,7 +22,7 @@ function wrapper(path: string, pattern = path) {
 }
 
 const form = {
-  card: 'card', invoiceMonth: '2026-11', amount: 100, description: 'Geladeira', category: 'cat', tags: ['casa'], notes: 'n', isInstallment: true, installments: 3,
+  card: 'card', date: '2026-10-05', invoiceMonth: '2026-11', amount: 100, description: 'Geladeira', category: 'cat', tags: ['casa'], notes: 'n', isInstallment: true, installments: 3,
 };
 
 describe('credit card entries', () => {
@@ -41,10 +42,10 @@ describe('credit card entries', () => {
       getCacheWithBank: () => [{ ...card, bank: {} }], getLocalById: () => card, addUpdatedEventListenner: listen,
     };
     repositories.categories = { getCache: () => [], getLocalById: () => undefined, addUpdatedEventListenner: listen };
-    repositories.creditCardsInvoices = { getInvoices: () => [], addUpdatedEventListenner: listen };
+    repositories.creditCardsInvoices = { loadInvoiceMonth: async () => ({ complete: true, items: [] }), addUpdatedEventListenner: listen };
     repositories.creditCardsTransactions = {
-      getLocalById: (id: string) => saved.find((item) => item.id === id), set, saveAll, addUpdatedEventListenner: listen,
-      getRegistriesByInvoice: ({ year, month }: CreditCardInvoice) => saved.filter((item) => item.year === year && item.month === month),
+      loadById: async (id: string) => saved.find((item) => item.id === id), set, saveAll, newId: () => crypto.randomUUID(), addUpdatedEventListenner: listen,
+      loadInvoiceMonth: async (year: number, month: number) => ({ complete: true, items: saved.filter((item) => item.year === year && item.month === month) }),
     };
   });
 
@@ -91,6 +92,40 @@ describe('credit card entries', () => {
     await waitFor(() => expect(result.current.watch('amount')).toBe(33.33));
     await act(async () => result.current.onSubmit({ ...form, isInstallment: false, amount: 40 }));
     expect(set.mock.calls[0][0]).toMatchObject({ id: 'r1', value: expected, date, installment });
+  });
+
+  it('saves a refund as negative and never splits it', async () => {
+    const result = await open();
+    act(() => result.current.setKind('refund'));
+    await act(async () => result.current.onSubmit(form));
+    expect(saveAll).not.toHaveBeenCalled();
+    expect(set.mock.calls[0][0]).toMatchObject({ value: -100, installment: undefined });
+  });
+
+  it('lets an old purchase saved as negative be corrected, and the day of the purchase be changed', async () => {
+    saved = [new CreditCardRegistry('r1', 'card', 12, 2026, new Date(2026, 9, 5, 14), 'Livro', -30)];
+    const result = await open('/entry/r1', '/entry/:id');
+    await waitFor(() => expect(result.current.kind).toBe('refund'));
+    act(() => result.current.setKind('purchase'));
+    await act(async () => result.current.onSubmit({ ...form, isInstallment: false, amount: 30, date: '2026-09-01' }));
+    expect(set.mock.calls[0][0]).toMatchObject({ id: 'r1', value: 30, date: new Date(2026, 8, 1) });
+  });
+
+  it('previews the installments with the values, names and day that are saved', async () => {
+    repositories.categories.getCache = () => [{ id: 'cat', name: 'Casa' }];
+    const listen = () => () => undefined;
+    repositories.categories.addUpdatedEventListenner = listen;
+    render(<MemoryRouter><AddCreditCardTransactionPage /></MemoryRouter>);
+    fireEvent.change(await screen.findByLabelText(Lang.entryKind.purchaseDate), { target: { value: '2026-12-10' } });
+    fireEvent.click(screen.getByRole('switch'));
+    fireEvent.change(screen.getByRole('spinbutton'), { target: { value: '3' } });
+    fireEvent.change(screen.getByDisplayValue('0,00'), { target: { value: '10000' } });
+
+    const money = (value: string) => `R$\u00a0${value}`;
+    expect(screen.getByText(`1x ${money('33,34')} + 2x ${money('33,33')}`)).toBeInTheDocument();
+    expect(screen.getAllByText('Cartão').length).toBeGreaterThan(3);
+    expect(screen.queryByText('card')).toBeNull();
+    expect(screen.getAllByText((_, node) => node?.textContent === 'Compra: 10/12/2026')).toHaveLength(3);
   });
 
   it('does not split an existing entry', async () => {

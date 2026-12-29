@@ -3,8 +3,9 @@ import { useNavigate, useSearchParams } from "react-router-dom";
 
 import getRepositories, { waitUntilReady } from "@repositories";
 import { AccountsRegistry, CreditCard, CreditCardRegistry, RegistryType } from "@models";
-import { parseOfx, ParsedOfxTransaction } from "@features/tabs/timeline/ofxParser";
+import { parseOfx } from "@features/tabs/timeline/ofxParser";
 import { analyzeOfxDuplicates, DuplicateAnalysisItem } from "./TimelineImportDuplicates.helper";
+import { findImported, ImportEntry, toImportEntries } from "./timelineImportIdentity";
 
 import { useSingleSubmit } from "./useSingleSubmit";
 import { TimelineImportViewModel } from "@layouts/core/TimelineImport";
@@ -15,10 +16,12 @@ interface TimelineImportState {
   importType: ImportType;
   selectedAccountId: string;
   selectedCardId: string;
-  transactions: ParsedOfxTransaction[];
+  transactions: ImportEntry[];
   selectedPreviewIds: string[];
   fileName: string;
   isLoadingFile: boolean;
+  /** Reading what already exists in the period of the file. */
+  isComparing: boolean;
   isImporting: boolean;
   error: string | null;
   duplicateHints: Record<string, DuplicateAnalysisItem>;
@@ -26,69 +29,36 @@ interface TimelineImportState {
 
 let timelineImportScreenStateMemory: TimelineImportState | null = null;
 
-function buildPreviewId(transaction: ParsedOfxTransaction): string {
-  return `${transaction.fitId ?? transaction.description}-${transaction.date.getTime()}-${transaction.amount}`;
+const DAY_MS = 24 * 60 * 60 * 1000;
+
+/** The analysis compares entries up to one day apart. */
+function getFileRange(entries: ImportEntry[]) {
+  const times = entries.map(({ transaction }) => transaction.date.getTime());
+  return {
+    start: new Date(times.reduce((a, b) => Math.min(a, b)) - DAY_MS),
+    end: new Date(times.reduce((a, b) => Math.max(a, b)) + 2 * DAY_MS),
+  };
 }
 
-function buildAccountTransactionSignature({ fitId, amount, date, description }: ParsedOfxTransaction): string {
-  if (fitId) {
-    return `ofx:fit:${fitId}`;
-  }
-
-  const normalizedAmount = (Math.round(amount * 100) / 100).toFixed(2);
-  const normalizedDate = date.toISOString().slice(0, 10);
-  const normalizedDescription = description.replace(/\s+/g, " ").trim().toLowerCase();
-
-  return `ofx:${normalizedDate}:${normalizedAmount}:${normalizedDescription}`;
-}
-
-function extractSignatureFromRelatedInfo(relatedInfo?: string): string | null {
-  if (!relatedInfo) return null;
-
-  try {
-    const parsed = JSON.parse(relatedInfo);
-    if (typeof parsed === "string") {
-      return parsed;
-    }
-    if (parsed && typeof parsed === "object") {
-      if (typeof parsed.signature === "string") {
-        return parsed.signature;
-      }
-      if (typeof parsed.fitId === "string" && parsed.fitId.trim() !== "") {
-        return `ofx:fit:${parsed.fitId}`;
-      }
-    }
-  } catch {
-    // keep raw payload fallback
-  }
-
-  return relatedInfo;
-}
-
-function collectAccountSignatures(accountId: string): Set<string> {
-  const signatures = new Set<string>();
-
-  getRepositories().accountTransactions
-    .getCache()
-    .filter((registry) => registry.accountId === accountId)
-    .forEach((registry) => {
-      const signature = extractSignatureFromRelatedInfo(registry.relatedInfo);
-      if (signature) signatures.add(signature);
-    });
-
-  return signatures;
+/**
+ * What the account or card already has in the period of the file, whether or not it is in memory.
+ * Null when part of the period could not be read: without it, importing could repeat entries.
+ */
+async function readExisting(
+  type: ImportType, targetId: string, entries: ImportEntry[]
+): Promise<Array<AccountsRegistry | CreditCardRegistry> | null> {
+  const { accountTransactions, creditCardsTransactions } = getRepositories();
+  const range = getFileRange(entries);
+  const found: Array<AccountsRegistry | CreditCardRegistry> = [];
+  const { complete } = type === "account"
+    ? await accountTransactions.walk({ range }, (items) => { found.push(...items.filter(({ accountId }) => accountId === targetId)); })
+    : await creditCardsTransactions.walk({ range }, (items) => { found.push(...items.filter(({ cardId }) => cardId === targetId)); });
+  return complete ? found : null;
 }
 
 function resolveInvoiceReference(purchaseDate: Date, card: CreditCard) {
-  const invoiceDate = new Date(purchaseDate);
-  if (invoiceDate.getDate() > card.closingDay) {
-    invoiceDate.setMonth(invoiceDate.getMonth() + 1);
-  }
-
-  return {
-    month: invoiceDate.getMonth() + 1,
-    year: invoiceDate.getFullYear(),
-  };
+  const month = { month: purchaseDate.getMonth() + 1, year: purchaseDate.getFullYear() };
+  return CreditCardRegistry.addInvoiceMonths(month, purchaseDate.getDate() > card.closingDay ? 1 : 0);
 }
 
 function formatDateLabel(date: Date, hasTime: boolean, hasSeconds: boolean): string {
@@ -124,14 +94,20 @@ export function useTimelineImportModel(): TimelineImportViewModel {
     selectedPreviewIds: [],
     fileName: "",
     isLoadingFile: false,
+    isComparing: false,
     isImporting: false,
     error: null,
     duplicateHints: {},
   }), [defaultAccountId, defaultCardId]);
 
   const [state, setState] = useState<TimelineImportState>(() => {
-    return timelineImportScreenStateMemory ?? createEmptyState();
+    const kept = timelineImportScreenStateMemory;
+    return kept ? { ...kept, isLoadingFile: false, isComparing: false, isImporting: false } : createEmptyState();
   });
+
+  /** The same entry keeps its id when a failed import is tried again. */
+  const importIds = useRef(new Map<string, string>());
+  const [comparison, setComparison] = useState(0);
 
   const clearPersistedState = useCallback(() => {
     timelineImportScreenStateMemory = null;
@@ -139,7 +115,8 @@ export function useTimelineImportModel(): TimelineImportViewModel {
   }, [createEmptyState]);
 
   useEffect(() => {
-    timelineImportScreenStateMemory = state;
+    // Without a file there is nothing to keep, and it would hide the account or card asked in the address
+    timelineImportScreenStateMemory = state.transactions.length > 0 ? state : null;
   }, [state]);
 
   useEffect(() => {
@@ -149,7 +126,8 @@ export function useTimelineImportModel(): TimelineImportViewModel {
     const sync = () => {
       if (!active) return;
 
-      const nextAccounts = repositories.accounts.getCacheWithBank(true).map((account) => ({
+      // An import creates entries, and archived accounts do not take new ones
+      const nextAccounts = repositories.accounts.getCacheWithBank(false).map((account) => ({
         id: account.id,
         name: account.name,
         iconUrl: account.bank.logoUrl,
@@ -167,13 +145,13 @@ export function useTimelineImportModel(): TimelineImportViewModel {
 
       setState((prev) => ({
         ...prev,
-        selectedAccountId: prev.selectedAccountId || nextAccounts[0]?.id || "",
+        selectedAccountId: nextAccounts.some(({ id }) => id === prev.selectedAccountId) ? prev.selectedAccountId : nextAccounts[0]?.id || "",
         selectedCardId: prev.selectedCardId || nextCards[0]?.id || "",
       }));
     };
 
     const load = async () => {
-      await waitUntilReady("accounts", "banks", "creditCards", "accountTransactions");
+      await waitUntilReady("accounts", "banks", "creditCards", "categories");
       if (!active) return;
 
       sync();
@@ -223,8 +201,9 @@ export function useTimelineImportModel(): TimelineImportViewModel {
           ? reader.result
           : new TextDecoder().decode(reader.result as ArrayBuffer);
 
-        const parsed = parseOfx(raw);
-        const selectedPreviewIds = parsed.map(buildPreviewId);
+        const parsed = toImportEntries(parseOfx(raw));
+        const selectedPreviewIds = parsed.map(({ previewId }) => previewId);
+        importIds.current.clear();
 
         setState((prev) => ({
           ...prev,
@@ -296,13 +275,15 @@ export function useTimelineImportModel(): TimelineImportViewModel {
       ? cards.find((item) => item.id === state.selectedCardId)?.name
       : accountOptions.find((item) => item.id === state.selectedAccountId)?.name;
 
-    return state.transactions.map((transaction) => {
+    return state.transactions.map(({ previewId, transaction }) => {
       const normalizedAmount = state.importType === "credit"
         ? Math.abs(transaction.amount)
         : transaction.amount;
+      const duplicate = state.duplicateHints[previewId];
+      const matched = duplicate?.matched;
 
       return {
-        id: buildPreviewId(transaction),
+        id: previewId,
         title: transaction.description,
         category: Lang.timeline.importOfx,
         account: selectedSourceName,
@@ -310,40 +291,29 @@ export function useTimelineImportModel(): TimelineImportViewModel {
         dateLabel: formatDateLabel(transaction.date, transaction.hasTime, transaction.hasSeconds),
         type: state.importType === "account" && transaction.amount >= 0 ? "income" as const : "expense" as const,
         transactionType: state.importType === "credit" ? "credit" as const : "debit" as const,
-        selected: state.selectedPreviewIds.includes(buildPreviewId(transaction)),
-        duplicateState: state.duplicateHints[buildPreviewId(transaction)]?.state ?? "none",
-        duplicateReason: state.duplicateHints[buildPreviewId(transaction)]?.reason,
-        duplicateMatched: state.duplicateHints[buildPreviewId(transaction)]?.matched
+        selected: state.selectedPreviewIds.includes(previewId),
+        duplicateState: duplicate?.state ?? "none",
+        duplicateReason: duplicate?.reason,
+        duplicateMatched: matched
           ? {
-              ...state.duplicateHints[buildPreviewId(transaction)]!.matched!,
-              category: categoriesById.get(state.duplicateHints[buildPreviewId(transaction)]!.matched!.categoryId || "") || "Sem categoria",
-              dateLabel: state.duplicateHints[buildPreviewId(transaction)]!.matched!.date.toLocaleString(CurrentLangInfo.short),
-              type: state.duplicateHints[buildPreviewId(transaction)]!.matched!.value >= 0 ? "income" as const : "expense" as const,
+              ...matched,
+              category: categoriesById.get(matched.categoryId || "") || "Sem categoria",
+              dateLabel: matched.date.toLocaleString(CurrentLangInfo.short),
+              type: matched.value >= 0 ? "income" as const : "expense" as const,
             }
           : undefined,
       };
     });
   }, [accountOptions, cards, state.transactions, state.importType, state.selectedAccountId, state.selectedCardId, state.selectedPreviewIds, state.duplicateHints, categoriesById]);
 
-  const previewIncome = useMemo(() => {
-    if (state.importType === "credit") return 0;
-    return state.transactions
-      .filter((item) => state.selectedPreviewIds.includes(buildPreviewId(item)))
-      .filter((item) => item.amount > 0)
-      .reduce((acc, item) => acc + item.amount, 0);
-  }, [state.importType, state.selectedPreviewIds, state.transactions]);
-
-  const previewExpense = useMemo(() => {
-    if (state.importType === "credit") {
-      return state.transactions
-        .filter((item) => state.selectedPreviewIds.includes(buildPreviewId(item)))
-        .reduce((acc, item) => acc + Math.abs(item.amount), 0);
-    }
-    return state.transactions
-      .filter((item) => state.selectedPreviewIds.includes(buildPreviewId(item)))
-      .filter((item) => item.amount < 0)
-      .reduce((acc, item) => acc + Math.abs(item.amount), 0);
-  }, [state.selectedPreviewIds, state.transactions, state.importType]);
+  const selectedAmounts = useMemo(() => {
+    const selected = new Set(state.selectedPreviewIds);
+    return state.transactions.filter(({ previewId }) => selected.has(previewId)).map(({ transaction }) => transaction.amount);
+  }, [state.selectedPreviewIds, state.transactions]);
+  const sumOf = (amounts: number[]) => amounts.reduce((total, amount) => total + Math.abs(amount), 0);
+  const isCredit = state.importType === "credit";
+  const previewIncome = isCredit ? 0 : sumOf(selectedAmounts.filter((amount) => amount > 0));
+  const previewExpense = sumOf(isCredit ? selectedAmounts : selectedAmounts.filter((amount) => amount < 0));
 
   const selectedCount = state.selectedPreviewIds.length;
   const totalCount = state.transactions.length;
@@ -351,153 +321,121 @@ export function useTimelineImportModel(): TimelineImportViewModel {
     return previewItems.filter((item) => item.selected && item.duplicateState === "warning").length;
   }, [previewItems]);
 
+  const targetId = isCredit ? state.selectedCardId : state.selectedAccountId;
+
   useEffect(() => {
-    if (!state.transactions.length) return;
+    const { importType, transactions } = state;
+    if (!transactions.length || !targetId) return;
+    let active = true;
 
-    const existing = state.importType === "account"
-      ? repositories.accountTransactions.getCache().filter((item) => item.accountId === state.selectedAccountId)
-      : repositories.creditCardsTransactions.getCache().filter((item) => item.cardId === state.selectedCardId);
-
-    const analysis = analyzeOfxDuplicates(state.transactions, existing);
-    const blockedSet = new Set(analysis.autoDeselectedIds);
-
-    setState((prev) => {
-      const nextSelected = prev.selectedPreviewIds.filter((id) => !blockedSet.has(id));
-      return {
-        ...prev,
-        selectedPreviewIds: nextSelected,
-        duplicateHints: analysis.byPreviewId,
-      };
-    });
-  }, [
-    repositories.accountTransactions,
-    repositories.creditCardsTransactions,
-    state.importType,
-    state.selectedAccountId,
-    state.selectedCardId,
-    state.transactions,
-  ]);
-
-  const importAccounts = useCallback(async (entries: ParsedOfxTransaction[], accountId: string) => {
-    const existingSignatures = collectAccountSignatures(accountId);
-
-    const registries = entries.reduce<AccountsRegistry[]>((acc, transaction) => {
-      const signature = buildAccountTransactionSignature(transaction);
-      if (existingSignatures.has(signature)) {
-        return acc;
+    const compare = async () => {
+      setState((prev) => ({ ...prev, isComparing: true }));
+      const existing = await readExisting(importType, targetId, transactions).catch((error) => {
+        console.error("Could not read the entries of the period", error);
+        return null;
+      });
+      if (!active) return;
+      if (!existing) {
+        setState((prev) => ({ ...prev, isComparing: false, duplicateHints: {}, error: Lang.timeline.importOfxCannotCompare }));
+        return;
       }
 
-      existingSignatures.add(signature);
-
-      const importMeta = JSON.stringify({
-        source: "ofx",
-        fileName: state.fileName,
-        fitId: transaction.fitId ?? null,
-        signature,
-      });
-
-      acc.push(
-        new AccountsRegistry(
-          crypto.randomUUID(),
-          RegistryType.ACCOUNT,
-          accountId,
-          Math.round(transaction.amount * 100) / 100,
-          transaction.description,
-          transaction.date,
-          true,
-          [],
-          undefined,
-          undefined,
-          importMeta,
-        )
+      const imported = findImported(transactions, existing);
+      const importedIds = new Set([...imported.values()].map(({ id }) => id));
+      // An entry already recognized cannot also be the duplicate of another one of the file
+      const analysis = analyzeOfxDuplicates(
+        transactions.filter(({ previewId }) => !imported.has(previewId)).map(({ transaction }) => transaction),
+        existing.filter(({ id }) => !importedIds.has(id)),
       );
+      const autoDeselected = new Set(analysis.autoDeselectedIds);
+      const hints: TimelineImportState["duplicateHints"] = {};
+      const deselected = new Set<string>();
+      for (const { previewId, analysisId } of transactions) {
+        const matched = imported.get(previewId);
+        hints[previewId] = matched
+          ? { state: "blocked", reason: Lang.timeline.importOfxAlreadyImported, matched }
+          : analysis.byPreviewId[analysisId];
+        if (matched || autoDeselected.has(analysisId)) deselected.add(previewId);
+      }
 
-      return acc;
-    }, []);
+      setState((prev) => ({
+        ...prev,
+        isComparing: false,
+        selectedPreviewIds: prev.selectedPreviewIds.filter((id) => !deselected.has(id)),
+        duplicateHints: hints,
+      }));
+    };
 
-    await repositories.accountTransactions.saveAll(registries);
-  }, [repositories.accountTransactions, state.fileName]);
+    void compare();
+    return () => { active = false; };
+  }, [state.importType, targetId, state.transactions, comparison]);
 
-  const importCredit = useCallback(async (entries: ParsedOfxTransaction[], cardId: string) => {
-    const card = repositories.creditCards.getCacheWithBank().find((item) => item.id === cardId)
-      ?? repositories.creditCards.getLocalById(cardId);
+  const createRegistry = (entry: ImportEntry, importType: ImportType): AccountsRegistry | CreditCardRegistry => {
+    const { identity, previewId, transaction: { amount, date, description, fitId } } = entry;
+    const key = `${importType} ${targetId} ${previewId}`;
+    const id = importIds.current.get(key) ?? crypto.randomUUID();
+    importIds.current.set(key, id);
+    const info = { source: "ofx", fileName: state.fileName, fitId: fitId ?? null, identity };
 
+    if (importType === "account") {
+      return new AccountsRegistry(
+        id, RegistryType.ACCOUNT, targetId, Math.round(amount * 100) / 100, description, date, true, [],
+        undefined, undefined, JSON.stringify(info),
+      );
+    }
+
+    const card = repositories.creditCards.getLocalById(targetId);
     if (!card) throw new Error("Credit card not found");
-
-    const registries = entries.map(({ amount, date, description, fitId }) => {
-      const { month, year } = resolveInvoiceReference(date, card as CreditCard);
-
-      return new CreditCardRegistry(
-        crypto.randomUUID(),
-        cardId,
-        month,
-        year,
-        date,
-        description,
-        Math.round(Math.abs(amount) * 100) / 100,
-        [],
-        undefined,
-        undefined,
-        {
-          source: "ofx",
-          fileName: state.fileName,
-          fitId: fitId ?? null,
-        }
-      );
-    });
-
-    await repositories.creditCardsTransactions.saveAll(registries);
-  }, [repositories.creditCards, repositories.creditCardsTransactions, state.fileName]);
+    const { month, year } = resolveInvoiceReference(date, card);
+    return new CreditCardRegistry(
+      id, targetId, month, year, date, description, Math.round(Math.abs(amount) * 100) / 100, [],
+      undefined, undefined, info,
+    );
+  };
 
   const importTransactions = useSingleSubmit(async () => {
-    const selectedTransactions = state.transactions.filter((item) =>
-      state.selectedPreviewIds.includes(buildPreviewId(item))
-    );
-
-    if (!selectedTransactions.length) {
-      setState((prev) => ({ ...prev, error: Lang.timeline.importOfxNoTransactions }));
-      return false;
-    }
-
-    if (state.importType === "account" && !state.selectedAccountId) {
-      setState((prev) => ({ ...prev, error: Lang.commons.fillAllFields }));
-      return false;
-    }
-
-    if (state.importType === "credit" && !state.selectedCardId) {
-      setState((prev) => ({ ...prev, error: Lang.commons.fillAllFields }));
-      return false;
-    }
+    const { importType } = state;
+    const fail = (error: string) => {
+      setState((prev) => ({ ...prev, isImporting: false, error }));
+      return false as const;
+    };
+    const selected = state.transactions.filter(({ previewId }) => state.selectedPreviewIds.includes(previewId));
+    if (!selected.length) return fail(Lang.timeline.importOfxNoTransactions);
+    if (!targetId) return fail(Lang.commons.fillAllFields);
 
     setState((prev) => ({ ...prev, isImporting: true, error: null }));
-
+    const repository = importType === "account" ? repositories.accountTransactions : repositories.creditCardsTransactions;
+    let registries: Array<AccountsRegistry | CreditCardRegistry> = [];
     try {
-      if (state.importType === "account") {
-        await importAccounts(selectedTransactions, state.selectedAccountId);
-      } else {
-        await importCredit(selectedTransactions, state.selectedCardId);
-      }
+      // Read again: something may have been saved since the preview, here or in another device
+      const existing = await readExisting(importType, targetId, state.transactions);
+      if (!existing) return fail(Lang.timeline.importOfxCannotCompare);
 
-      alert(Lang.timeline.importOfxSuccess);
+      const imported = findImported(state.transactions, existing);
+      registries = selected.filter(({ previewId }) => !imported.has(previewId)).map((entry) => createRegistry(entry, importType));
+      await (repository.saveAll as (items: typeof registries) => Promise<unknown>).call(repository, registries);
+
+      alert(Lang.timeline.importOfxDone(registries.length, selected.length - registries.length));
       clearPersistedState();
       navigate("/timeline");
     } catch (error) {
       console.error("OFX import failed", error);
-      setState((prev) => ({ ...prev, error: Lang.timeline.importOfxError }));
-      return false;
-    } finally {
-      setState((prev) => ({ ...prev, isImporting: false }));
+      // It is saved in parts, and the first refused one ends the import
+      const saved = registries.filter(({ id }) => repository.getLocalById(id)).length;
+      if (!saved) return fail(Lang.timeline.importOfxError);
+      setComparison((count) => count + 1);
+      return fail(Lang.timeline.importOfxPartial(saved, registries.length - saved));
     }
   });
 
   const status = useMemo(() => {
-    if (state.isLoadingFile) return Lang.commons.loading;
+    if (state.isLoadingFile || state.isComparing) return Lang.commons.loading;
     if (state.error) return state.error;
     if (state.transactions.length > 0) {
       return Lang.timeline.importOfxLoaded(state.transactions.length);
     }
     return null;
-  }, [state.error, state.isLoadingFile, state.transactions.length]);
+  }, [state.error, state.isLoadingFile, state.isComparing, state.transactions.length]);
 
   return {
     goBack: () => {
@@ -516,7 +454,7 @@ export function useTimelineImportModel(): TimelineImportViewModel {
     openFilePicker,
     onFileInputChange,
     fileInputRef,
-    isLoadingFile: state.isLoadingFile,
+    isLoadingFile: state.isLoadingFile || state.isComparing,
     isImporting: state.isImporting,
     error: state.error,
     status,

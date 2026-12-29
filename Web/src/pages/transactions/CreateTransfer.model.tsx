@@ -9,20 +9,22 @@ import {
   ToPreviousRoute,
   TransferForm,
 } from "@layouts/transactions/CreateTransfer";
+import { useDeleteRecord } from "@features/record-deletion";
 import { AccountsRegistry, TransferTransaction } from "@models";
+import { buildAccountOptions } from "@pages/accounts/accountOptions";
 import { buildTimelineReturnPath, isTimelineDetailPath } from "@pages/core/timelineDetailNavigation";
-import { useSingleSubmit } from "@pages/core/useSingleSubmit";
+import { useFormSubmit } from "@pages/transactions/useFormSubmit";
 import getRepositories, { waitUntilReady } from "@repositories";
 import { parseLocalDate, toDateInputValue } from "@utils/LocalDate";
 
-import { findTransferLegs, isTransfer, withChanges } from "./transferLegs";
+import { isTransfer, loadTransferPair, type TransferLegs, withChanges } from "./transferLegs";
+import { useOpening } from "./useOpening";
 
 const DEFAULT_DESCRIPTION = "Transferência";
 const INCOMPLETE_TRANSFER_WARNING =
   "Esta transferência está incompleta: falta o vínculo com o lançamento da outra conta. Ela não pode ser alterada aqui.";
 
-function toForm(registry: AccountsRegistry): TransferForm {
-  const legs = findTransferLegs(registry);
+function toForm(registry: AccountsRegistry, legs: TransferLegs | undefined): TransferForm {
   const isSource = registry.value < 0;
   const { value, date, tags, observation } = legs?.source ?? registry;
   return {
@@ -35,19 +37,6 @@ function toForm(registry: AccountsRegistry): TransferForm {
   };
 }
 
-function buildAccountOptions(): SelectListOption[] {
-  return getRepositories()
-    .accounts
-    .getCacheWithBank(true)
-    .map((account) => ({
-      label: account.name,
-      value: account.id,
-      iconUrl: account.bank.logoUrl,
-      backgroundColor: account.color,
-    }))
-    .sort((left, right) => left.label.localeCompare(right.label));
-}
-
 /** `warning` explains why the opened transfer cannot be saved. */
 export function useCreateTransferModel(): CreateTransferViewModel & { warning?: string } {
   const navigate = useNavigate();
@@ -57,6 +46,7 @@ export function useCreateTransferModel(): CreateTransferViewModel & { warning?: 
   const isEdit = !!id;
   const [opened, setOpened] = useState<{ form: TransferForm; warning?: string } | null>(null);
   const [accounts, setAccounts] = useState<SelectListOption[]>([]);
+  const { opening, attempt, setState, fail } = useOpening(id);
 
   const { register, handleSubmit, setValue, watch, reset } = useForm<TransferForm>({
     defaultValues: {
@@ -72,49 +62,68 @@ export function useCreateTransferModel(): CreateTransferViewModel & { warning?: 
   useEffect(() => {
     let active = true;
 
+    const options = (inUse?: string[]) =>
+      buildAccountOptions(inUse).sort((left, right) => left.label.localeCompare(right.label));
+
     const load = async () => {
-      await waitUntilReady("accounts", "banks", "accountTransactions");
+      // Never the whole collection of entries: creating reads none, editing only the two sides
+      await waitUntilReady("accounts", "banks");
       if (!active) return;
 
-      const availableAccounts = buildAccountOptions();
-      setAccounts(availableAccounts);
-
       if (id) {
-        const registry = getRepositories().accountTransactions.getLocalById(id);
-        if (!registry || registry._deletedAt || !isTransfer(registry)) {
+        const registry = await getRepositories().accountTransactions.loadById(id);
+        if (!active) return;
+        if (!registry || registry._deletedAt) {
+          setState("missing");
+          return;
+        }
+        if (!isTransfer(registry)) {
           navigate(buildTimelineReturnPath(location.search), { replace: true });
           return;
         }
-        const form = toForm(registry);
-        setOpened({ form, warning: findTransferLegs(registry) ? undefined : INCOMPLETE_TRANSFER_WARNING });
+        const { legs, mayBeElsewhere } = await loadTransferPair(registry);
+        if (!active) return;
+        if (mayBeElsewhere) {
+          setState("offline");
+          return;
+        }
+        const form = toForm(registry, legs);
+        setAccounts(options([form.fromAccount, form.toAccount]));
+        setOpened({ form, warning: legs ? undefined : INCOMPLETE_TRANSFER_WARNING });
+        setState(undefined);
         reset(form);
         return;
       }
 
+      const availableAccounts = options();
+      setAccounts(availableAccounts);
       const accountFromQuery = searchParams.get("account") || "";
-      const defaultFrom = accountFromQuery || availableAccounts[0]?.value || "";
+      const isOffered = availableAccounts.some((account) => account.value === accountFromQuery);
+      const defaultFrom = isOffered ? accountFromQuery : availableAccounts[0]?.value || "";
       const defaultTo = availableAccounts.find((account) => account.value !== defaultFrom)?.value || "";
 
       if (defaultFrom) setValue("fromAccount", defaultFrom);
       if (defaultTo) setValue("toAccount", defaultTo);
     };
 
-    load();
+    load().catch((error) => { if (active) fail(error); });
 
     return () => {
       active = false;
     };
-  }, [id, location.search, navigate, reset, searchParams, setValue]);
+  }, [attempt, fail, id, location.search, navigate, reset, searchParams, setState, setValue]);
 
   function close() {
     navigate(isTimelineDetailPath(location.pathname) ? buildTimelineReturnPath(location.search) : "/timeline");
   }
 
+  const deletion = useDeleteRecord("transfer", opened ? id : undefined, close);
+
   /** Applies only what the user changed to both sides, in one batch. */
   async function saveChanges(data: TransferForm, original: TransferForm, date: Date) {
     // Read again: the transfer may have changed or been deleted while the form was open.
-    const registry = id ? getRepositories().accountTransactions.getLocalById(id) : undefined;
-    const legs = registry && !registry._deletedAt ? findTransferLegs(registry) : undefined;
+    const registry = id ? await getRepositories().accountTransactions.loadById(id) : undefined;
+    const legs = registry && !registry._deletedAt ? (await loadTransferPair(registry)).legs : undefined;
     if (!legs) {
       window.alert(INCOMPLETE_TRANSFER_WARNING);
       return false;
@@ -150,7 +159,7 @@ export function useCreateTransferModel(): CreateTransferViewModel & { warning?: 
     ]);
   }
 
-  const onSubmit = useSingleSubmit(async (data: TransferForm) => {
+  const onSubmit = useFormSubmit(async (data: TransferForm) => {
     if (isEdit && !opened) return false;
     if (opened?.warning) {
       window.alert(opened.warning);
@@ -217,6 +226,8 @@ export function useCreateTransferModel(): CreateTransferViewModel & { warning?: 
     navigate: onNavigate,
     isEdit,
     warning: opened?.warning,
+    deletion,
+    opening,
     register,
     handleSubmit,
     setValue,

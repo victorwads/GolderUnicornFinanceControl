@@ -1,3 +1,4 @@
+import { pickTransferLegs } from "@features/record-deletion/services/recordRules";
 import { AccountsRegistry, RegistryType, TransferTransaction } from "@models";
 import getRepositories from "@repositories";
 
@@ -10,17 +11,19 @@ export function isTransfer(registry: AccountsRegistry): boolean {
   return registry.type === RegistryType.TRANSFER || !!(registry as Partial<TransferTransaction>).transfer;
 }
 
-/** Both sides of a transfer, or undefined when the link or one of the sides is missing. */
-export function findTransferLegs(registry: AccountsRegistry): TransferLegs | undefined {
+/**
+ * Both sides of a transfer; `legs` is undefined when the link or one of the sides is missing.
+ * `mayBeElsewhere`: the other side was not found, but there is no connection to look further.
+ */
+export async function loadTransferPair(registry: AccountsRegistry) {
   const transferId = (registry as Partial<TransferTransaction>).transfer?.transferId;
-  if (!transferId) return undefined;
+  if (!transferId) return { legs: undefined, mayBeElsewhere: false };
 
-  const legs = (getRepositories().accountTransactions.getCache() as Partial<TransferTransaction>[])
-    .filter((item) => item.transfer?.transferId === transferId) as TransferTransaction[];
-  // The sign tells the real direction of the money.
-  const source = legs.find((leg) => leg.value < 0);
-  const target = legs.find((leg) => leg.value > 0);
-  return legs.length === 2 && source && target ? { source, target } : undefined;
+  const found = await getRepositories().accountTransactions.loadTransferLegs(registry);
+  const legs: TransferLegs | undefined = pickTransferLegs(
+    found.filter((leg) => !leg._deletedAt) as TransferTransaction[]
+  );
+  return { legs, mayBeElsewhere: found.length < 2 && navigator.onLine === false };
 }
 
 /** Copies a record so that the one in cache is only replaced after the save. */

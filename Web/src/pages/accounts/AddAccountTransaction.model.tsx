@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useState } from "react";
 import { useForm } from "react-hook-form";
 import { useLocation, useNavigate, useParams } from "react-router-dom";
 
@@ -8,8 +8,12 @@ import getRepositories, { waitUntilReady } from "@repositories";
 import { AccountsRegistry, RegistryType } from "@models";
 import { buildHierarchicalCategoryOptions } from "@pages/categories/categorySelectOptions";
 import routes from "@features/navigate";
+import { useDeleteRecord } from "@features/record-deletion";
 import { isTransfer, withChanges } from "@pages/transactions/transferLegs";
-import { useSingleSubmit } from "@pages/core/useSingleSubmit";
+import { useCategoryField } from "@pages/transactions/useCategoryField";
+import { useFormSubmit } from "@pages/transactions/useFormSubmit";
+import { useOpening } from "@pages/transactions/useOpening";
+import { buildAccountOptions } from "./accountOptions";
 import { buildTimelineReturnPath, isTimelineDetailPath } from "@pages/core/timelineDetailNavigation";
 import { resolveEditedDate, toDateInputValue } from "@utils/LocalDate";
 
@@ -22,6 +26,7 @@ export function useAccountTransactionModel(): AccountTransactionViewModel {
   const [registry, setRegistry] = useState<AccountsRegistry | null>(null);
   const [accounts, setAccounts] = useState<SelectListOption[]>([]);
   const [categories, setCategories] = useState<SelectListOption[]>([]);
+  const { opening, attempt, setState, fail } = useOpening(id);
 
   const { register, handleSubmit, setValue, watch, reset } = useForm<AccountTransactionForm>({
     defaultValues: {
@@ -40,32 +45,29 @@ export function useAccountTransactionModel(): AccountTransactionViewModel {
     let active = true;
 
     const sync = async () => {
-      await waitUntilReady("accounts", "banks", "categories", "accountTransactions");
+      // Never the whole collection of entries: creating reads none, editing only the opened one
+      await waitUntilReady("accounts", "banks", "categories");
       if (!active) return;
 
       const repositories = getRepositories();
-      const availableAccounts = repositories.accounts.getCacheWithBank(true).map<SelectListOption>((account) => ({
-        label: account.name,
-        value: account.id,
-        iconUrl: account.bank.logoUrl,
-        backgroundColor: account.color,
-      }));
-
-      const availableCategories = buildHierarchicalCategoryOptions(repositories.categories.getCache());
-
-      setAccounts(availableAccounts);
-      setCategories(availableCategories);
+      setCategories(buildHierarchicalCategoryOptions(repositories.categories.getCache()));
 
       if (!id) {
-        if (availableAccounts[0]) {
-          setValue("account", watch("account") || availableAccounts[0].value);
+        const availableAccounts = buildAccountOptions();
+        setAccounts(availableAccounts);
+        // Set when the form is opened from a timeline filtered by one account
+        const filtered = new URLSearchParams(location.search).get("account");
+        const preferred = availableAccounts.find((account) => account.value === filtered) ?? availableAccounts[0];
+        if (preferred) {
+          setValue("account", watch("account") || preferred.value);
         }
         return;
       }
 
-      const existingRegistry = repositories.accountTransactions.getLocalById(id);
+      const existingRegistry = await repositories.accountTransactions.loadById(id);
+      if (!active) return;
       if (!existingRegistry || existingRegistry._deletedAt) {
-        navigate(buildTimelineReturnPath(location.search), { replace: true });
+        setState("missing");
         return;
       }
       if (isTransfer(existingRegistry)) {
@@ -74,7 +76,9 @@ export function useAccountTransactionModel(): AccountTransactionViewModel {
         return;
       }
 
+      setAccounts(buildAccountOptions([existingRegistry.accountId]));
       setRegistry(existingRegistry);
+      setState(undefined);
       reset({
         account: existingRegistry.accountId,
         amount: Math.abs(existingRegistry.value),
@@ -87,18 +91,23 @@ export function useAccountTransactionModel(): AccountTransactionViewModel {
       });
     };
 
-    sync();
+    sync().catch((error) => { if (active) fail(error); });
 
     return () => {
       active = false;
     };
-  }, [id, location.search, navigate, reset, setValue, watch]);
+  }, [attempt, fail, id, location.search, navigate, reset, setState, setValue, watch]);
 
   const isEdit = !!id;
-  const isIncome = useMemo(() => {
-    if (registry) return registry.value >= 0;
-    return isExplicitIncomeRoute;
-  }, [isExplicitIncomeRoute, registry]);
+  const [chosenIncome, setIsIncome] = useState<boolean | null>(null);
+  const isIncome = chosenIncome ?? (registry ? registry.value >= 0 : isExplicitIncomeRoute);
+
+  const categoryField = useCategoryField({
+    watch,
+    setValue,
+    direction: isIncome ? "income" : "expense",
+    transactionId: registry?.id,
+  });
 
   const navigateBack = () => {
     if (isTimelineDetailPath(location.pathname)) {
@@ -108,6 +117,8 @@ export function useAccountTransactionModel(): AccountTransactionViewModel {
 
     navigate(-1);
   };
+
+  const deletion = useDeleteRecord("accountEntry", registry?.id, navigateBack);
 
   function onNavigate(route: AccountTransactionRoute) {
     switch (true) {
@@ -121,7 +132,7 @@ export function useAccountTransactionModel(): AccountTransactionViewModel {
     }
   }
 
-  const onSubmit = useSingleSubmit(async (data: AccountTransactionForm) => {
+  const onSubmit = useFormSubmit(async (data: AccountTransactionForm) => {
     if (isEdit && !registry) return false;
 
     const accountId = data.account;
@@ -159,12 +170,16 @@ export function useAccountTransactionModel(): AccountTransactionViewModel {
     navigate: onNavigate,
     isEdit,
     isIncome,
+    setIsIncome,
     register,
     accounts,
     categories,
+    categorySuggestion: categoryField.categorySuggestion,
+    deletion,
+    opening,
     handleSubmit,
     onSubmit,
-    setValue,
+    setValue: categoryField.setValue,
     watch,
   };
 }

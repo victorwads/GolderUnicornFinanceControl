@@ -29,7 +29,7 @@ describe('account transaction dates in America/Sao_Paulo', () => {
     window.alert = vi.fn();
     repositories.accounts = { getCacheWithBank: () => [{ id: 'acc', name: 'Conta', bank: {} }] };
     repositories.categories = { getCache: () => [] };
-    repositories.accountTransactions = { getLocalById: (id: string) => id === 't1' ? registry : undefined, set };
+    repositories.accountTransactions = { loadById: async (id: string) => id === 't1' ? registry : undefined, set };
   });
 
   const form = { account: 'acc', amount: 10, description: 'Mercado', date: '2026-03-01', category: '', tags: [], notes: '', isPaid: true };
@@ -51,6 +51,22 @@ describe('account transaction dates in America/Sao_Paulo', () => {
     await act(async () => { await Promise.all([result.current.onSubmit(form), result.current.onSubmit(form)]); });
     expect(set).toHaveBeenCalledTimes(1);
   });
+
+  it('turns a saved expense into an income', async () => {
+    const { result } = renderHook(useAccountTransactionModel, { wrapper: wrapper('/entry/t1', '/entry/:id') });
+    await waitFor(() => expect(result.current.watch('description')).toBe('Mercado'));
+    expect(result.current.isIncome).toBe(false);
+    act(() => result.current.setIsIncome(true));
+    await act(async () => result.current.onSubmit(form));
+    expect(set.mock.calls[0][0].value).toBe(10);
+  });
+
+  it.each([['other', 'other'], ['other,acc', 'acc'], ['', 'acc']])(
+    'starts a new entry on the account of a timeline filtered by "%s"', async (filter, expected) => {
+      repositories.accounts = { getCacheWithBank: () => ['acc', 'other'].map((id) => ({ id, name: id, bank: {} })) };
+      const { result } = renderHook(useAccountTransactionModel, { wrapper: wrapper(`/create?account=${filter}`, '/create') });
+      await waitFor(() => expect(result.current.watch('account')).toBe(expected));
+    });
 
   it('keeps date and time when the day is not edited', async () => {
     await edit('2026-03-01');

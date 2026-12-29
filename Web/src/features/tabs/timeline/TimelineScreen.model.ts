@@ -2,7 +2,7 @@ import { useCallback, useEffect, useState } from "react";
 import { useParams, useSearchParams } from "react-router-dom";
 
 import getRepositories from "@repositories";
-import { getServices, TimelineFilterPeriod } from "@services";
+import { getServices, sumBalances, TimelineFilterPeriod } from "@services";
 import { Account, RegistryWithDetails } from "@models";
 import { Month, MonthKey } from "@utils/FinancialMonthPeriod";
 
@@ -50,7 +50,8 @@ export const useTimeline = () => {
       search: searchValue,
     });
 
-    setCurrentBalance(balance.getBalance(accountIds, period.end));
+    balance.load(accountIds.length > 0 ? accountIds : accounts.getCache().map(({ id }) => id), period.end)
+      .then(({ accounts: values }) => setCurrentBalance(sumBalances(values.values())));
     setRegistries(registries);
     setLoading(false);
   }, [categoryIds, accountIds, showArchived, period, searchValue]);

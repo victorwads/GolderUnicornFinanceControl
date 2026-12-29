@@ -4,7 +4,7 @@ import { CreditCard, Account, HomeViewModel } from "@layouts/core/Home";
 import getRepositories, { CreditCardWithInfos, waitUntilReady } from "@repositories";
 import { WithInfoAccount } from "@models";
 import { getCurrentUser } from "@configs";
-import { getServices } from "@services";
+import { getServices, sumBalances } from "@services";
 import routes from "@features/navigate";
 
 export function useHomeModel(): HomeViewModel {
@@ -17,65 +17,76 @@ export function useHomeModel(): HomeViewModel {
   const [totalInvoices, setTotalInvoices] = useState<number | null>(null);
 
   useEffect(() => {
-    const repo = getRepositories().accounts;
-    const { balance } = getServices();
+    let active = true;
+    let dispose: Array<() => void> = [];
 
-    function setAccountsMapped(accounts: WithInfoAccount[]) {
-      setAccounts(accounts.map(account => ({
+    const syncAccounts = () => {
+      setAccounts(getRepositories().accounts.getCacheWithBank().map((account: WithInfoAccount) => ({
         id: account.id || '',
         name: account.name,
         bank: account.bank.name,
         color: account.color || "bg-gray-500",
       })));
-      waitUntilReady('accountTransactions', 'creditCardsInvoices').then(() => {
-        accounts.forEach( async account => {
-          const value = balance.getBalance(account.id);
-          setAccountBalances(prev => ({ 
-            ...prev,
-            [account.id]: value 
-          }));
-        });
-        setTotalBalance(balance.getTotalBalance());
-      });
-    }
+    };
 
     waitUntilReady('banks', 'accounts').then(() => {
-      setAccountsMapped(repo.getCacheWithBank());
+      if (!active) return;
+      const { accounts: repo } = getRepositories();
+      syncAccounts();
+      dispose = [
+        repo.addUpdatedEventListenner(syncAccounts),
+        // Reads only the saved balances and the current month
+        getServices().balance.watch(() => repo.getCache().map(({ id }) => id), undefined, ({ accounts: balances, complete }) => {
+          // With entries missing on this device the values would be wrong: keep the last ones
+          if (!complete) return;
+          setAccountBalances(Object.fromEntries(balances));
+          setTotalBalance(sumBalances(
+            repo.getCache().filter(({ includeInTotal }) => includeInTotal).map(({ id }) => balances.get(id) ?? 0)
+          ));
+        }),
+      ];
     });
-    return repo.addUpdatedEventListenner(repo =>
-      setAccountsMapped(repo.getCacheWithBank())
-    )
+    return () => {
+      active = false;
+      dispose.forEach((stop) => stop());
+    };
   }, [])
-  
-  useEffect(() => {
-    const { creditCards: repo, creditCardsInvoices } = getRepositories() ;
 
-    function setCreditcardsMapped(creditCards: CreditCardWithInfos[]) {
-      setCreditCards(creditCards.map(creditCard => ({
+  useEffect(() => {
+    let active = true;
+    let dispose: Array<() => void> = [];
+
+    const syncCards = () => {
+      setCreditCards(getRepositories().creditCards.getCacheWithBank().map((creditCard: CreditCardWithInfos) => ({
         id: creditCard.id || '',
         name: creditCard.name,
         brand: creditCard.brand,
       })));
-      waitUntilReady('creditCardsInvoices').then(() => {
-        creditCards.forEach( async creditCard => {
-          const invoice = await creditCardsInvoices.getNextInvoice(creditCard.id);
-          setCardInvoices(prev => ({ 
-            ...prev,
-            [creditCard.id]: {
-              name: invoice.name,
-              value: invoice.value,
-            },
-          }));
-        });
-      });
-    }
-
+    };
     waitUntilReady('creditCards').then(() => {
-      setCreditcardsMapped(repo.getCacheWithBank());
+      if (!active) return;
+      const { creditCards: cards } = getRepositories();
+      const watch = () => getServices().invoices.watchCurrent(() => cards.getCache(), (invoices) => {
+        setCardInvoices(Object.fromEntries([...invoices].map(([id, { month: { year, month }, total }]) => (
+          [id, { name: `${year}${String(month).padStart(2, "0")}`, value: total }]
+        ))));
+      }, (error) => console.error("Could not load the invoices", error));
+
+      syncCards();
+      let stop = watch();
+      dispose = [
+        () => stop(),
+        cards.addUpdatedEventListenner(() => {
+          syncCards();
+          stop();
+          stop = watch();
+        }),
+      ];
     });
-    return repo.addUpdatedEventListenner(repo =>
-      setCreditcardsMapped(repo.getCacheWithBank())
-    )
+    return () => {
+      active = false;
+      dispose.forEach((stop) => stop());
+    };
   }, [])
 
   useEffect(() => {
@@ -83,9 +94,9 @@ export function useHomeModel(): HomeViewModel {
       .map((invoice) => invoice.value)
       .filter(i => i !== null) as number[];
     if (loadedInvoices.length === creditCards.length) {
-      setTotalInvoices(loadedInvoices.reduce((sum, invoice) => sum + invoice, 0));
+      setTotalInvoices(sumBalances(loadedInvoices));
     }
-  }, [cardInvoices]);
+  }, [cardInvoices, creditCards.length]);
   
   const [openAccordions, setOpenAccordions] = useState<string[]>(() => {
     const saved = localStorage.getItem('home-accordion-state');

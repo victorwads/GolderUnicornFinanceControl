@@ -2,7 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useLocation, useNavigate, useSearchParams } from "react-router-dom";
 
 import getRepositories, { waitUntilReady } from "@repositories";
-import { getServices } from "@services";
+import { getServices, sumBalances, TimelineFilterParams } from "@services";
 import {
   AccountsRegistry,
   CreditCardRegistry,
@@ -11,6 +11,7 @@ import {
   RegistryWithDetails,
   TransferTransaction,
 } from "@models";
+import { useUncategorizedCount } from "@features/categorization";
 import routes from "@features/navigate";
 import FinancialMonthPeriod, { Month, MonthKey } from "@utils/FinancialMonthPeriod";
 import { SelectListOption } from "@components/ui/select-list";
@@ -24,6 +25,7 @@ import {
   ToClearHistoryRoute,
   ToEditTransactionRoute,
   ToExportRoute,
+  ToCategoryReviewRoute,
   ToImportRoute,
   ToOpenFiltersRoute,
   ToStatisticsRoute,
@@ -31,11 +33,17 @@ import {
 } from "@layouts/core/Timeline";
 import { TimelineParam } from "@features/tabs/timeline/TimelineScreen.model";
 
+import type { HistoryState } from "@components/HistoryNotice";
 import { summarizeTransactions } from "./transactionSummary";
 
 const FILTER_ACCOUNT_PARAM = "account";
 const RECORD_WARNING_THRESHOLD = 2500;
 const UNDATED_GROUP = "Sem data";
+const FIRST_DATE = new Date(1900, 0, 1);
+/** Longer periods are read in parts, without keeping every entry in memory. */
+const MAX_PERIOD_IN_MEMORY_MS = 370 * 24 * 60 * 60 * 1000;
+const SEARCH_DELAY_MS = 300;
+const UPDATE_DELAY_MS = 100;
 
 type TimelineTimeFilterMode = "month" | "range" | "last-days" | "last-records";
 
@@ -120,8 +128,14 @@ export function useTimelineModel(): TimelineViewModel {
   const [searchParams] = useSearchParams();
 
   const [timelineData, setTimelineData] = useState<TimelineData | null>(null);
-  const [summary, setSummary] = useState<{ income: number; expense: number; balance: number } | null>(null);
+  const [totals, setTotals] = useState<{ income: number; expense: number } | null>(null);
+  const [balance, setBalance] = useState<number | null>(null);
+  const [isLoading, setIsLoading] = useState(false);
+  const [history, setHistory] = useState<HistoryState>({ status: "complete" });
+  /** What the person chose in the notice of missing history, for the request it was about. */
+  const [choice, setChoice] = useState<{ request: string; useServer: boolean; attempt: number } | null>(null);
   const [searchText, setSearchText] = useState("");
+  const [searchQuery, setSearchQuery] = useState("");
   const [isSearchOpen, setIsSearchOpen] = useState(false);
   const [isCompact, setIsCompact] = useState(() => localStorage.getItem("timeline-compact-mode") === "true");
   const [filterAccounts, setFilterAccounts] = useState<string[]>([]);
@@ -136,6 +150,7 @@ export function useTimelineModel(): TimelineViewModel {
   const [accountOptions, setAccountOptions] = useState<SelectListOption[]>([]);
   const [categoryOptions, setCategoryOptions] = useState<SelectListOption[]>([]);
   const [tagOptions, setTagOptions] = useState<SelectListOption[]>([]);
+  const { uncategorizedCount, refreshUncategorizedCount } = useUncategorizedCount();
   const routeTargetsRef = useRef<Record<string, string>>({});
 
   const locale = CurrentLangInfo.short;
@@ -143,12 +158,10 @@ export function useTimelineModel(): TimelineViewModel {
 
   const routeState = useMemo<RouteState>(() => {
     let fallbackPeriod = new FinancialMonthPeriod();
-    let firstRegistryDate = new Date();
-
+  
     try {
       const { timeline } = getServices();
       fallbackPeriod = timeline.period;
-      firstRegistryDate = timeline.getFirstRegistryDate();
     } catch {
       // The timeline route can render before repositories bootstrap on refresh.
     }
@@ -176,7 +189,7 @@ export function useTimelineModel(): TimelineViewModel {
     const period = (() => {
       switch (timeMode) {
         case "range": {
-          const start = startOfDay(since || firstRegistryDate);
+          const start = since ? startOfDay(since) : FIRST_DATE;
           const end = endOfDay(until || today);
           return { start, end };
         }
@@ -233,6 +246,8 @@ export function useTimelineModel(): TimelineViewModel {
 
   useEffect(() => {
     if (searchText) setIsSearchOpen(true);
+    const timer = setTimeout(() => setSearchQuery(searchText.trim()), SEARCH_DELAY_MS);
+    return () => clearTimeout(timer);
   }, [searchText]);
 
   const syncReferenceData = useCallback(() => {
@@ -244,35 +259,32 @@ export function useTimelineModel(): TimelineViewModel {
       backgroundColor: account.color,
     }));
     const categories = buildHierarchicalCategoryOptions(repositories.categories.getCache());
-    const tags = Array.from(new Set(
-      repositories.accountTransactions.getCache().flatMap((registry) => registry.tags || [])
-    ))
-      .sort((a, b) => a.localeCompare(b, CurrentLangInfo.short))
-      .map<SelectListOption>((tag) => ({ label: tag, value: tag }));
 
     setAccountOptions(accounts);
     setCategoryOptions(categories);
-    setTagOptions(tags);
   }, []);
 
-  const loadTimeline = useCallback(async () => {
-    setTimelineData(null);
-    setSummary(null);
+  // Every tag ever used, from what is on this device, only when the filters are open
+  useEffect(() => {
+    if (!isFilterModalOpen) return;
+    const controller = new AbortController();
+    const tags = new Set<string>();
+    waitUntilReady("accounts")
+      .then(() => getRepositories().accountTransactions.walkLocal({ signal: controller.signal }, (entries) => {
+        entries.forEach((entry) => entry.tags?.forEach((tag) => tags.add(tag)));
+      }))
+      .then(() => {
+        if (controller.signal.aborted) return;
+        setTagOptions([...tags]
+          .sort((a, b) => a.localeCompare(b, CurrentLangInfo.short))
+          .map((tag) => ({ label: tag, value: tag })));
+      })
+      .catch((error) => console.error("Could not list the tags", error));
+    return () => controller.abort();
+  }, [isFilterModalOpen]);
 
-    await waitUntilReady("accounts", "categories", "accountTransactions", "creditCards", "creditCardsInvoices");
-    syncReferenceData();
-
-    const { timeline, balance } = getServices();
+  const showItems = useCallback((registries: RegistryWithDetails[]) => {
     const currentSearch = buildTimelineSearch(new URLSearchParams(searchParams));
-    const registries = timeline.getAccountItems({
-      period: searchText ? undefined : routeState.period,
-      accountIds: routeState.accountIds,
-      categoryIds: routeState.categoryIds,
-      tags: routeState.tags,
-      limit: routeState.timeMode === "last-records" ? routeState.recordLimit : undefined,
-      search: searchText,
-    });
-
     const grouped = registries.reduce<TimelineData>((acc, item) => {
       const targetRoute = getTransactionRoute(item, currentSearch);
       routeTargetsRef.current[item.registry.id] = targetRoute;
@@ -310,55 +322,127 @@ export function useTimelineModel(): TimelineViewModel {
     }, {});
 
     const { accountIds } = routeState;
-    const { income, expense } = summarizeTransactions(
+    setTotals(summarizeTransactions(
       registries,
       // Without a filter the timeline shows every account that is not archived.
       (id) => accountIds.length > 0 ? accountIds.includes(id) : !getRepositories().accounts.getLocalById(id)?.archived,
       accountIds.length === 1
-    );
-
+    ));
     setTimelineData(grouped);
-    setSummary({
-      income,
-      expense,
-      balance: balance.getBalance(routeState.accountIds, routeState.period?.end || new Date()),
-    });
-  }, [locale, routeState, searchParams, searchText, syncReferenceData]);
+  }, [locale, routeState, searchParams]);
 
+  // Searching all the history on the server is only done when asked
+  const request = `${searchParams}|${searchQuery}`;
+  const useServer = choice?.request === request ? choice.useServer : !searchQuery;
+  const attempt = choice?.request === request ? choice.attempt : 0;
+
+  // What is on the screen stays there until the new items are ready
   useEffect(() => {
-    let active = true;
-    let unsubscribe: Array<() => void> = [];
+    const controller = new AbortController();
+    const { signal } = controller;
+    let dispose: Array<() => void> = [];
+    let timer: ReturnType<typeof setTimeout> | undefined;
 
-    const run = async () => {
-      await waitUntilReady("accounts", "categories", "accountTransactions", "creditCards", "creditCardsInvoices");
-      if (!active) return;
+    const { period, accountIds, categoryIds, tags, timeMode, recordLimit } = routeState;
+    const filters: TimelineFilterParams = {
+      period: searchQuery ? undefined : period,
+      accountIds, categoryIds, tags,
+      limit: timeMode === "last-records" ? recordLimit : undefined,
+      search: searchQuery,
+    };
+    const fitsInMemory = !!filters.period
+      && filters.period.end.getTime() - filters.period.start.getTime() <= MAX_PERIOD_IN_MEMORY_MS;
 
-      await loadTimeline();
-      if (!active) return;
-
-      const repositories = getRepositories();
-      unsubscribe = [
-        repositories.accounts.addUpdatedEventListenner(() => {
-          syncReferenceData();
-          loadTimeline();
-        }),
-        repositories.categories.addUpdatedEventListenner(() => {
-          syncReferenceData();
-          loadTimeline();
-        }),
-        repositories.accountTransactions.addUpdatedEventListenner(loadTimeline),
-        repositories.creditCards.addUpdatedEventListenner(loadTimeline),
-        repositories.creditCardsInvoices.addUpdatedEventListenner(loadTimeline),
-      ];
+    const showPeriod = async () => {
+      const { timeline } = getServices();
+      const showFromMemory = (evenIfEmpty: boolean) => {
+        if (signal.aborted) return;
+        const items = timeline.getAccountItems(filters);
+        if (items.length > 0 || evenIfEmpty) showItems(items);
+      };
+      dispose.push(timeline.holdPeriod(filters.period!));
+      const complete = await timeline.loadPeriod(filters.period!, () => showFromMemory(false));
+      showFromMemory(true);
+      return complete;
+    };
+    const showFound = async () => {
+      const onVisit = (date: Date) => {
+        if (signal.aborted || !useServer) return;
+        setHistory({ status: "searching", progress: date.toLocaleDateString(locale, { month: "long", year: "numeric" }) });
+      };
+      if (useServer) setHistory({ status: "searching" });
+      const { items, complete } = await getServices().timeline.findAccountItems(filters, {
+        signal, localOnly: !useServer, onProgress: showItems, onVisit,
+      });
+      if (!signal.aborted) showItems(items);
+      return complete;
+    };
+    const load = async () => {
+      setIsLoading(true);
+      try {
+        await waitUntilReady("accounts", "banks", "categories", "creditCards");
+        if (signal.aborted) return;
+        syncReferenceData();
+        const complete = await (fitsInMemory ? showPeriod() : showFound());
+        if (signal.aborted) return;
+        if (complete) setHistory({ status: "complete" });
+        else if (navigator.onLine === false) setHistory({ status: "offline" });
+        else setHistory({ status: fitsInMemory || useServer ? "failed" : "partial" });
+      } catch (error) {
+        console.error("Could not load the timeline", error);
+        if (!signal.aborted) setHistory({ status: navigator.onLine === false ? "offline" : "failed" });
+      } finally {
+        if (!signal.aborted) setIsLoading(false);
+      }
+    };
+    const update = () => {
+      clearTimeout(timer);
+      timer = setTimeout(() => {
+        syncReferenceData();
+        if (fitsInMemory) showItems(getServices().timeline.getAccountItems(filters));
+        else load();
+      }, UPDATE_DELAY_MS);
     };
 
-    run();
+    load().then(() => {
+      if (signal.aborted) return;
+      const { accounts, categories, accountTransactions, creditCards, creditCardsInvoices } = getRepositories();
+      dispose.push(
+        ...[accounts, categories, accountTransactions, creditCards, creditCardsInvoices]
+          .map((repository) => repository.addUpdatedEventListenner(update))
+      );
+    });
 
     return () => {
-      active = false;
-      unsubscribe.forEach((dispose) => dispose());
+      controller.abort();
+      clearTimeout(timer);
+      dispose.forEach((stop) => stop());
     };
-  }, [loadTimeline, syncReferenceData]);
+  }, [attempt, locale, routeState, searchQuery, showItems, syncReferenceData, useServer]);
+
+  // The balance at the end of the period, or the current one
+  useEffect(() => {
+    let active = true;
+    let stop: (() => void) | undefined;
+    const { accountIds, period } = routeState;
+
+    waitUntilReady("accounts").then(() => {
+      if (!active) return;
+      const { balance } = getServices();
+      stop = balance.watch(
+        () => accountIds.length > 0 ? accountIds : getRepositories().accounts.getCache(true).map(({ id }) => id),
+        period?.end,
+        ({ accounts, complete }) => {
+          if (!complete) setBalance(null);
+          else setBalance(accountIds.length > 0 ? sumBalances(accounts.values()) : balance.sumTimeline(accounts));
+        },
+      );
+    });
+    return () => {
+      active = false;
+      stop?.();
+    };
+  }, [routeState]);
 
   function updateMonth(month: Month) {
     const params = new URLSearchParams(searchParams);
@@ -435,6 +519,10 @@ export function useTimelineModel(): TimelineViewModel {
         navigate(routes.timelineImport(routeState.accountIds[0] || undefined));
         break;
 
+      case route instanceof ToCategoryReviewRoute:
+        navigate(routes.timelineUncategorized(buildTimelineSearch(new URLSearchParams(searchParams))));
+        break;
+
       case route instanceof ToEditTransactionRoute: {
         const target = routeTargetsRef.current[route.transactionId];
         if (target) navigate(target);
@@ -459,6 +547,7 @@ export function useTimelineModel(): TimelineViewModel {
     searchPlaceholder: Lang.timeline.searchPlaceholder,
     compactViewTitle: Lang.timeline.compactViewTitle,
     filtersButtonTitle: Lang.timeline.filtersButtonTitle,
+    uncategorizedLabel: Lang.categoryReview.openWithCount,
     importTransactionsLabel: Lang.timeline.importOfx,
     exportTransactionsLabel: Lang.timeline.exportTransactionsLabel,
     statisticsLabel: Lang.timeline.statisticsLabel,
@@ -528,7 +617,11 @@ export function useTimelineModel(): TimelineViewModel {
     isSearchOpen,
     toggleSearch: () => setIsSearchOpen((value) => !value),
     timelineData,
-    summary,
+    summary: totals && { ...totals, balance },
+    isLoading,
+    history,
+    searchHistory: () => setChoice({ request, useServer: true, attempt: attempt + 1 }),
+    cancelHistorySearch: () => setChoice({ request, useServer: false, attempt: attempt + 1 }),
     searchText,
     setSearchText,
     isFilterModalOpen,
@@ -559,5 +652,7 @@ export function useTimelineModel(): TimelineViewModel {
     tagOptions,
     applyFilters,
     clearFilters,
+    uncategorizedCount,
+    refreshUncategorizedCount,
   };
 }

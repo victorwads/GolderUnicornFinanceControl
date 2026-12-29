@@ -98,6 +98,42 @@ describe('recurrent form', () => {
       expect(lastSaved()).toMatchObject({ id: 'r1', value, date: record.date, recurrentMetadata: record.recurrentMetadata });
     });
 
+  it('saves a recurring income on an account, and only an expense once it is on a card', async () => {
+    const result = await open();
+    act(() => result.current.setDirection('income'));
+    await act(async () => result.current.onSubmit(form));
+    expect(lastSaved()).toMatchObject({ value: 50, type: RegistryType.ACCOUNT_RECURRENT });
+
+    set.mockClear();
+    const onCard = await open();
+    act(() => onCard.current.setDirection('income'));
+    act(() => onCard.current.setValue('type', 'creditcard'));
+    expect(onCard.current).toMatchObject({ direction: 'expense', canChooseDirection: false });
+    await act(async () => onCard.current.onSubmit({ ...form, type: 'creditcard', accountOrCard: 'card' }));
+    // A card purchase is stored as positive
+    expect(lastSaved()).toMatchObject({ value: 50, type: RegistryType.CREDIT_RECURRENT });
+  });
+
+  it('turns a saved account expense into an income', async () => {
+    saved = [account(-100)];
+    const result = await open('/recurrents/r1');
+    await waitFor(() => expect(result.current.direction).toBe('expense'));
+    act(() => result.current.setDirection('income'));
+    await act(async () => result.current.onSubmit({ ...form, amount: 100 }));
+    expect(lastSaved()).toMatchObject({ id: 'r1', value: 100 });
+  });
+
+  it('starts on the account the timeline is filtered by, and names a missing category', async () => {
+    repositories.accounts.getCacheWithBank = () => [{ id: 'first', name: 'Primeira', bank: {} }, { id: 'acc', name: 'Conta real', bank: {} }];
+    const { result } = renderHook(useCreateRecurrentModel, { wrapper: wrapper('/recurrents/create?account=acc', '/recurrents/create') });
+    await waitFor(() => expect(result.current.watch('accountOrCard')).toBe('acc'));
+
+    saved = [account(100)];
+    const list = renderHook(useRecurrentsListModel, { wrapper: wrapper('/recurrents') }).result;
+    await waitFor(() => expect(list.current.recurrents).toHaveLength(1));
+    expect(list.current.recurrents[0].category).toBe(Lang.recurrentList.noCategory);
+  });
+
   it('refuses invalid forms', async () => {
     const result = await open();
     const invalid = [{ amount: 0 }, { description: ' ' }, { accountOrCard: 'card' }, { recurrenceDay: 0 }, { recurrenceDay: 29 }, { recurrenceDay: NaN }];
