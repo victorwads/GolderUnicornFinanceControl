@@ -76,7 +76,8 @@ async function load(): Promise<void> {
   const start = performance.now();
   // Served by the app itself: the library default would run code from a public CDN next to decrypted text.
   env.backends.onnx.wasm!.wasmPaths = { mjs: runtimeLoaderUrl, wasm: runtimeBinaryUrl };
-  env.useWasmCache = import.meta.env.PROD;
+  // The service worker keeps the runtime and drops old versions; a copy of the library would stay forever
+  env.useWasmCache = false;
   // The library asks for the size of this file before loading and never reads it
   const download = env.fetch;
   env.fetch = (input, init) => String(input).endsWith('/generation_config.json')
