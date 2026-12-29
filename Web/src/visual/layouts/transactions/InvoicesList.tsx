@@ -2,11 +2,15 @@ import { Button } from "@components/ui/button";
 import { Card } from "@components/ui/card";
 import { Badge } from "@components/ui/badge";
 import { TimelineMonthNavigator } from "@components/TimelineMonthNavigator";
+import { HistoryNotice, HistoryState } from "@components/HistoryNotice";
+import { LoadingIndicator } from "@components/LoadingIndicator";
 import { ArrowLeft, SlidersHorizontal } from "lucide-react";
 import { TransactionItem } from "@components/TransactionItem";
 import { Popover, PopoverContent, PopoverTrigger } from "@components/ui/popover";
 import { Tabs, TabsList, TabsTrigger } from "@components/ui/tabs";
 import { cn } from "@lib/utils";
+
+import { InvoiceActions, InvoiceActionsViewModel } from "./InvoiceActions";
 
 export default function InvoicesList({
   model: {
@@ -21,6 +25,10 @@ export default function InvoicesList({
     groupedTransactions,
     goToPreviousMonth,
     goToNextMonth,
+    isLoading,
+    history,
+    retry,
+    actions,
   },
   embedded = false,
 }: {
@@ -33,6 +41,8 @@ export default function InvoicesList({
       currency: "BRL",
       minimumFractionDigits: 2,
     });
+
+  const texts = Lang.invoices;
 
   const content = (
     <div className="p-4 space-y-6 animate-fade-in pb-24">
@@ -82,6 +92,33 @@ export default function InvoicesList({
           ))}
         </div>
       )}
+      {filterView === "all" && currentInvoice.difference !== 0 && (
+        <Card className="flex items-center justify-between gap-4 border-dashed p-4">
+          <div>
+            <h4 className="font-semibold text-foreground">
+              {currentInvoice.difference > 0 ? texts.missingTitle : texts.excessTitle}
+            </h4>
+            <p className="text-sm text-muted-foreground">
+              {currentInvoice.difference > 0 ? texts.missingHint : texts.excessHint}
+            </p>
+          </div>
+          <p className="whitespace-nowrap font-bold text-muted-foreground">
+            {formatCurrency(Math.abs(currentInvoice.difference))}
+          </p>
+        </Card>
+      )}
+      {currentInvoice.duplicates.length > 0 && (
+        <Card className="space-y-2 border-warning/50 p-4">
+          <h4 className="font-semibold text-foreground">{texts.duplicatesTitle}</h4>
+          <p className="text-sm text-muted-foreground">{texts.duplicatesHint}</p>
+          <ul className="text-sm text-foreground">
+            {currentInvoice.duplicates.map(({ id, total, isPaid }) => (
+              <li key={id}>{formatCurrency(total)}{isPaid && ` • ${texts.paid}`}</li>
+            ))}
+          </ul>
+        </Card>
+      )}
+      <HistoryNotice history={history} onSearch={retry} />
     </div>
   );
 
@@ -98,7 +135,10 @@ export default function InvoicesList({
               <ArrowLeft className="h-5 w-5" />
             </Button>
             <div>
-              <h1 className="text-2xl font-bold text-foreground">Faturas</h1>
+              <div className="flex items-center gap-2">
+                <h1 className="text-2xl font-bold text-foreground">{texts.title}</h1>
+                <LoadingIndicator isLoading={isLoading} label={Lang.timeline.loadingEntries} />
+              </div>
               <p className="text-sm text-muted-foreground">{creditCardName}</p>
             </div>
           </div>
@@ -138,27 +178,36 @@ export default function InvoicesList({
           <div className="flex items-start justify-between">
             <div className="space-y-2">
               <div className="flex items-center gap-2">
-                <h3 className="font-semibold text-foreground">Fatura Atual</h3>
-                {currentInvoice.isClosed ? (
-                  <Badge variant="secondary">Fechada</Badge>
-                ) : (
-                  <Badge variant="outline" className="border-primary text-primary">Aberta</Badge>
+                <h3 className="font-semibold text-foreground">{currentInvoice.isCurrent ? texts.currentInvoice : texts.current}</h3>
+                {currentInvoice.state === "open" && (
+                  <Badge variant="outline" className="border-primary text-primary">{currentInvoice.suggestClose ? texts.toClose : texts.open}</Badge>
                 )}
-                {currentInvoice.isPaid && (
-                  <Badge variant="default" className="bg-success">Paga</Badge>
-                )}
+                {currentInvoice.state === "closed" && <Badge variant="secondary">{texts.closed}</Badge>}
+                {currentInvoice.state === "paid" && <Badge variant="default" className="bg-success">{texts.paid}</Badge>}
               </div>
               <div className="text-sm text-muted-foreground space-y-1">
-                <p>Fecha em: <span className="text-foreground font-medium">{currentInvoice.closeDate}</span></p>
-                <p>Vence em: <span className="text-foreground font-medium">{currentInvoice.dueDate}</span></p>
+                <p>{texts.closesOn}: <span className="text-foreground font-medium">{currentInvoice.closeDate}</span></p>
+                <p>{texts.dueOn}: <span className="text-foreground font-medium">{currentInvoice.dueDate}</span></p>
+                {currentInvoice.payment && <p>{texts.paidOn(currentInvoice.payment.account, currentInvoice.payment.date)}</p>}
               </div>
             </div>
             <div className="text-right">
-              <p className="text-xs text-muted-foreground mb-1">Total</p>
+              <p className="text-xs text-muted-foreground mb-1">{texts.total}</p>
               <p className="text-2xl font-bold text-destructive">
                 {formatCurrency(currentInvoice.totalAmount)}
               </p>
             </div>
+          </div>
+          <div className="mt-4 space-y-3">
+            {currentInvoice.suggestClose && <p className="text-sm text-muted-foreground">{texts.suggestClose}</p>}
+            <InvoiceActions
+              key={currentInvoice.monthYear}
+              model={actions}
+              state={currentInvoice.state}
+              total={currentInvoice.totalAmount}
+              entriesTotal={currentInvoice.entriesTotal}
+              formatCurrency={formatCurrency}
+            />
           </div>
         </Card>
       </header>
@@ -196,9 +245,18 @@ export interface Invoice {
   monthYear: string;
   closeDate: string;
   dueDate: string;
-  isClosed: boolean;
-  isPaid: boolean;
+  /** The one a purchase made today goes to. */
+  isCurrent: boolean;
+  state: "open" | "closed" | "paid";
+  /** The closing day passed and it is still open. */
+  suggestClose: boolean;
+  payment?: { account: string; date: string };
   totalAmount: number;
+  entriesTotal: number;
+  /** Total less the entries: positive for what was not registered. It is not an entry. */
+  difference: number;
+  /** Other invoices saved for the same month, out of the total. */
+  duplicates: { id: string; total: number; isPaid: boolean }[];
   transactions: Transaction[];
 }
 
@@ -218,4 +276,9 @@ export interface InvoicesListViewModel {
   } | null;
   goToPreviousMonth: () => void;
   goToNextMonth: () => void;
+  /** The invoice shown stays on the screen while another is loaded. */
+  isLoading: boolean;
+  history: HistoryState;
+  retry: () => void;
+  actions: InvoiceActionsViewModel;
 }

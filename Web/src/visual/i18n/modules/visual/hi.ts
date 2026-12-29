@@ -66,6 +66,8 @@ const hi: VisualModuleTranslation = {
       timelineBehavior: "Timeline / App behavior",
       financialMonthStartDay: "Financial month start day",
       financialMonthName: "Financial month naming",
+      financialMonthConfirm: "वित्तीय महीना बदलने से सहेजे गए बैलेंस मिट जाएँगे और फिर से गिने जाएँगे। आपके लेनदेन नहीं बदलेंगे। जारी रखें?",
+      financialMonthSaveError: "वित्तीय महीना सहेजा नहीं जा सका। पिछला मान रखा गया है।",
       currentMonthMode: "Current month until selected day",
       currentMonthDescription: "From 10/15 onward it will be called October. Before 10/15 it will be called September.",
       nextMonthMode: "Next month after selected day",

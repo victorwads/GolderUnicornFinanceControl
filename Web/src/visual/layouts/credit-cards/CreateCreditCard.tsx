@@ -7,6 +7,7 @@ import { SelectList, SelectListOption } from "@components/ui/select-list";
 import { DescriptionField } from "@components/ui/description-field";
 import { useIsLandscapeLayout } from "@hooks/use-mobile";
 import { cn } from "@lib/utils";
+import DeleteRecord, { type DeleteRecordViewModel } from "@layouts/transactions/DeleteRecord";
 
 export default function CreateCreditCard({
   model: {
@@ -17,6 +18,7 @@ export default function CreateCreditCard({
     setValue,
     watch,
     onSubmit,
+    deletion,
     brands,
     accounts,
   }
@@ -89,6 +91,8 @@ export default function CreateCreditCard({
             {...register("dueDay", { valueAsNumber: true })}
           />
         </DescriptionField>
+      
+        <DeleteRecord model={deletion} />
       </form>
 
       <div className={cn(
@@ -134,6 +138,8 @@ export interface CreditCardForm {
 export interface CreditCardViewModel {
   navigate: (route: CreateCreditCardRoute) => void;
   isEdit: boolean;
+  /** Absent on a form that creates. */
+  deletion?: DeleteRecordViewModel;
   register: UseFormRegister<CreditCardForm>;
   handleSubmit: UseFormHandleSubmit<CreditCardForm>;
   setValue: UseFormSetValue<CreditCardForm>;

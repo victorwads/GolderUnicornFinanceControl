@@ -1,7 +1,7 @@
 import { Slider } from "@components/ui/slider";
 import { RadioGroup, RadioGroupItem } from "@components/ui/radio-group";
 import { Label } from "@components/ui/label";
-import { Check, ChevronRight, Mic, Zap, Languages, ArrowLeft, Palette } from "lucide-react";
+import { Bot, Check, ChevronRight, Mic, Zap, Languages, ArrowLeft, Palette } from "lucide-react";
 import { Card } from "@components/ui/card";
 import { Button } from "@components/ui/button";
 import {
@@ -13,13 +13,15 @@ import {
 import ThemeCustomizer from "@components/ThemeCustomizer";
 import VoiceSettingsContent from "@components/VoiceSettingsContent";
 import AssistantModeContent from "@components/AssistantModeContent";
+import AiProviderSettings, { type AiProviderSettingsViewModel } from "./AiProviderSettings";
+import SemanticSearchSettings, { type SemanticSearchSettingsViewModel } from "./SemanticSearchSettings";
 
 interface SettingsProps {
   model: SettingsViewModel;
 }
 
 export default function Settings({ model }: SettingsProps) {
-  const { navigate, monthStartDay, setMonthStartDay, monthNameMode, setMonthNameMode } = model;
+  const { navigate, monthStartDay, setMonthStartDay, saveMonthStartDay, monthNameMode, setMonthNameMode, isSavingMonth } = model;
   const LocalLang = Lang.visual.settings;
   const densityOptions = [
     { id: 1, name: LocalLang.density.compact, description: "87.5%" },
@@ -162,7 +164,27 @@ export default function Settings({ model }: SettingsProps) {
                   </AccordionContent>
                 </Card>
               </AccordionItem>
+
+              <AccordionItem value="provider" className="border-0">
+                <Card className="overflow-hidden border-border/50">
+                  <AccordionTrigger className="px-4 py-4 hover:no-underline hover:bg-accent/50 transition-colors">
+                    <div className="flex items-center gap-3">
+                      <div className="h-10 w-10 rounded-lg bg-primary/10 flex items-center justify-center">
+                        <Bot className="h-5 w-5 text-primary" />
+                      </div>
+                      <div className="text-left">
+                        <p className="text-sm font-medium text-foreground">{Lang.assistant.provider.title}</p>
+                        <p className="text-xs text-muted-foreground">{Lang.assistant.provider.subtitle}</p>
+                      </div>
+                    </div>
+                  </AccordionTrigger>
+                  <AccordionContent className="px-4 pb-4">
+                    <AiProviderSettings model={model.aiProvider} />
+                  </AccordionContent>
+                </Card>
+              </AccordionItem>
             </Accordion>
+            <SemanticSearchSettings model={model.semanticSearch} />
           </div>
 
           {/* Timeline/Comportamento do App */}
@@ -177,6 +199,8 @@ export default function Settings({ model }: SettingsProps) {
                   <Slider 
                     value={monthStartDay} 
                     onValueChange={setMonthStartDay}
+                    onValueCommit={saveMonthStartDay}
+                    disabled={isSavingMonth}
                     min={1} 
                     max={28} 
                     step={1}
@@ -188,7 +212,7 @@ export default function Settings({ model }: SettingsProps) {
 
               <div className="space-y-3 pt-2">
                 <Label className="text-sm font-medium text-foreground">{LocalLang.financialMonthName}</Label>
-                <RadioGroup value={monthNameMode} onValueChange={setMonthNameMode} className="space-y-3">
+                <RadioGroup value={monthNameMode} onValueChange={setMonthNameMode} disabled={isSavingMonth} className="space-y-3">
                   <Card className="p-3 border-border/50">
                     <div className="flex items-start gap-3">
                       <RadioGroupItem value="start" id="start" className="mt-1" />
@@ -230,13 +254,18 @@ export class ToLanguageRoute extends SettingsRoute {}
 export interface SettingsViewModel {
   navigate: (route: SettingsRoute) => void;
   monthStartDay: number[];
+  /** While the slider moves. */
   setMonthStartDay: (value: number[]) => void;
+  saveMonthStartDay: (value: number[]) => void;
   monthNameMode: string;
   setMonthNameMode: (value: string) => void;
+  isSavingMonth: boolean;
   currentLanguageLabel: string;
   density: number;
   setDensity: (value: number) => void;
   syncLanguage: (value: string) => void;
+  aiProvider: AiProviderSettingsViewModel;
+  semanticSearch: SemanticSearchSettingsViewModel;
   voiceSettings: import("@components/VoiceSettingsContent").VoiceSettingsContentViewModel;
   assistantBehavior: import("@components/AssistantModeContent").AssistantModeContentViewModel;
 }

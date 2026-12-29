@@ -66,6 +66,8 @@ const ptBR: VisualModuleTranslation = {
       timelineBehavior: "Timeline / Comportamento do App",
       financialMonthStartDay: "Dia de início do seu mês financeiro",
       financialMonthName: "Nome do mês financeiro",
+      financialMonthConfirm: "Mudar o mês financeiro apaga os saldos salvos, e eles serão recalculados. Os lançamentos não mudam. Continuar?",
+      financialMonthSaveError: "Não foi possível salvar o mês financeiro. O valor anterior foi mantido.",
       currentMonthMode: "Mês atual ao dia escolhido",
       currentMonthDescription: "Dia 15/10 em diante será chamado de Outubro. Antes de 15/10 será chamado Setembro.",
       nextMonthMode: "Próximo mês após o dia escolhido",

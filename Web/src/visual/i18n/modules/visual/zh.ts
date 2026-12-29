@@ -66,6 +66,8 @@ const zh: VisualModuleTranslation = {
       timelineBehavior: "时间线 / 应用行为",
       financialMonthStartDay: "财务月起始日",
       financialMonthName: "财务月份命名",
+      financialMonthConfirm: "更改财务月份会清除已保存的余额并重新计算。您的交易不会改变。要继续吗？",
+      financialMonthSaveError: "无法保存财务月份，已保留之前的值。",
       currentMonthMode: "在所选日期前算当前月",
       currentMonthDescription: "10/15 之后称为十月，10/15 之前称为九月。",
       nextMonthMode: "在所选日期后算下个月",

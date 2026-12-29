@@ -73,5 +73,29 @@ export default interface SettingsModuleTranslation extends Translation {
         description: string;
       };
     };
+    /** Search by meaning that runs on the device. */
+    semanticSearch: {
+      title: string;
+      description: string;
+      offer: (megabytes: number) => string;
+      alreadyDownloaded: string;
+      terms: string;
+      accept: (megabytes: number) => string;
+      turnOn: string;
+      idle: string;
+      loading: (percent: number) => string;
+      indexing: (done: number, total: number) => string;
+      paused: (done: number, total: number) => string;
+      ready: (total: number) => string;
+      partial: string;
+      failed: string;
+      incompatible: string;
+      gpuLost: string;
+      retry: string;
+      pause: string;
+      resume: string;
+      remove: string;
+      removeConfirm: string;
+    };
   };
 }

@@ -1,5 +1,6 @@
 import { Button } from "@components/ui/button";
 import { Card } from "@components/ui/card";
+import { Skeleton } from "@components/ui/skeleton";
 import { ArrowLeft, Plus, CreditCard, ChevronRight } from "lucide-react";
 import { resolveBankResourceUrl } from "@lib/assetUrls";
 import { cn } from "@lib/utils";
@@ -93,6 +94,12 @@ export default function CreditCardsList({
             <div className="flex-1 min-w-0">
               <p className="text-base font-semibold text-foreground truncate">{card.name}</p>
               <p className="text-sm text-muted-foreground">{card.brand}</p>
+              <p className="mt-1 flex items-center gap-1 text-sm text-muted-foreground">
+                {Lang.invoices.cardTotal}:
+                {card.invoice === null
+                  ? <Skeleton className="inline-block h-4 w-16" />
+                  : <span className="font-medium text-foreground">{formatCurrency(card.invoice)}</span>}
+              </p>
             </div>
             <div className="text-right flex items-center gap-3">
               <div>
@@ -116,6 +123,8 @@ export interface CreditCard {
   brand: string;
   brandLogoUrl?: string;
   limit: number;
+  /** Total of the invoice of this month. Null until it is known. */
+  invoice: number | null;
   color: string;
 }
 

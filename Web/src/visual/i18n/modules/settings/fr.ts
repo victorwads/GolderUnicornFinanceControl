@@ -72,7 +72,30 @@ const fr: SettingsModuleTranslation = {
         name: "Cliquer pour démarrer / Cliquer pour arrêter",
         description: "Cliquez une fois pour démarrer puis de nouveau pour terminer",
       },
-    }
+    },
+    semanticSearch: {
+      title: "Recherche par le sens",
+      description: "L’assistant trouve des opérations proches même avec d’autres mots, comme « facture d’électricité » pour « ENEL ». Tout se passe sur cet appareil : vos textes ne sont pas envoyés.",
+      offer: (megabytes) => `Il faut télécharger un modèle de ${megabytes} Mo, une seule fois. Préférez le Wi-Fi.`,
+      alreadyDownloaded: "Le modèle est déjà sur cet appareil.",
+      terms: "En continuant, vous acceptez les conditions du modèle :",
+      accept: (megabytes) => `Télécharger ${megabytes} Mo et activer`,
+      turnOn: "Activer",
+      idle: "Activée. Le modèle s’ouvre quand vous utilisez la recherche de l’assistant.",
+      loading: (percent) => `Préparation du modèle : ${percent} %`,
+      indexing: (done, total) => `Préparation de vos données : ${done} sur ${total}`,
+      paused: (done, total) => `En pause à ${done} sur ${total}.`,
+      ready: (total) => `Prête : ${total} éléments.`,
+      partial: "Une partie de l’historique n’est pas sur cet appareil et reste hors de cette recherche.",
+      failed: "Impossible d’ouvrir le modèle. La recherche par mots fonctionne toujours.",
+      incompatible: "Cet appareil n’est pas compatible avec la recherche par le sens. Utilisez un ordinateur avec un navigateur compatible.",
+      gpuLost: "La carte graphique ne répond plus. Jusqu’à la prochaine ouverture de l’application, la recherche utilise seulement les mots.",
+      retry: "Réessayer",
+      pause: "Mettre en pause",
+      resume: "Reprendre",
+      remove: "Désactiver et supprimer",
+      removeConfirm: "Supprimer de cet appareil le modèle et tout ce qui a été préparé pour la recherche ? Vos données ne changent pas.",
+    },
   }
 };
 

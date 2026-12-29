@@ -66,6 +66,8 @@ export default interface VisualModuleTranslation extends Translation {
       timelineBehavior: string;
       financialMonthStartDay: string;
       financialMonthName: string;
+      financialMonthConfirm: string;
+      financialMonthSaveError: string;
       currentMonthMode: string;
       currentMonthDescription: string;
       nextMonthMode: string;

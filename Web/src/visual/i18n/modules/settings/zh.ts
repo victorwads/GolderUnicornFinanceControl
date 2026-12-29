@@ -72,7 +72,30 @@ const zh: SettingsModuleTranslation = {
         name: "点击开始 / 点击停止",
         description: "点击一次开始，再点击一次结束",
       },
-    }
+    },
+    semanticSearch: {
+      title: "按含义搜索",
+      description: "即使用词不同，助手也能找到相似的记录，例如用“电费”找到“ENEL”。一切都在此设备上完成，不会发送您的文本。",
+      offer: (megabytes) => `需要下载一次 ${megabytes} MB 的模型。建议使用 Wi-Fi。`,
+      alreadyDownloaded: "模型已在此设备上。",
+      terms: "继续即表示您接受该模型的条款：",
+      accept: (megabytes) => `下载 ${megabytes} MB 并开启`,
+      turnOn: "开启",
+      idle: "已开启。使用助手搜索时会打开模型。",
+      loading: (percent) => `正在准备模型：${percent}%`,
+      indexing: (done, total) => `正在准备您的记录：${done} / ${total}`,
+      paused: (done, total) => `已暂停：${done} / ${total} 条记录。`,
+      ready: (total) => `已就绪：${total} 条记录。`,
+      partial: "部分历史记录不在此设备上，不包含在此搜索中。",
+      failed: "无法打开模型。仍可按文字搜索。",
+      incompatible: "此设备不支持按含义搜索。请使用装有兼容浏览器的电脑。",
+      gpuLost: "显卡停止响应。在您重新打开应用之前，搜索仅使用文字。",
+      retry: "重试",
+      pause: "暂停",
+      resume: "继续",
+      remove: "关闭并删除",
+      removeConfirm: "要从此设备删除模型以及为搜索准备的所有内容吗？您的记录不会改变。",
+    },
   }
 };
 

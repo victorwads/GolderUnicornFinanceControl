@@ -78,17 +78,10 @@ export default function CategoriesList({
                 isRootSelected ? "border-primary/50 ring-1 ring-primary/20" : ""
               )}
             >
+              {/* The click on the whole row is a shortcut; the keyboard uses the arrow button */}
               <div
                 className="cursor-pointer border-b border-border/50 p-4"
                 onClick={() => category.children.length > 0 && toggleCategory(category.id)}
-                role={category.children.length > 0 ? "button" : undefined}
-                tabIndex={category.children.length > 0 ? 0 : undefined}
-                onKeyDown={(event) => {
-                  if (category.children.length === 0) return;
-                  if (event.key !== "Enter" && event.key !== " ") return;
-                  event.preventDefault();
-                  toggleCategory(category.id);
-                }}
               >
                 <div className="flex items-start gap-3">
                   <div
@@ -131,12 +124,20 @@ export default function CategoriesList({
                       {Lang.commons.add}
                     </Button>
                     {category.children.length > 0 && (
-                      <span
-                        className="flex h-8 w-8 items-center justify-center text-muted-foreground"
-                        aria-label={isCollapsed ? `${Lang.commons.add} ${Lang.categories.title}` : `${Lang.commons.clear} ${Lang.categories.title}`}
+                      <Button
+                        type="button"
+                        variant="ghost"
+                        size="icon"
+                        className="h-8 w-8 text-muted-foreground"
+                        aria-expanded={!isCollapsed}
+                        aria-label={(isCollapsed ? Lang.categoryTree.expand : Lang.categoryTree.collapse)(category.name)}
+                        onClick={(event) => {
+                          event.stopPropagation();
+                          toggleCategory(category.id);
+                        }}
                       >
                         {isCollapsed ? <ChevronRight className="h-4 w-4" /> : <ChevronDown className="h-4 w-4" />}
-                      </span>
+                      </Button>
                     )}
                   </div>
                 </div>

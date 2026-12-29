@@ -66,6 +66,8 @@ const en: VisualModuleTranslation = {
       timelineBehavior: "Timeline / App behavior",
       financialMonthStartDay: "Financial month start day",
       financialMonthName: "Financial month naming",
+      financialMonthConfirm: "Changing the financial month erases the saved balances, and they will be recalculated. Your entries do not change. Continue?",
+      financialMonthSaveError: "The financial month could not be saved. The previous value was kept.",
       currentMonthMode: "Current month until selected day",
       currentMonthDescription: "From 10/15 onward it will be called October. Before 10/15 it will be called September.",
       nextMonthMode: "Next month after selected day",

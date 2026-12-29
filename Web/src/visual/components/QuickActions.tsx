@@ -33,7 +33,7 @@ export const QuickActions = () => {
     { id: "expense", icon: TrendingDown, getLabel: () => Lang.visual.home.quickActionExpense, color: "text-destructive", route: "/timeline/entry/account/expense/create" },
     { id: "credit-card", icon: CreditCard, getLabel: () => Lang.visual.home.quickActionCreditCard, color: "text-orange-600", route: "/timeline/entry/credit/create" },
     { id: "recurring", icon: Calendar, getLabel: () => Lang.visual.home.quickActionRecurring, color: "text-purple-600", route: "/recurrents/create" },
-    { id: "pay", icon: DollarSign, getLabel: () => Lang.visual.home.quickActionPay, color: "text-warning", route: "/pay" },
+    { id: "pay", icon: DollarSign, getLabel: () => Lang.visual.home.quickActionPay, color: "text-warning", route: "/creditcards/unpaid" },
   ];
   const [sortedActions, setSortedActions] = useState<Action[]>(allActions);
 
