@@ -92,9 +92,12 @@ export class ProxyManager {
 
   restartServers(): void {
     console.log("🔄 Restarting servers to apply new certificate...");
+    // Keep the original ports: Docker maps 4433/8080, not the 443/80 defaults.
+    const httpsPort = this.proxies.find(({ server }) => server instanceof https.Server)?.port;
+    const httpPort = this.proxies.find(({ server }) => !(server instanceof https.Server))?.port;
     this.shutdown();
-    this.addRedirect();
-    this.addMultiplexedProxy();
+    this.addRedirect(httpPort, httpsPort);
+    this.addMultiplexedProxy(httpsPort);
   }
 
   getTargetName(domain: string, pathname: string): [string, any] {
