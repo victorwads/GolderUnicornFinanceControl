@@ -71,7 +71,8 @@ export function InvoiceActions({ model, state, total, knownTotal, formatCurrency
       </div>
 
       <Dialog open={action !== null} onOpenChange={(open) => !open && setAction(null)}>
-        <DialogContent>
+        {/* Paying at once adds three fields: on a short screen the window scrolls */}
+      <DialogContent className="max-h-[90dvh] overflow-y-auto">
           {action && (
             <InvoiceActionForm
               key={action}

@@ -51,16 +51,19 @@ export default function UnpaidInvoices({ model }: { model: UnpaidInvoicesViewMod
         )}
         {invoices?.map((invoice) => (
           <button key={invoice.id} type="button" className="block w-full text-left" onClick={() => open(invoice.id)}>
-            <Card className="flex items-center gap-4 border-border/50 p-4 transition-colors hover:bg-accent/50">
-              <div className="min-w-0 flex-1">
-                <p className="truncate font-semibold text-foreground">{invoice.cardName} • {invoice.month}</p>
-                <div className="flex items-center gap-2 text-sm text-muted-foreground">
+            {/* The month is never cut: the total goes below it when both do not fit */}
+            <Card className="flex flex-wrap items-center gap-x-4 gap-y-2 border-border/50 p-4 transition-colors hover:bg-accent/50">
+              <div className="min-w-[12rem] flex-1">
+                <p className="break-words font-semibold text-foreground">{invoice.cardName} • {invoice.month}</p>
+                <div className="flex flex-wrap items-center gap-2 text-sm text-muted-foreground">
                   {texts.dueOn}: {invoice.dueDate}
                   {invoice.isOverdue && <Badge variant="destructive">{texts.overdue}</Badge>}
                 </div>
               </div>
-              <p className="font-bold text-foreground">{invoice.total}</p>
-              <ChevronRight className="h-5 w-5 text-muted-foreground" />
+              <div className="ml-auto flex items-center gap-3">
+                <p className="font-bold text-foreground">{invoice.total}</p>
+                <ChevronRight className="h-5 w-5 text-muted-foreground" />
+              </div>
             </Card>
           </button>
         ))}

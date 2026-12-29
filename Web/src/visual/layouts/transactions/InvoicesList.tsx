@@ -129,7 +129,8 @@ export default function InvoicesList({
 
   return (
     <div className={cn(embedded ? "relative flex h-full min-h-0 flex-col" : "relative mx-auto max-w-7xl")}>
-      <header className="sticky top-0 z-20 bg-background/95 backdrop-blur supports-[backdrop-filter]:bg-background/60 border-b border-border">
+      {/* On a phone the header with the invoice takes half the screen, so it scrolls away with the entries */}
+      <header className="z-20 bg-background/95 backdrop-blur supports-[backdrop-filter]:bg-background/60 border-b border-border sm:sticky sm:top-0">
         <div className="p-4 grid grid-cols-[minmax(0,1fr)_auto] sm:grid-cols-[auto_1fr_auto] items-center gap-4">
           <div className="flex min-w-0 items-center gap-3">
             <Button
