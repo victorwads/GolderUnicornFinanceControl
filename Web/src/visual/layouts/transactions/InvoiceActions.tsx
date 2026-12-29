@@ -49,7 +49,8 @@ export function InvoiceActions({ model, state, total, knownTotal, formatCurrency
   const texts = Lang.invoices;
   const actions: Action[] = {
     open: ["close"] as Action[],
-    closed: ["pay", "changeTotal", "reopen"] as Action[],
+    // A credit has nothing to be paid: it goes to the next invoice
+    closed: [...(total < 0 ? [] : ["pay"]), "changeTotal", "reopen"] as Action[],
     paid: ["changePayment", "changeTotal", "undoPayment"] as Action[],
   }[state];
 

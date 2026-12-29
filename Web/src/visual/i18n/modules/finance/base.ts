@@ -79,6 +79,15 @@ export default interface FinanceModuleTranslation extends Translation {
     importOfxPartial: (saved: number, missing: number) => string;
     importOfxCannotCompare: string;
     importOfxAlreadyImported: string;
+    importOfxNoneSelected: string;
+    importOfxSignLabel: string;
+    importOfxSignNegative: string;
+    importOfxSignPositive: string;
+    importOfxSignUnknown: string;
+    importOfxSignByType: string;
+    importOfxCredit: string;
+    importOfxPayment: string;
+    importOfxCreditsNotice: (credits: number, payments: number) => string;
   };
   registry: {
     title: string;

@@ -65,8 +65,24 @@ export function findImported(entries: ImportEntry[], existing: Registry[]): Map<
     const index = older.findIndex(({ matches }) => matches(entry));
     if (index !== -1) imported.set(entry.previewId, older.splice(index, 1)[0].registry);
   }
+
+  // A bank may change the sign of its card files. Only with a fitId: without it a purchase and its refund look the same
+  const taken = new Set(imported.values());
+  const unsigned = new Map([...byIdentity]
+    .filter(([, registry]) => "cardId" in registry && !taken.has(registry))
+    .map(([identity, registry]) => [withoutSign(identity), registry]));
+  for (const entry of entries) {
+    if (imported.has(entry.previewId) || !entry.transaction.fitId) continue;
+    const key = withoutSign(entry.identity);
+    const registry = unsigned.get(key);
+    if (registry) imported.set(entry.previewId, registry);
+    unsigned.delete(key);
+  }
   return imported;
 }
+
+/** The amount comes after the time in the identity. */
+const withoutSign = (identity: string) => identity.replace(/(\|\d{2}:\d{2}:\d{2}\|)-/, "$1");
 
 interface ImportInfo {
   identity?: string;

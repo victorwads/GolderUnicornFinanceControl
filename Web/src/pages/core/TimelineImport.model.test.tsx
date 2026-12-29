@@ -31,11 +31,11 @@ class FakeRepository {
   });
 }
 
-type Line = { fitId?: string; day?: string; amount: number; memo: string };
+type Line = { fitId?: string; day?: string; amount: number; memo: string; type?: string };
 const toFile = (lines: Line[]) => new File([
   "OFXHEADER:100\n<OFX><BANKTRANLIST>\n",
-  ...lines.map(({ fitId, day = "20260310", amount, memo }) =>
-    `<STMTTRN>\n<DTPOSTED>${day}\n<TRNAMT>${amount}\n${fitId ? `<FITID>${fitId}\n` : ""}<MEMO>${memo}\n</STMTTRN>\n`),
+  ...lines.map(({ fitId, day = "20260310", amount, memo, type }) =>
+    `<STMTTRN>\n${type ? `<TRNTYPE>${type}\n` : ""}<DTPOSTED>${day}\n<TRNAMT>${amount}\n${fitId ? `<FITID>${fitId}\n` : ""}<MEMO>${memo}\n</STMTTRN>\n`),
   "</BANKTRANLIST></OFX>",
 ], "extrato.ofx");
 const purchases = (count: number): Line[] => Array.from({ length: count }, (_, i) => ({
@@ -100,6 +100,97 @@ describe("invoice of the imported purchases", () => {
     await importNow(again.result);
     again.unmount();
     expect([...cards.stored.values()].map(({ month }) => month)).toEqual([5, 6]);
+  });
+});
+
+describe("credits in the file of a card", () => {
+  const lines: Line[] = [
+    { fitId: "1", amount: -100, memo: "Mercado", type: "DEBIT" },
+    { fitId: "2", day: "20260311", amount: 800, memo: "Pagamento recebido", type: "PAYMENT" },
+    { fitId: "3", day: "20260312", amount: 30, memo: "Estorno Loja", type: "CREDIT" },
+  ];
+  const invert = (items: Line[]) => items.map((line) => ({ ...line, amount: -line.amount }));
+  const values = () => [...cards.stored.values()].map(({ value }) => value);
+
+  it.each([["negative", lines], ["positive", invert(lines)]])("start unselected, and a refund is saved as negative (%s purchases)", async (sign, file) => {
+    const { result, unmount } = await open(file);
+    expect(result.current.purchaseSign).toBe(sign);
+    expect(result.current.previewItems.map(({ selected, canSelect, type }) => [selected, canSelect, type])).toEqual([
+      [true, true, "expense"], [false, false, "income"], [false, true, "income"],
+    ]);
+    expect(result.current.creditsNotice).toBe(Lang.timeline.importOfxCreditsNotice(1, 1));
+    // The payment cannot be marked
+    result.current.previewItems.slice(1).forEach(({ id }) => act(() => result.current.togglePreviewItem(id)));
+    expect([result.current.selectedCount, result.current.previewExpense, result.current.previewIncome]).toEqual([2, 100, 30]);
+    await importNow(result);
+    expect(values()).toEqual([100, -30]);
+    unmount();
+  });
+
+  it("imports only the purchases when no credit is marked, and nothing of a file with only credits", async () => {
+    const all = await open(lines);
+    await importNow(all.result);
+    all.unmount();
+    expect(values()).toEqual([100]);
+
+    const { result, unmount } = await open([{ fitId: "9", amount: 15, memo: "Estorno", type: "CREDIT" }]);
+    expect(result.current.selectedCount).toBe(0);
+    await importNow(result);
+    expect(result.current.error).toBe(Lang.timeline.importOfxNoneSelected);
+    expect(values()).toEqual([100]);
+    unmount();
+  });
+
+  it("asks for the sign when it is not clear, and imports nothing until it is chosen", async () => {
+    const { result, unmount } = await open([{ amount: 10, memo: "A" }, { amount: 20, memo: "B" }]);
+    expect(result.current.purchaseSign).toBe("unknown");
+    expect(result.current.previewItems.some(({ selected, canSelect }) => selected || canSelect)).toBe(false);
+    await importNow(result);
+    expect(result.current.error).toBe(Lang.timeline.importOfxSignUnknown);
+    expect(cards.saveAll).not.toHaveBeenCalled();
+
+    act(() => result.current.setPurchaseSign("negative"));
+    expect(result.current.previewItems.map(({ selected, canSelect }) => [selected, canSelect])).toEqual([[false, true], [false, true]]);
+    act(() => result.current.setPurchaseSign("positive"));
+    expect(result.current.selectedCount).toBe(2);
+    await importNow(result);
+    expect(values()).toEqual([10, 20]);
+    unmount();
+  });
+
+  it.each([["the same file", lines], ["the signs changed by the bank", invert(lines)]])(
+    "does not repeat nor change what was imported before as a purchase, with %s", async (_, file) => {
+      const first = await open(lines);
+      await importNow(first.result);
+      first.unmount();
+      const [saved] = [...cards.stored.values()];
+      // The old way: every line as a purchase
+      const old = (id: string, day: number, value: number, info: object) => (
+        new CreditCardRegistry(id, "card", 3, 2026, new Date(2026, 2, day), "Antigo", value, [], undefined, undefined, { source: "ofx", ...info })
+      );
+      cards.stored.set("payment", old("payment", 11, 800, { fitId: "2", identity: "2|2026-03-11|00:00:00|800.00|pagamento recebido#1" }));
+      cards.stored.set("refund", old("refund", 12, 30, { fitId: "3" }));
+
+      const { result, unmount } = await open(file);
+      await waitFor(() => expect(result.current.previewItems.every(({ duplicateState }) => duplicateState === "blocked")).toBe(true));
+      expect(result.current.selectedCount).toBe(0);
+      expect(result.current.previewItems.map(({ duplicateReason }) => duplicateReason)).toEqual(Array(3).fill(Lang.timeline.importOfxAlreadyImported));
+      result.current.previewItems.forEach(({ id }) => act(() => result.current.togglePreviewItem(id)));
+      await importNow(result);
+      expect(cards.stored.size).toBe(3);
+      expect(cards.stored.get(saved.id)).toBe(saved);
+      expect(cards.stored.get("payment").value).toBe(800);
+      expect(cards.stored.get("refund").value).toBe(30);
+      unmount();
+    },
+  );
+
+  it("keeps the signs of a bank account", async () => {
+    const { result, unmount } = await open(lines, "/timeline/import?account=acc");
+    expect([result.current.purchaseSign, result.current.creditsNotice, result.current.selectedCount]).toEqual([null, null, 3]);
+    await importNow(result);
+    expect([...accounts.stored.values()].map(({ value }) => value)).toEqual([-100, 800, 30]);
+    unmount();
   });
 });
 

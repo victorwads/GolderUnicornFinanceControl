@@ -41,6 +41,9 @@ export default function TimelineImport({ model }: { model: TimelineImportViewMod
     selectedWarningCount,
     importTransactions,
     togglePreviewItem,
+    purchaseSign,
+    setPurchaseSign,
+    creditsNotice,
     hasPreview,
     formatAmount,
   } = model;
@@ -134,6 +137,35 @@ export default function TimelineImport({ model }: { model: TimelineImportViewMod
                   <input ref={fileInputRef} type="file" accept=".ofx" className="hidden" onChange={onFileInputChange} />
                 </div>
 
+                {purchaseSign && (
+                  <div className="space-y-2">
+                    <Label id="import-sign-label">{Lang.timeline.importOfxSignLabel}</Label>
+                    <RadioGroup
+                      aria-labelledby="import-sign-label"
+                      value={purchaseSign}
+                      onValueChange={(value) => setPurchaseSign(value as "negative" | "positive")}
+                      disabled={isImporting}
+                      className="grid grid-cols-1 gap-2 sm:grid-cols-2"
+                    >
+                      {(["negative", "positive"] as const).map((sign) => (
+                        <label key={sign} className="flex cursor-pointer items-center gap-3 rounded-lg border border-border bg-background px-3 py-2">
+                          <RadioGroupItem value={sign} />
+                          <span className="text-sm">
+                            {sign === "negative" ? Lang.timeline.importOfxSignNegative : Lang.timeline.importOfxSignPositive}
+                          </span>
+                        </label>
+                      ))}
+                    </RadioGroup>
+                    {purchaseSign === "unknown" && (
+                      <p role="alert" className="text-sm text-warning">{Lang.timeline.importOfxSignUnknown}</p>
+                    )}
+                    {purchaseSign === "byType" && (
+                      <p className="text-sm text-muted-foreground">{Lang.timeline.importOfxSignByType}</p>
+                    )}
+                  </div>
+                )}
+                {creditsNotice && <p role="status" className="text-sm text-warning">{creditsNotice}</p>}
+
                 {status && (
                   <p className={cn("text-sm", error ? "text-destructive" : "text-muted-foreground")}>{status}</p>
                 )}
@@ -148,7 +180,7 @@ export default function TimelineImport({ model }: { model: TimelineImportViewMod
                   <Button type="button" variant="outline" className="flex-1" onClick={goBack} disabled={isImporting}>
                     {Lang.commons.cancel}
                   </Button>
-                  <Button type="button" className="flex-1" onClick={importTransactions} disabled={!hasPreview || isImporting || isLoadingFile}>
+                  <Button type="button" className="flex-1" onClick={importTransactions} disabled={!hasPreview || isImporting || isLoadingFile || purchaseSign === "unknown"}>
                     {isImporting ? Lang.commons.loading : Lang.timeline.importOfxImport}
                   </Button>
                 </div>
@@ -197,7 +229,9 @@ export default function TimelineImport({ model }: { model: TimelineImportViewMod
                     <div key={item.id} className="space-y-2">
                       <div className="flex items-start gap-2">
                       <Checkbox
+                        aria-label={item.title}
                         checked={item.selected}
+                        disabled={!item.canSelect}
                         onCheckedChange={() => togglePreviewItem(item.id)}
                         className="mt-4"
                       />
@@ -277,6 +311,8 @@ interface TimelineImportItemPreview {
   transactionType: "debit" | "credit";
   account?: string;
   selected: boolean;
+  /** False for payments of an invoice, and while it is not known what is a purchase. */
+  canSelect: boolean;
   duplicateState: "none" | "warning" | "blocked";
   duplicateReason?: string;
   duplicateMatched?: {
@@ -317,6 +353,10 @@ export interface TimelineImportViewModel {
   selectedWarningCount: number;
   importTransactions: () => Promise<void>;
   togglePreviewItem: (previewId: string) => void;
+  /** Sign of the purchases in the file of a card. Null when there is nothing to choose. */
+  purchaseSign: "negative" | "positive" | "byType" | "unknown" | null;
+  setPurchaseSign: (sign: "negative" | "positive") => void;
+  creditsNotice: string | null;
   hasPreview: boolean;
   formatAmount: (value: number) => string;
 }

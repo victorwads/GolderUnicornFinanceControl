@@ -5,6 +5,7 @@ import getRepositories, { waitUntilReady } from "@repositories";
 import { AccountsRegistry, CreditCardRegistry, RegistryType, suggestInvoice } from "@models";
 import { parseOfx } from "@features/tabs/timeline/ofxParser";
 import { analyzeOfxDuplicates, DuplicateAnalysisItem } from "./TimelineImportDuplicates.helper";
+import { findPurchaseSign, getCardEntryKinds, PurchaseSign, toCardValue } from "./ofxCardEntries";
 import { findImported, ImportEntry, toImportEntries } from "./timelineImportIdentity";
 
 import { useSingleSubmit } from "./useSingleSubmit";
@@ -18,6 +19,10 @@ interface TimelineImportState {
   selectedCardId: string;
   transactions: ImportEntry[];
   selectedPreviewIds: string[];
+  /** In a card, credits start out of the import: the ones the person says are refunds. */
+  refundPreviewIds: string[];
+  /** Of the purchases of a card file. */
+  purchaseSign: PurchaseSign;
   fileName: string;
   isLoadingFile: boolean;
   /** Reading what already exists in the period of the file. */
@@ -87,6 +92,8 @@ export function useTimelineImportModel(): TimelineImportViewModel {
     selectedCardId: defaultCardId,
     transactions: [],
     selectedPreviewIds: [],
+    refundPreviewIds: [],
+    purchaseSign: "unknown",
     fileName: "",
     isLoadingFile: false,
     isComparing: false,
@@ -208,6 +215,8 @@ export function useTimelineImportModel(): TimelineImportViewModel {
           ...prev,
           transactions: parsed,
           selectedPreviewIds,
+          refundPreviewIds: [],
+          purchaseSign: findPurchaseSign(parsed.map(({ transaction }) => transaction)),
           fileName: file.name,
           isLoadingFile: false,
           error: parsed.length === 0 ? Lang.timeline.importOfxNoTransactions : null,
@@ -243,16 +252,31 @@ export function useTimelineImportModel(): TimelineImportViewModel {
     event.target.value = "";
   }, []);
 
+  const isCredit = state.importType === "credit";
+  const kinds = useMemo(() => (
+    isCredit ? getCardEntryKinds(state.transactions, state.purchaseSign) : null
+  ), [isCredit, state.transactions, state.purchaseSign]);
+  const selectedIds = useMemo(() => {
+    if (!kinds) return new Set(state.selectedPreviewIds);
+    return new Set([
+      ...state.selectedPreviewIds.filter((id) => kinds.get(id) === "purchase"),
+      ...state.refundPreviewIds.filter((id) => kinds.get(id) === "credit"),
+    ]);
+  }, [kinds, state.selectedPreviewIds, state.refundPreviewIds]);
+
   const togglePreviewItem = useCallback((previewId: string) => {
-    setState((prev) => {
-      const isSelected = prev.selectedPreviewIds.includes(previewId);
-      return {
-        ...prev,
-        selectedPreviewIds: isSelected
-          ? prev.selectedPreviewIds.filter((id) => id !== previewId)
-          : [...prev.selectedPreviewIds, previewId],
-      };
-    });
+    const kind = kinds?.get(previewId);
+    if (kind === "payment" || kind === "unknown") return;
+    const list = kind === "credit" ? "refundPreviewIds" : "selectedPreviewIds";
+    setState((prev) => ({
+      ...prev,
+      [list]: prev[list].includes(previewId) ? prev[list].filter((id) => id !== previewId) : [...prev[list], previewId],
+    }));
+  }, [kinds]);
+
+  /** What was a purchase becomes a credit: the refunds marked before say nothing about it. */
+  const setPurchaseSign = useCallback((purchaseSign: "negative" | "positive") => {
+    setState((prev) => ({ ...prev, purchaseSign, refundPreviewIds: [], error: null }));
   }, []);
 
   const formatAmount = useCallback((value: number) => {
@@ -275,22 +299,22 @@ export function useTimelineImportModel(): TimelineImportViewModel {
       : accountOptions.find((item) => item.id === state.selectedAccountId)?.name;
 
     return state.transactions.map(({ previewId, transaction }) => {
-      const normalizedAmount = state.importType === "credit"
-        ? Math.abs(transaction.amount)
-        : transaction.amount;
+      const kind = kinds?.get(previewId);
+      const isIncome = kind ? kind === "credit" || kind === "payment" : transaction.amount >= 0;
       const duplicate = state.duplicateHints[previewId];
       const matched = duplicate?.matched;
 
       return {
         id: previewId,
         title: transaction.description,
-        category: Lang.timeline.importOfx,
+        category: kind === "payment" ? Lang.timeline.importOfxPayment : kind === "credit" ? Lang.timeline.importOfxCredit : Lang.timeline.importOfx,
         account: selectedSourceName,
-        amount: normalizedAmount,
+        amount: transaction.amount,
         dateLabel: formatDateLabel(transaction.date, transaction.hasTime, transaction.hasSeconds),
-        type: state.importType === "account" && transaction.amount >= 0 ? "income" as const : "expense" as const,
+        type: isIncome ? "income" as const : "expense" as const,
         transactionType: state.importType === "credit" ? "credit" as const : "debit" as const,
-        selected: state.selectedPreviewIds.includes(previewId),
+        selected: selectedIds.has(previewId),
+        canSelect: kind !== "payment" && kind !== "unknown",
         duplicateState: duplicate?.state ?? "none",
         duplicateReason: duplicate?.reason,
         duplicateMatched: matched
@@ -303,18 +327,17 @@ export function useTimelineImportModel(): TimelineImportViewModel {
           : undefined,
       };
     });
-  }, [accountOptions, cards, state.transactions, state.importType, state.selectedAccountId, state.selectedCardId, state.selectedPreviewIds, state.duplicateHints, categoriesById]);
+  }, [accountOptions, cards, state.transactions, state.importType, state.selectedAccountId, state.selectedCardId, kinds, selectedIds, state.duplicateHints, categoriesById]);
 
-  const selectedAmounts = useMemo(() => {
-    const selected = new Set(state.selectedPreviewIds);
-    return state.transactions.filter(({ previewId }) => selected.has(previewId)).map(({ transaction }) => transaction.amount);
-  }, [state.selectedPreviewIds, state.transactions]);
-  const sumOf = (amounts: number[]) => amounts.reduce((total, amount) => total + Math.abs(amount), 0);
-  const isCredit = state.importType === "credit";
-  const previewIncome = isCredit ? 0 : sumOf(selectedAmounts.filter((amount) => amount > 0));
-  const previewExpense = sumOf(isCredit ? selectedAmounts : selectedAmounts.filter((amount) => amount < 0));
+  const sumSelected = (type: "income" | "expense") => previewItems
+    .filter((item) => item.selected && item.type === type)
+    .reduce((total, { amount }) => total + Math.abs(amount), 0);
+  const previewIncome = sumSelected("income");
+  const previewExpense = sumSelected("expense");
+  const creditCount = [...kinds?.values() ?? []].filter((kind) => kind === "credit").length;
+  const paymentCount = [...kinds?.values() ?? []].filter((kind) => kind === "payment").length;
 
-  const selectedCount = state.selectedPreviewIds.length;
+  const selectedCount = selectedIds.size;
   const totalCount = state.transactions.length;
   const selectedWarningCount = useMemo(() => {
     return previewItems.filter((item) => item.selected && item.duplicateState === "warning").length;
@@ -361,6 +384,7 @@ export function useTimelineImportModel(): TimelineImportViewModel {
         ...prev,
         isComparing: false,
         selectedPreviewIds: prev.selectedPreviewIds.filter((id) => !deselected.has(id)),
+        refundPreviewIds: prev.refundPreviewIds.filter((id) => !deselected.has(id)),
         duplicateHints: hints,
       }));
     };
@@ -387,7 +411,7 @@ export function useTimelineImportModel(): TimelineImportViewModel {
     if (!card) throw new Error("Credit card not found");
     const { month, year } = suggestInvoice(card, date);
     return new CreditCardRegistry(
-      id, targetId, month, year, date, description, Math.round(Math.abs(amount) * 100) / 100, [],
+      id, targetId, month, year, date, description, toCardValue(amount, kinds?.get(previewId) ?? "unknown"), [],
       undefined, undefined, info,
     );
   };
@@ -398,8 +422,9 @@ export function useTimelineImportModel(): TimelineImportViewModel {
       setState((prev) => ({ ...prev, isImporting: false, error }));
       return false as const;
     };
-    const selected = state.transactions.filter(({ previewId }) => state.selectedPreviewIds.includes(previewId));
-    if (!selected.length) return fail(Lang.timeline.importOfxNoTransactions);
+    if (isCredit && state.purchaseSign === "unknown") return fail(Lang.timeline.importOfxSignUnknown);
+    const selected = state.transactions.filter(({ previewId }) => selectedIds.has(previewId));
+    if (!selected.length) return fail(Lang.timeline.importOfxNoneSelected);
     if (!targetId) return fail(Lang.commons.fillAllFields);
 
     setState((prev) => ({ ...prev, isImporting: true, error: null }));
@@ -465,6 +490,9 @@ export function useTimelineImportModel(): TimelineImportViewModel {
     selectedWarningCount,
     importTransactions,
     togglePreviewItem,
+    purchaseSign: isCredit && previewItems.length > 0 ? state.purchaseSign : null,
+    setPurchaseSign,
+    creditsNotice: creditCount + paymentCount > 0 ? Lang.timeline.importOfxCreditsNotice(creditCount, paymentCount) : null,
     hasPreview: previewItems.length > 0,
     formatAmount,
   };
