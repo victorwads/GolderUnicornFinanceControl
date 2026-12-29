@@ -1,3 +1,5 @@
+import { stripAccents } from "@utils/stripAccents";
+
 export interface RankedResult<T> {
   item: T;
   score: number;
@@ -40,10 +42,7 @@ function toQueryWords(query: string): string[] {
 }
 
 function tokenize(input: string): string[] {
-  return input
-    .normalize("NFD")
-    .replace(/\p{Diacritic}/gu, "")
-    .toLowerCase()
+  return stripAccents(input)
     .split(/[^\p{L}\p{N}]+/u)
     .filter(Boolean);
 }

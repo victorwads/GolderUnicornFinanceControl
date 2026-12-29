@@ -1,3 +1,5 @@
+import { stripAccents } from "./stripAccents";
+
 export interface SearchableFields {
   description?: string;
   name?: string;
@@ -12,17 +14,13 @@ const VALUE_WEIGHT = 3;
 const NUMBER_THRESHOLD = 100;
 
 function tokenize(text: string): string[] {
-  return text
-    .toLowerCase()
-    .split(/\s+/)
-    .map(t => t.trim())
-    .filter(Boolean);
+  return stripAccents(text).split(/\s+/).filter(Boolean);
 }
 
+/** Both sides without accents and in lowercase. */
 function scoreText(token: string, field: string, weight: number): number {
-  const lower = field.toLowerCase();
-  if (lower === token) return weight * 2; // exact match
-  if (lower.includes(token)) return weight; // partial match
+  if (field === token) return weight * 2; // exact match
+  if (field.includes(token)) return weight; // partial match
   return 0;
 }
 
@@ -39,6 +37,9 @@ function scoreNumber(token: string, value?: number): number {
 
 export function searchScore(query: string, fields: SearchableFields): number {
   const tokens = tokenize(query);
+  const name = stripAccents(fields.name ?? "");
+  const category = stripAccents(fields.category ?? "");
+  const description = stripAccents(fields.description ?? "");
   let score = 0;
   for (const token of tokens) {
     const num = Number(token);
@@ -46,9 +47,9 @@ export function searchScore(query: string, fields: SearchableFields): number {
       score += scoreNumber(token, fields.value);
       continue;
     }
-    if (fields.name) score += scoreText(token, fields.name, NAME_WEIGHT);
-    if (fields.category) score += scoreText(token, fields.category, CATEGORY_WEIGHT);
-    if (fields.description) score += scoreText(token, fields.description, DESCRIPTION_WEIGHT);
+    score += scoreText(token, name, NAME_WEIGHT);
+    score += scoreText(token, category, CATEGORY_WEIGHT);
+    score += scoreText(token, description, DESCRIPTION_WEIGHT);
   }
   return score;
 }

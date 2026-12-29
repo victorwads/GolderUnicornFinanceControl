@@ -1,3 +1,5 @@
+import { stripAccents } from '@utils/stripAccents';
+
 const ACQUIRER_PREFIX = /^\s*(?:pag|pagseguro|pg|mp|mercpago|mercadopago|mercado pago|ec|dl|ebn|sumup|stone|ton|cielo|getnet|paypal|picpay|infinitepay|zoop|appmax)\s*\*/;
 
 /** Words that describe the operation, the store unit or the country instead of the merchant. */
@@ -12,9 +14,7 @@ const NOISE_WORDS = new Set((
 
 const CITY_SUFFIX = /\s(?:sao paulo|rio de janeiro|belo horizonte|porto alegre|curitiba|brasilia|salvador|fortaleza|recife|campinas|guarulhos|osasco|barueri|santos|florianopolis|goiania|manaus|sao bernardo(?: do campo)?|santo andre)(?=(?:\s(?:br|bra|sp|rj|mg|rs|sc|pr|df|ba|ce|pe|go|am))*\s*$)/;
 
-export function stripAccents(text: string): string {
-  return text.normalize('NFD').replace(/\p{Diacritic}/gu, '').toLowerCase();
-}
+export { stripAccents };
 
 /** Every word, without judging which ones are noise. */
 export function splitWords(text: string): string[] {

@@ -31,7 +31,9 @@ export function useFinancialMonthModel(): Pick<
   async function save(next: FinancialMonth) {
     if (isSaving || (next.day === saved.day && next.mode === saved.mode)) return;
     if (!window.confirm(Lang.visual.settings.financialMonthConfirm)) {
-      show(saved);
+      // With the keyboard, the slider reports the new value only after committing it, which is
+      // after this answer: the saved one is shown again once that happened
+      queueMicrotask(() => show(saved));
       return;
     }
 
