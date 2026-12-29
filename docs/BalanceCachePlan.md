@@ -1,55 +1,58 @@
-# Cache mensal de saldo por conta
+# Saldo mensal salvo e carregamento por mês
 
-Pedido do Victor em 2026-12-29, revisado com as críticas dos agentes `sync` e `finance`. Status: em implementação.
+Decisões do Victor em 2026-12-29. Status: em implementação. O que está em **Regras** só muda com ele.
 
-## Regra
+## Regras
 
-- O saldo de um mês fechado não muda, a não ser que alguém altere um lançamento. Por isso ele fica salvo e serve de abertura para o mês seguinte.
-- Alterar um lançamento derruba os saldos daquela conta, do mês afetado em diante. Transferência faz isso nas duas contas.
-- Nada é recalculado na gravação. O cálculo acontece quando uma tela pede o saldo, conta a conta, a partir do último saldo válido.
-- O mês corrente não é salvo: é o último saldo fechado mais os lançamentos do mês.
+1. **O cache é por mês financeiro e por conta.** Nada é guardado nem contado por dia.
+2. O saldo de um mês fechado é a abertura do mês seguinte. O saldo atual é o último mês fechado mais os lançamentos do mês corrente.
+3. Um lançamento novo no mês corrente não mexe nos meses anteriores.
+4. Mexer num mês passado derruba o saldo daquela conta daquele mês em diante. Transferência faz isso nas duas contas. Nada é recalculado na hora; só quando alguém pedir.
+5. Mudar o mês financeiro (por exemplo, do dia 15 ao dia 14) apaga todos os saldos e recomeça.
+6. Depois que os saldos existem, a Home não lê registros de meses anteriores, nem do servidor nem para a memória.
+7. A timeline carrega mês a mês, com um indicador pequeno de carregamento, direto do Firestore: primeiro o que já está no aparelho, depois o servidor. Mês já baixado fica no aparelho e não é lido de novo.
+8. Só a primeira vez, sem nenhum saldo salvo, exige percorrer todo o histórico.
+
+## Mês financeiro único por usuário
+
+Hoje o dia de corte e o modo ficam em cada aparelho. Eles passam para o documento do usuário, junto com o fuso, para todos os aparelhos concordarem sobre a qual mês um lançamento pertence. Se já houver valor no servidor, ele vale; senão, o primeiro aparelho grava o seu.
+
+Aparelho em outro fuso não lê nem salva saldo e, ao alterar um lançamento perto da virada, derruba o mês anterior também.
 
 ## Formato
 
 Um documento por conta, com os meses dentro, em `Users/{uid}/BalanceSnapshots/{accountId}`:
 
 ```text
-changes:  { "AAAA-MM-DD": contador }     dias (UTC) com lançamento alterado
-balances: { "AAAA-MM": texto cifrado }   saldos dos meses fechados
+changes:  { "AAAA-MM": contador }        meses financeiros com alteração
+balances: { "AAAA-MM": texto cifrado }   saldo no fim de cada mês fechado
 ```
 
-Um documento por mês exigiria até 120 exclusões para editar um lançamento de dez anos atrás. Assim é uma escrita por conta.
-
-## Invalidação
-
-- Vai no mesmo lote atômico da mudança. Usamos `writeBatch` porque transações do Firestore não funcionam sem internet.
-- Soma 1 em `changes` no dia (UTC) da data antiga e da nova, nas contas antiga e nova, e remove os saldos que este aparelho sabe que foram afetados.
-- **A garantia é o contador, não a remoção.** Cada saldo guarda a soma dos contadores até o dia em que seu período termina, inclusive. Se a soma mudou, o saldo não vale. Uma edição offline que chega semanas depois também o derruba.
-- Data ou conta antiga desconhecida: ler o documento antes. Se não for possível, somar em `0000-00-00`, que derruba todos os saldos da conta.
-- O contador é por dia, e não por mês, porque o período pode terminar no meio de um mês UTC (dia de corte, ou o fuso do Brasil). Por mês, cada lançamento novo derrubaria o último saldo fechado.
-- Um lote que altere mais de 100 dias da mesma conta, como uma importação, soma uma vez em `0000-00-00`. Assim fica longe do limite de transformações por documento do Firestore.
+- Na mesma gravação do lançamento: soma 1 em `changes` no mês antigo e no novo, e remove os saldos daquele mês em diante que o aparelho conhece.
+- Cada saldo guarda a soma dos contadores até o seu mês. Se ela mudou, ele não vale. Isso cobre uma edição feita offline que só chega depois que outro aparelho salvou o saldo.
+- Mês antigo desconhecido: ler o documento antes; se não der, somar em `0000-00`, que derruba todos os saldos da conta.
 - Mudar só categoria, descrição, tags ou observação não derruba saldo.
-- Os dias alterados e as contagens ficam legíveis no servidor; valores e saldos, não.
-- A regra fica no repositório e cobre criar, editar, excluir, restaurar, pagar, transferir, importar, restaurar backup, fatura paga e assistente.
-- O saldo inicial fica fora do valor salvo; mudá-lo não derruba nada.
+- O saldo inicial fica fora do valor salvo. O valor é guardado como texto, que o app cifra com AES-GCM.
 
-## Quando salvar
+## Carregamento por mês
 
-1. Ler o contador da conta no servidor.
-2. Confirmar que lançamentos e faturas vieram do servidor depois disso, sem gravação pendente.
-3. Calcular e salvar com a soma dos contadores lida no passo 1.
+- Consulta por intervalo de `date`, para todas as contas do mês; o filtro por conta é feito no aparelho.
+- O app registra quais meses estão completos no aparelho. O cache do Firestore sozinho não diz se falta alguma coisa.
+- Alterações de qualquer mês continuam chegando pela sincronização incremental, sem escutar a coleção inteira.
+- A memória guarda só os meses em uso e libera os outros.
+- Contas, cartões, categorias, bancos e recorrências são poucos e continuam em memória.
 
-Sem internet ou sem essa confirmação, o saldo é calculado em memória e não é salvo.
+## O que hoje depende do histórico inteiro
 
-Cada saldo guarda também o fim do período, o dia de corte, o modo, o fuso e a versão do cálculo, porque o corte é configurado por aparelho. Se algo diferir, ele é ignorado. O valor é guardado em milésimos inteiros, sem o saldo inicial, como **texto**, que o app cifra com AES-GCM.
+Busca por texto, filtros sem período, últimos registros, tags, busca do assistente, índice semântico, histórico do categorizador, exportação e importação. Cada um precisa de um caminho próprio: percorrer o que está no aparelho em partes, sem prender tudo em memória, e avisar quando for preciso baixar mais.
 
-## Publicação
+## Segurança do resultado
 
-- As regras do Firestore precisam estar no ar antes: a invalidação vai no mesmo lote, então uma recusa derrubaria o próprio lançamento.
-- Proteção no app: só incluir a invalidação depois de confirmar, por uma leitura, que a coleção está liberada. Sem isso, não ler nem salvar saldos.
-- Versões antigas do app não avisam alterações. Enquanto o histórico estiver em memória, o app confere o saldo salvo com a soma direta e, se divergir, derruba os saldos da conta.
+- Saldo ausente, inválido ou negado: calcular a partir do último saldo válido; se não houver, percorrer o histórico.
+- Só salvar com dados confirmados pelo servidor e sem gravação pendente.
+- As regras do Firestore precisam estar publicadas antes do app. Sem acesso confirmado à coleção, o lançamento é gravado normalmente e o cache não é usado.
+- Versões antigas do app não derrubam saldo. Sem o histórico em memória, a conferência com a soma direta passa a ocorrer quando o histórico for percorrido por outro motivo.
 
-## Fases
+## Depois
 
-1. **Agora:** salvar, invalidar e conferir com a soma direta. O histórico continua em memória, então o ganho de velocidade ainda é pequeno.
-2. **Depois:** abrir a Home só com os saldos salvos e os lançamentos do período aberto, carregando o histórico em seguida. Exige medir no navegador e garantir que nenhuma versão antiga esteja gravando.
+Limitar quantas leituras cada pessoa faz por dia, usando o consumo remoto e local que o app já registra.
