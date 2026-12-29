@@ -134,6 +134,16 @@ describe("reads of the AI conversations", () => {
     expect(repository.getHistory().items.map(({ id }) => id)).not.toContain("old19");
   });
 
+  it("tells an absent conversation from one it cannot ask about", async () => {
+    await repository.loadHistory();
+    fake.online = false;
+
+    expect(await repository.loadById("old19")).toBeNull();
+    expect((await repository.loadById("new00"))?.id).toBe("new00");
+    fake.online = true;
+    expect(await repository.loadById("nothing")).toBeUndefined();
+  });
+
   it("removes also the conversations that were never loaded", async () => {
     await repository.deleteAll();
 

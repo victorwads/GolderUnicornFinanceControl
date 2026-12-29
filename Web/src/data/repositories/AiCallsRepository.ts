@@ -117,17 +117,17 @@ export default class AiCallsRepository extends BaseRepository<AiCallContext> {
     return result;
   }
 
-  public async loadById(id: string): Promise<AiCallContext | undefined> {
+  /** Undefined when it does not exist; null when the server did not answer and the device lacks it. */
+  public async loadById(id: string): Promise<AiCallContext | undefined | null> {
     let model = this.getStored(id);
     if (!model) {
       const at = ++this.clock;
       const server = await this.readFromServer(id);
-      // null: the server did not answer
-      const found = server === null ? (await this.readStored(id))?.model : server;
-      if (found) this.applyToCache(found, at);
-      model = found;
+      model = server === null ? (await this.readStored(id))?.model : server;
+      if (!model) return server;
+      this.applyToCache(model, at);
     }
-    return model?._deletedAt ? undefined : model;
+    return model._deletedAt ? undefined : model;
   }
 
   public override set(model: AiCallContext | DocumentData, merge = false, update = true) {
