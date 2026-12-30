@@ -33,6 +33,15 @@ O diretório `Importer` é responsável por gerenciar a importação de dados fi
    node dist/importer.js --file <caminho_do_arquivo>
    ```
 
+### Exportação do Mobills no Docker local
+
+Carrega as planilhas já convertidas numa conta de teste dos emuladores. Não usa chave do Firebase e não acessa a produção.
+
+1. Crie um `.env` na raiz com `FIREBASE_DATA_DIR=./Firebase/.dev/data` e copie `Firebase/data` para essa pasta. **Sem isso, seus dados pessoais seriam gravados em `Firebase/data`, que está no Git.**
+2. Rode `docker compose up -d`.
+3. Rode, na raiz: `node Importer/src/mobillsToDocker.mjs <pasta com os .json> [email]`.
+4. Entre no app com esse e-mail e crie a senha. Os dados são cifrados no primeiro acesso.
+
 ## Requisitos
 
 - **Node.js**: Versão 16 ou superior.
