@@ -83,6 +83,7 @@ const hi: SettingsModuleTranslation = {
       turnOn: "चालू करें",
       idle: "चालू है। सहायक की खोज इस्तेमाल करने पर मॉडल खुलेगा।",
       loading: (percent) => `मॉडल तैयार हो रहा है: ${percent}%`,
+      unencrypted: "प्रायोगिक सुविधा: वेक्टर इस डिवाइस पर बिना एन्क्रिप्शन के रहते हैं और आपके लेन-देन का अर्थ बताते हैं।",
       reading: "आपके रिकॉर्ड पढ़े जा रहे हैं…",
       indexing: (done, total) => `आपके रिकॉर्ड तैयार हो रहे हैं: ${total} में से ${done}`,
       paused: (done, total) => `${total} में से ${done} रिकॉर्ड पर रुका है।`,

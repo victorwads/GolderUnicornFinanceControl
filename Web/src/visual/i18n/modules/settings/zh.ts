@@ -83,6 +83,7 @@ const zh: SettingsModuleTranslation = {
       turnOn: "开启",
       idle: "已开启。使用助手搜索时会打开模型。",
       loading: (percent) => `正在准备模型：${percent}%`,
+      unencrypted: "实验性功能：向量以未加密的形式保存在此设备上，会透露您记账内容的含义。",
       reading: "正在读取您的记录…",
       indexing: (done, total) => `正在准备您的记录：${done} / ${total}`,
       paused: (done, total) => `已暂停：${done} / ${total} 条记录。`,

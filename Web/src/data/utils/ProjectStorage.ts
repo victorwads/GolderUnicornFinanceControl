@@ -25,6 +25,12 @@ export class ProjectStorage {
     localStorage.removeItem(this.PREFIX + key);
   }
 
+  static removeStartingWith(...prefixes: string[]) {
+    Object.keys(localStorage)
+      .filter((key) => prefixes.some((prefix) => key.startsWith(this.PREFIX + prefix)))
+      .forEach((key) => localStorage.removeItem(key));
+  }
+
   static clear() {
     let keys: string[];
     keys = Object.keys(localStorage);

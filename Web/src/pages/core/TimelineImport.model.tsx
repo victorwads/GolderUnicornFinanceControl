@@ -2,16 +2,14 @@ import { ChangeEvent, useCallback, useEffect, useMemo, useRef, useState } from "
 import { useNavigate, useSearchParams } from "react-router-dom";
 
 import getRepositories, { waitUntilReady } from "@repositories";
-import { AccountsRegistry, CreditCardRegistry, RegistryType, suggestInvoice } from "@models";
 import { parseOfx } from "@features/tabs/timeline/ofxParser";
-import { analyzeOfxDuplicates, DuplicateAnalysisItem } from "./TimelineImportDuplicates.helper";
-import { findPurchaseSign, getCardEntryKinds, PurchaseSign, toCardValue } from "./ofxCardEntries";
-import { findImported, ImportEntry, toImportEntries } from "./timelineImportIdentity";
+import {
+  findPurchaseSign, getCardEntryKinds, getServices, toImportEntries,
+  type DuplicateAnalysisItem, type ImportEntry, type ImportType, type PurchaseSign,
+} from "@services";
 
 import { useSingleSubmit } from "./useSingleSubmit";
 import { TimelineImportViewModel } from "@layouts/core/TimelineImport";
-
-type ImportType = "account" | "credit";
 
 interface TimelineImportState {
   importType: ImportType;
@@ -33,33 +31,6 @@ interface TimelineImportState {
 }
 
 let timelineImportScreenStateMemory: TimelineImportState | null = null;
-
-const DAY_MS = 24 * 60 * 60 * 1000;
-
-/** The analysis compares entries up to one day apart. */
-function getFileRange(entries: ImportEntry[]) {
-  const times = entries.map(({ transaction }) => transaction.date.getTime());
-  return {
-    start: new Date(times.reduce((a, b) => Math.min(a, b)) - DAY_MS),
-    end: new Date(times.reduce((a, b) => Math.max(a, b)) + 2 * DAY_MS),
-  };
-}
-
-/**
- * What the account or card already has in the period of the file, whether or not it is in memory.
- * Null when part of the period could not be read: without it, importing could repeat entries.
- */
-async function readExisting(
-  type: ImportType, targetId: string, entries: ImportEntry[]
-): Promise<Array<AccountsRegistry | CreditCardRegistry> | null> {
-  const { accountTransactions, creditCardsTransactions } = getRepositories();
-  const range = getFileRange(entries);
-  const found: Array<AccountsRegistry | CreditCardRegistry> = [];
-  const { complete } = type === "account"
-    ? await accountTransactions.walk({ range }, (items) => { found.push(...items.filter(({ accountId }) => accountId === targetId)); })
-    : await creditCardsTransactions.walk({ range }, (items) => { found.push(...items.filter(({ cardId }) => cardId === targetId)); });
-  return complete ? found : null;
-}
 
 function formatDateLabel(date: Date, hasTime: boolean, hasSeconds: boolean): string {
   const datePart = date.toLocaleDateString(CurrentLangInfo.short);
@@ -353,33 +324,16 @@ export function useTimelineImportModel(): TimelineImportViewModel {
 
     const compare = async () => {
       setState((prev) => ({ ...prev, isComparing: true }));
-      const existing = await readExisting(importType, targetId, transactions).catch((error) => {
+      const result = await getServices().imports.compare(importType, targetId, transactions).catch((error) => {
         console.error("Could not read the entries of the period", error);
         return null;
       });
       if (!active) return;
-      if (!existing) {
+      if (!result) {
         setState((prev) => ({ ...prev, isComparing: false, duplicateHints: {}, error: Lang.timeline.importOfxCannotCompare }));
         return;
       }
-
-      const imported = findImported(transactions, existing);
-      const importedIds = new Set([...imported.values()].map(({ id }) => id));
-      // An entry already recognized cannot also be the duplicate of another one of the file
-      const analysis = analyzeOfxDuplicates(
-        transactions.filter(({ previewId }) => !imported.has(previewId)).map(({ transaction }) => transaction),
-        existing.filter(({ id }) => !importedIds.has(id)),
-      );
-      const autoDeselected = new Set(analysis.autoDeselectedIds);
-      const hints: TimelineImportState["duplicateHints"] = {};
-      const deselected = new Set<string>();
-      for (const { previewId, analysisId } of transactions) {
-        const matched = imported.get(previewId);
-        hints[previewId] = matched
-          ? { state: "blocked", reason: Lang.timeline.importOfxAlreadyImported, matched }
-          : analysis.byPreviewId[analysisId];
-        if (matched || autoDeselected.has(analysisId)) deselected.add(previewId);
-      }
+      const { hints, deselected } = result;
 
       setState((prev) => ({
         ...prev,
@@ -394,31 +348,6 @@ export function useTimelineImportModel(): TimelineImportViewModel {
     return () => { active = false; };
   }, [state.importType, targetId, state.transactions, comparison]);
 
-  const createRegistry = (entry: ImportEntry, importType: ImportType): AccountsRegistry | CreditCardRegistry => {
-    const { identity, previewId, transaction: { amount, date, description, fitId } } = entry;
-    const key = `${importType} ${targetId} ${previewId}`;
-    // An id of the repository tells it the entry is new: the saved balances of before it stay
-    const repository = importType === "account" ? repositories.accountTransactions : repositories.creditCardsTransactions;
-    const id = importIds.current.get(key) ?? repository.newId();
-    importIds.current.set(key, id);
-    const info = { source: "ofx", fileName: state.fileName, fitId: fitId ?? null, identity };
-
-    if (importType === "account") {
-      return new AccountsRegistry(
-        id, RegistryType.ACCOUNT, targetId, Math.round(amount * 100) / 100, description, date, true, [],
-        undefined, undefined, JSON.stringify(info),
-      );
-    }
-
-    const card = repositories.creditCards.getLocalById(targetId);
-    if (!card) throw new Error("Credit card not found");
-    const { month, year } = suggestInvoice(card, date);
-    return new CreditCardRegistry(
-      id, targetId, month, year, date, description, toCardValue(amount, kinds?.get(previewId) ?? "unknown"), [],
-      undefined, undefined, info,
-    );
-  };
-
   const importTransactions = useSingleSubmit(async () => {
     const { importType } = state;
     const fail = (error: string) => {
@@ -431,27 +360,24 @@ export function useTimelineImportModel(): TimelineImportViewModel {
     if (!targetId) return fail(Lang.commons.fillAllFields);
 
     setState((prev) => ({ ...prev, isImporting: true, error: null }));
-    const repository = importType === "account" ? repositories.accountTransactions : repositories.creditCardsTransactions;
-    let registries: Array<AccountsRegistry | CreditCardRegistry> = [];
     try {
-      // Read again: something may have been saved since the preview, here or in another device
-      const existing = await readExisting(importType, targetId, state.transactions);
-      if (!existing) return fail(Lang.timeline.importOfxCannotCompare);
+      const result = await getServices().imports.importEntries({
+        type: importType, targetId, entries: state.transactions, selected, kinds, fileName: state.fileName, ids: importIds.current,
+      });
+      if (!result) return fail(Lang.timeline.importOfxCannotCompare);
+      if ("error" in result) {
+        console.error("OFX import failed", result.error);
+        if (!result.saved) return fail(Lang.timeline.importOfxError);
+        setComparison((count) => count + 1);
+        return fail(Lang.timeline.importOfxPartial(result.saved, result.missing));
+      }
 
-      const imported = findImported(state.transactions, existing);
-      registries = selected.filter(({ previewId }) => !imported.has(previewId)).map((entry) => createRegistry(entry, importType));
-      await (repository.saveAll as (items: typeof registries) => Promise<unknown>).call(repository, registries);
-
-      alert(Lang.timeline.importOfxDone(registries.length, selected.length - registries.length));
+      alert(Lang.timeline.importOfxDone(result.imported, result.skipped));
       clearPersistedState();
       navigate("/timeline");
     } catch (error) {
       console.error("OFX import failed", error);
-      // It is saved in parts, and the first refused one ends the import
-      const saved = registries.filter(({ id }) => repository.getLocalById(id)).length;
-      if (!saved) return fail(Lang.timeline.importOfxError);
-      setComparison((count) => count + 1);
-      return fail(Lang.timeline.importOfxPartial(saved, registries.length - saved));
+      return fail(Lang.timeline.importOfxError);
     }
   });
 

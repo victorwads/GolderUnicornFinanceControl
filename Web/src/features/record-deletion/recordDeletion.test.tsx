@@ -6,10 +6,13 @@ import DeleteRecord from "@layouts/transactions/DeleteRecord";
 import { Account, AccountsRegistry, Category, CreditCardRegistry, RegistryType, TransferTransaction } from "@models";
 import { useDeleteRecord } from "./hooks/useDeleteRecord";
 import type { DeletionKind } from "./models/deletion";
-import { planDeletion } from "./services/planDeletion";
+import { DeletionService } from "../../data/service/DeletionService";
 
 const store = vi.hoisted(() => ({} as any));
-vi.mock("@repositories", () => ({ default: () => store }));
+vi.mock("@services", async () => {
+  const { DeletionService } = await import("../../data/service/DeletionService");
+  return { getServices: () => ({ deletion: new DeletionService(store) }) };
+});
 
 /** Enough of a repository: soft deletion, restore and, for the period ones, a walk. */
 function repository(items: any[] = [], { complete = true } = {}) {
@@ -180,7 +183,7 @@ describe("a card with entries", () => {
 
 describe("planDeletion", () => {
   const reason = async (kind: DeletionKind, id: string) => {
-    const plan = await planDeletion(store, kind, id);
+    const plan = await new DeletionService(store).plan(kind, id);
     return plan.status === "blocked" ? plan.reason : plan.status;
   };
 
@@ -197,7 +200,7 @@ describe("planDeletion", () => {
 
   it("does not offer the whole purchase when installments may be missing", async () => {
     setup({ cardEntries: [installment(1), installment(2)], complete: false });
-    const plan = await planDeletion(store, "cardEntry", "p1");
+    const plan = await new DeletionService(store).plan("cardEntry", "p1");
     expect(plan).toMatchObject({ status: "ready", purchaseUnknown: true, options: [{ scope: "one", ids: ["p1"] }] });
   });
 

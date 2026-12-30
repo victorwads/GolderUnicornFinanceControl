@@ -8,6 +8,10 @@ import { useCreateTransferModel } from './CreateTransfer.model';
 
 const { repositories } = vi.hoisted(() => ({ repositories: {} as any }));
 vi.mock('@repositories', () => ({ default: () => repositories, waitUntilReady: async () => undefined }));
+vi.mock("@services", async () => {
+  const { TransferService, isTransfer, withChanges } = await import("../../data/service/TransferService");
+  return { isTransfer, withChanges, getServices: () => ({ transfers: new TransferService(repositories.accountTransactions) }) };
+});
 
 process.env.TZ = 'America/Sao_Paulo';
 

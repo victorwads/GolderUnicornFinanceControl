@@ -84,6 +84,7 @@ export default interface SettingsModuleTranslation extends Translation {
       turnOn: string;
       idle: string;
       loading: (percent: number) => string;
+      unencrypted: string;
       reading: string;
       indexing: (done: number, total: number) => string;
       paused: (done: number, total: number) => string;

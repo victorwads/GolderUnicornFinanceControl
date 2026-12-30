@@ -83,6 +83,7 @@ const ptBR: SettingsModuleTranslation = {
       turnOn: "Ligar",
       idle: "Ligada. O modelo abre quando você usar a busca do assistente.",
       loading: (percent) => `Preparando o modelo: ${percent}%`,
+      unencrypted: "Recurso experimental: os vetores ficam neste aparelho sem criptografia e indicam o sentido dos seus lançamentos.",
       reading: "Lendo seus registros…",
       indexing: (done, total) => `Preparando seus registros: ${done} de ${total}`,
       paused: (done, total) => `Pausada em ${done} de ${total} registros.`,

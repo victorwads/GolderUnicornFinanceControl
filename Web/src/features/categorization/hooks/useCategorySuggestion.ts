@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 
-import { loadCategorySuggestionEngine } from '../data/categorizationRepository';
+import { waitUntilReady } from '@repositories';
+import { getServices } from '@services';
 import type { CategorySuggestionEngine } from '../domain/CategorySuggestionEngine';
 import { merchantTokens } from '../domain/normalizeDescription';
 import type { CategorySuggestion, TransactionDirection } from '../domain/types';
@@ -34,6 +35,12 @@ export interface UseCategorySuggestionResult {
 }
 
 const DEFAULT_DEBOUNCE_MS = 300;
+
+/** The services need the repositories, which may not be there yet. */
+const loadSharedEngine = async () => {
+  await waitUntilReady();
+  return getServices().categorization.loadCategorySuggestionEngine();
+};
 
 export function useCategorySuggestion(options: UseCategorySuggestionOptions): UseCategorySuggestionResult {
   const { description, amount, direction, categoryId, transactionId, enabled = true, debounceMs = DEFAULT_DEBOUNCE_MS } = options;
@@ -98,7 +105,7 @@ export function useCategorySuggestion(options: UseCategorySuggestionOptions): Us
     activeRequest.current = request;
     const { signal } = request;
     const run = async () => {
-      engine.current ??= (latest.current.loadEngine ?? loadCategorySuggestionEngine)();
+      engine.current ??= (latest.current.loadEngine ?? loadSharedEngine)();
       const ready = await engine.current.catch((error) => {
         engine.current = null;
         throw error;

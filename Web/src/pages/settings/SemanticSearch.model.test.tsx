@@ -11,14 +11,17 @@ const session = vi.hoisted(() => ({
   removeSemanticSearch: vi.fn(async () => undefined),
   setIndexingPaused: vi.fn(),
 }));
-vi.mock("@features/semantic-search/services/semanticSearchSession", () => ({
-  acceptSemanticSearch: session.acceptSemanticSearch,
-  removeSemanticSearch: session.removeSemanticSearch,
-  setIndexingPaused: session.setIndexingPaused,
-  isSemanticSearchAccepted: () => session.isAccepted,
-  getSemanticSearchState: () => session.state,
-  subscribeToSemanticSearch: () => () => undefined,
-}));
+vi.mock("@services", () => {
+  const semanticSearch = {
+    accept: session.acceptSemanticSearch,
+    remove: session.removeSemanticSearch,
+    setPaused: session.setIndexingPaused,
+    isAccepted: () => session.isAccepted,
+    getState: () => session.state,
+    subscribe: () => () => undefined,
+  };
+  return { getServices: () => ({ semanticSearch }) };
+});
 vi.mock("@features/semantic-search/services/modelCache", () => ({ isModelDownloaded: async () => false }));
 vi.mock("@features/semantic-search/services/webGpu", () => ({ canRunModel: async () => session.isCompatible }));
 

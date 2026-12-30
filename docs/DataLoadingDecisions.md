@@ -38,7 +38,10 @@ Definições do Victor em 29/12/2026. Valem para código novo; o que mudar isto 
 
 ## Faturas
 
-- Os totais ficam no registro da fatura. Abrir uma fatura consulta só os lançamentos daquele mês.
+- Fatura **fechada ou paga**: o total é o informado, que vem do registro da fatura.
+- Fatura **aberta**: o total das compras do mês vem do cache (`BalanceCache/card_{cartão}`, por mês de fatura, cifrado e com a data do cálculo), somado ao que o registro anterior deixou. Sem total no cache, o mês é somado uma vez e guardado, nas mesmas condições do cache de saldo.
+- A mesma gravação de uma compra apaga o total do mês dela; mudar de fatura ou de cartão apaga os dois.
+- Abrir uma fatura consulta só os lançamentos daquele mês.
 
 ## Busca por significado
 

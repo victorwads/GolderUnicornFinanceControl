@@ -7,6 +7,10 @@ import { useCategoryField } from "./useCategoryField";
 
 const store = vi.hoisted(() => ({} as any));
 vi.mock("@repositories", () => ({ default: () => store, waitUntilReady: async () => undefined, getCurrentRepositoryUserId: () => null }));
+vi.mock("@services", async () => {
+  const { CategorizationService } = await import("../../data/service/CategorizationService");
+  return { getServices: () => ({ categorization: new CategorizationService(store as any, { score: async () => new Map() }) }) };
+});
 
 const history = (items: AccountsRegistry[]) => ({
   walkLocal: async (_: unknown, visit: (part: AccountsRegistry[]) => void) => { visit(items); return { complete: true }; },
@@ -34,7 +38,7 @@ const offer = () => screen.queryByRole("button", { name: /Usar sugestão/ });
 
 beforeEach(() => {
   vi.useFakeTimers();
-  store.categories = { getCache: () => [new Category("ride", "Transporte"), new Category("market", "Mercado")] };
+  store.categories = { waitUntilReady: async () => undefined, getCache: () => [new Category("ride", "Transporte"), new Category("market", "Mercado")] };
   store.accountTransactions = history([]);
   store.creditCardsTransactions = history([]);
   render(<Form />);

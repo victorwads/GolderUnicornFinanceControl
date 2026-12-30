@@ -96,13 +96,12 @@ class Phone {
     this.balances?.stop();
     this.store.close();
     writeLocalFinancialMonth({ day: 1, mode: "start", timeZone: deviceTimeZone() });
-    const entries = new AccountTransactionsRepository();
-    const invoices = new CreditCardInvoicesRepository();
     const balances = new BalanceCacheRepository("u", encryptor);
+    const entries = new AccountTransactionsRepository(balances);
+    const invoices = new CreditCardInvoicesRepository(balances);
     for (const repository of [entries, invoices]) {
       track(repository);
       repository.config(encryptor);
-      repository.setBalanceCache(balances);
       await repository.reset("u");
       if (this.listens) repository.addUpdatedEventListenner(() => {});
     }

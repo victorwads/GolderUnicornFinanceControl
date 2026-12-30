@@ -1,17 +1,29 @@
-import { CreditCardInvoice, CreditCardRegistry } from "@models";
+import { CARD_CACHE_PREFIX, CreditCardInvoice, CreditCardRegistry, getInvoiceMonthKey } from "@models";
 
-import PeriodRepository from "./PeriodRepository";
+import BalanceAffectingRepository, { BalanceEffect } from "./BalanceAffectingRepository";
+import type BalanceCacheRepository from "./BalanceCacheRepository";
 import { Collections } from "../firebase/Collections";
 
-export default class CreditCardsRegistryRepository extends PeriodRepository<CreditCardRegistry> {
+/** Every write also discards the saved total of its card in its invoice month. */
+export default class CreditCardsRegistryRepository extends BalanceAffectingRepository<CreditCardRegistry> {
   protected override readonly dateField = 'date';
+  protected override readonly balanceFields = ['cardId', 'year', 'month', 'value', '_deletedAt'];
 
-  constructor() {
+  constructor(balanceCache: BalanceCacheRepository) {
     super(
+      balanceCache,
       "Credit Card Registry",
       `${Collections.Users}/{userId}/${Collections.CreditCardRegistries}`,
       CreditCardRegistry
     );
+  }
+
+  protected override getBalanceEffect({ value }: CreditCardRegistry): BalanceEffect {
+    return { value };
+  }
+
+  protected override getCacheKey({ cardId, year, month }: CreditCardRegistry): string | undefined {
+    return cardId ? `${CARD_CACHE_PREFIX}${cardId}/${getInvoiceMonthKey({ year, month })}` : undefined;
   }
 
   public getRegistriesByCard(cardId: string): CreditCardRegistry[] {

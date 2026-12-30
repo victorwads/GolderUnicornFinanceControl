@@ -3,8 +3,7 @@ import { useLocation, useNavigate } from "react-router-dom";
 
 import type { SelectListOption } from "@components/ui/select-list";
 import {
-  advanceReview, learnChoice, loadCategorySuggestionEngine, loadUncategorizedTransactions, resolveDecision, saveReviewedCategory,
-  startReview, toSuggestionInput, userCategories,
+  advanceReview, learnChoice, resolveDecision, startReview, toSuggestionInput, userCategories,
   type CategorySuggestion, type CategorySuggestionEngine, type ReviewAction, type ReviewedTransaction, type ReviewState,
 } from "@features/categorization";
 import { CategoryReviewViewModel, ToTimelineRoute } from "@layouts/transactions/CategoryReview";
@@ -12,6 +11,7 @@ import { AccountsRegistry, CreditCardRegistry, toSignedValue } from "@models";
 import { buildHierarchicalCategoryOptions } from "@pages/categories/categorySelectOptions";
 import { buildTimelineReturnPath } from "@pages/core/timelineDetailNavigation";
 import getRepositories, { waitUntilReady } from "@repositories";
+import { getServices } from "@services";
 
 function getSourceName(transaction: ReviewedTransaction): string {
   const { accounts, creditCards } = getRepositories();
@@ -39,8 +39,10 @@ export function useCategoryReviewModel(): CategoryReviewViewModel {
   const load = useCallback(async () => {
     setHasLoadError(false);
     try {
+      await waitUntilReady();
+      const { categorization } = getServices();
       const [{ groups, isPartial: isMissingHistory }, loadedEngine] = await Promise.all([
-        loadUncategorizedTransactions(), loadCategorySuggestionEngine(), waitUntilReady("accounts", "creditCards"),
+        categorization.loadUncategorizedTransactions(), categorization.loadCategorySuggestionEngine(), waitUntilReady("accounts", "creditCards"),
       ]);
       if (!mounted.current) return;
       setCategories(buildHierarchicalCategoryOptions(userCategories(getRepositories().categories.getCache())));
@@ -82,7 +84,7 @@ export function useCategoryReviewModel(): CategoryReviewViewModel {
       saving.current = true;
       setIsSaving(true);
       try {
-        await saveReviewedCategory(decision.item, decision.categoryId);
+        await getServices().categorization.saveReviewedCategory(decision.item, decision.categoryId);
         learnChoice(engine, decision.item[0], decision.categoryId);
       } catch (error) {
         console.error("Could not save the reviewed category", error);

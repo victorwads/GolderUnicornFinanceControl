@@ -14,7 +14,7 @@ vi.mock('firebase/firestore', async (original) => {
 vi.mock('../repositories/ResourcesUseRepositoryShared', async (original) => ({ ...(await original<object>()), addResourceUse: vi.fn() }));
 
 import { RegistryType } from '@models';
-import getRepositories, { clearRepositories, getBalanceCache, resetRepositories, waitUntilReady } from '@repositories';
+import getRepositories, { clearRepositories, resetRepositories, waitUntilReady } from '@repositories';
 import { clearServices, getServices, resetServices } from '.';
 import Encryptor from '../crypt/Encryptor';
 
@@ -36,7 +36,7 @@ describe('what may be saved in the cache of balances', () => {
     clearServices();
     clearRepositories();
     resetServices('u', await resetRepositories('u', hash));
-    const store = getBalanceCache();
+    const store = getRepositories().balanceCache;
     const save = store.save.bind(store);
     store.save = (...args) => {
       const saving = save(...args);

@@ -2,7 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useLocation, useNavigate, useSearchParams } from "react-router-dom";
 
 import getRepositories, { waitUntilLocal } from "@repositories";
-import { getBalanceStatus, getServices, sumBalances, TimelineFilterParams } from "@services";
+import { getBalanceStatus, getServices, sumBalances, summarizeTransactions, TimelineFilterParams } from "@services";
 import {
   AccountsRegistry,
   CreditCardRegistry,
@@ -36,7 +36,6 @@ import { TimelineParam } from "@features/tabs/timeline/TimelineScreen.model";
 import type { BalanceStatus } from "@components/BalanceValue";
 import type { HistoryState } from "@components/HistoryNotice";
 import { retryWhileMissing } from "./retryWhileMissing";
-import { summarizeTransactions } from "./transactionSummary";
 
 const FILTER_ACCOUNT_PARAM = "account";
 const RECORD_WARNING_THRESHOLD = 2500;

@@ -5,29 +5,36 @@ import type { WriteState } from "./BaseRepository";
 import type BalanceCacheRepository from "./BalanceCacheRepository";
 import PeriodRepository from "./PeriodRepository";
 
-/** What an entry does to the balance of an account. */
+/** What a document does to a saved sum: to the balance of an account, or to the total of a card. */
 export type BalanceEffect = { accountId?: string; date?: Date; value?: number; paid?: boolean };
 
 /**
- * Collections whose documents are part of the account balances. Every write also discards
- * the saved balances it affects, in the same batch.
+ * Collections whose documents are part of a saved sum. Every write also discards the sums it
+ * affects, in the same batch.
  */
 export default abstract class BalanceAffectingRepository<Model extends DocumentModel> extends PeriodRepository<Model> {
-  private balances?: BalanceCacheRepository;
   private discarding?: Promise<void>;
+
+  constructor(
+    private readonly balances: BalanceCacheRepository,
+    entityName: string, collectionName: string, modelClass: new (...args: any) => Model
+  ) {
+    super(entityName, collectionName, modelClass);
+    // What is being read started before the change that this tells
+    balances.addUpdatedEventListenner(() => this.forgetReading());
+  }
 
   /** Fields that change the balance. Writes without them do not affect it. */
   protected abstract readonly balanceFields: string[];
   protected abstract getBalanceEffect(model: Model): BalanceEffect;
 
-  public setBalanceCache(balances: BalanceCacheRepository): void {
-    this.balances = balances;
-    // What is being read started before the change that this tells
-    balances.addUpdatedEventListenner(() => this.forgetReading());
+  /** Which saved sum the document is part of: the balances of its account, from its month on. */
+  protected getCacheKey(model: Model): string | undefined {
+    const { accountId, date } = this.getBalanceEffect(model);
+    return accountId ? this.balances.toChangeKey(accountId, date) : undefined;
   }
 
   protected override async getRelatedKeys(id: string, next: Model | DocumentData | null, merge: boolean): Promise<string[]> {
-    if (!this.balances) return [];
     const written = next && Object.entries(next).filter(([, value]) => value !== undefined);
     const isDeletion = !next;
     if (merge && !isDeletion && !written!.some(([field]) => this.balanceFields.includes(field))) return [];
@@ -74,7 +81,7 @@ export default abstract class BalanceAffectingRepository<Model extends DocumentM
   }
 
   protected override onRelatedChange(keys: Set<string>): void {
-    this.balances?.notifyChanges([...keys]);
+    this.balances.notifyChanges([...keys]);
   }
 
   private async findAffectedMonths(
@@ -109,32 +116,29 @@ export default abstract class BalanceAffectingRepository<Model extends DocumentM
   private discardAll(): void {
     if (this.discarding) return;
     // Offline it only ends when the connection is back, and it is already in the queue
-    this.discarding = this.balances!.deleteAll()
+    this.discarding = this.balances.deleteAll()
       .catch((error) => console.error("Could not discard the monthly balances", error))
       .finally(() => { this.discarding = undefined; });
   }
 
   private toKeys(...models: (Model | null | undefined)[]): string[] {
-    const keys = models.flatMap((model) => {
-      const { accountId, date } = model ? this.getBalanceEffect(model) : {} as BalanceEffect;
-      return accountId ? [this.balances!.toChangeKey(accountId, date)] : [];
-    });
+    const keys = models.flatMap((model) => (model && this.getCacheKey(model)) || []);
     return [...new Set(keys)];
   }
 
   protected override addRelatedWrites(batch: WriteBatch, keys: Set<string>): void {
-    this.balances?.addInvalidation(batch, keys);
+    this.balances.addInvalidation(batch, keys);
   }
 
   public override async deleteAll(): Promise<void> {
     await super.deleteAll();
-    await this.balances?.deleteAll();
+    await this.balances.deleteAll();
   }
 
   private isSameEffect(before: Model, after: Model): boolean {
     const toText = (model: Model) => {
       const { accountId, date, value, paid } = this.getBalanceEffect(model);
-      return JSON.stringify([accountId, Number(date), value, Boolean(paid), Boolean(model._deletedAt)]);
+      return JSON.stringify([this.getCacheKey(model), accountId, Number(date), value, Boolean(paid), Boolean(model._deletedAt)]);
     };
     return toText(before) === toText(after);
   }

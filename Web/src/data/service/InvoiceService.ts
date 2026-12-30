@@ -1,10 +1,14 @@
-import { addInvoiceMonths, type CreditCard, type CreditCardInvoice, type CreditCardRegistry } from "@models";
+import {
+  addInvoiceMonths, CARD_CACHE_PREFIX, getInvoiceMonthKey, type CreditCard, type CreditCardInvoice, type CreditCardRegistry,
+} from "@models";
+import type { MonthKey } from "@utils/FinancialMonthPeriod";
+import type { BalanceCache } from "./BalanceService";
 import {
   changeInvoicePayment, closeInvoice, getCurrentInvoiceMonth, getInvoiceId, getPreviousMonth, InvoiceMonth, InvoicePayment, InvoiceStateError, InvoiceSummary, payInvoice, reopenInvoice,
-  summarizeInvoice, undoInvoicePayment,
+  summarizeInvoice, toCents, undoInvoicePayment,
 } from "./invoiceRules";
 
-type InvoiceMonthResult<Model> = { complete: boolean; items: Model[] };
+type InvoiceMonthResult<Model> = { complete: boolean; confirmed?: boolean; items: Model[] };
 
 /** A collection that can read the documents of one invoice month, of every card. */
 interface InvoiceMonthRepository<Model> {
@@ -31,13 +35,17 @@ export interface MonthInvoices {
   get(cardId: string): InvoiceSummary;
 }
 
+/** What a list of cards shows of the current invoice of each one. */
+export type CurrentInvoice = Pick<InvoiceSummary, "cardId" | "month" | "total">;
+
 const UPDATE_DELAY_MS = 50;
 
 /** Totals and changes of the credit card invoices. Of other months, only the invoice before the one asked. */
 export class InvoiceService {
   constructor(
     private invoices: InvoiceRepository,
-    private entries: CardEntryRepository
+    private entries: CardEntryRepository,
+    private cache: BalanceCache
   ) {}
 
   async loadMonth(month: InvoiceMonth, options?: { localOnly?: boolean }): Promise<MonthInvoices> {
@@ -61,7 +69,8 @@ export class InvoiceService {
   /** @param loadLocal what is on this device, shown until the first answer of the server. */
   private watch<Result>(
     load: () => Promise<Result>, onChange: (result: Result) => void, onError: (error: unknown) => void,
-    loadLocal?: () => Promise<Result | undefined>
+    loadLocal?: () => Promise<Result | undefined>,
+    sources: Pick<BalanceCache, "addUpdatedEventListenner">[] = [this.invoices, this.entries]
   ): () => void {
     let active = true;
     let isAnswered = false;
@@ -87,7 +96,7 @@ export class InvoiceService {
       clearTimeout(timer);
       timer = setTimeout(reload, UPDATE_DELAY_MS);
     };
-    const disposers = [this.invoices, this.entries].map((repository) => repository.addUpdatedEventListenner(schedule));
+    const disposers = sources.map((source) => source.addUpdatedEventListenner(schedule));
     reload();
     return () => {
       active = false;
@@ -98,29 +107,64 @@ export class InvoiceService {
 
   /**
    * The current invoice of each card, by card id: first the ones on this device, and again when the server
-   * answers. Only cards with different closing days need more than one month.
+   * answers. The purchases are only read for an open invoice whose total is not in the cache.
    */
   watchCurrent(
-    getCards: () => CreditCard[], onChange: (invoices: Map<string, InvoiceSummary>) => void, onError: (error: unknown) => void
+    getCards: () => CreditCard[], onChange: (invoices: Map<string, CurrentInvoice>) => void, onError: (error: unknown) => void
   ): () => void {
-    const load = async (localOnly: boolean) => {
-      const months = new Map<string, Promise<MonthInvoices>>();
-      const summaries = await Promise.all(getCards().map(async (card) => {
-        const month = getCurrentInvoiceMonth(card);
-        const key = `${month.year}-${month.month}`;
-        if (!months.has(key)) months.set(key, this.loadMonth(month, { localOnly }));
-        const { complete, get } = await months.get(key)!;
-        return complete ? get(card.id) : undefined;
-      }));
-      // Without all of a month the total would be wrong
-      return new Map(summaries.filter((summary) => summary !== undefined).map((summary) => [summary.cardId, summary]));
-    };
-    return this.watch(() => load(false), onChange, onError, async () => {
-      const count = getCards().length;
-      const local = await load(true);
+    return this.watch(() => this.loadCurrent(getCards(), false), onChange, onError, async () => {
+      const cards = getCards();
+      const local = await this.loadCurrent(cards, true);
       // What is missing here may still come from the server
-      return local.size === count ? local : undefined;
-    });
+      return local.size === cards.length ? local : undefined;
+    }, [this.invoices, this.cache]);
+  }
+
+  private async loadCurrent(cards: CreditCard[], localOnly: boolean): Promise<Map<string, CurrentInvoice>> {
+    // Of before the sums: a purchase changed meanwhile refuses the save
+    const revision = this.cache.getRevision();
+    const { months: cached, canSave } = await this.cache.open(cards.map(({ id }) => CARD_CACHE_PREFIX + id), { localOnly });
+
+    const months = new Map<MonthKey, { month: InvoiceMonth; cardIds: string[] }>();
+    for (const card of cards) {
+      const month = getCurrentInvoiceMonth(card);
+      const key = getInvoiceMonthKey(month) as MonthKey;
+      if (!months.has(key)) months.set(key, { month, cardIds: [] });
+      months.get(key)!.cardIds.push(card.id);
+    }
+
+    const found = await Promise.all([...months].map(async ([key, { month, cardIds }]): Promise<CurrentInvoice[]> => {
+      const previous = getPreviousMonth(month);
+      const [before, current] = await Promise.all([
+        this.invoices.loadInvoiceMonth(previous.year, previous.month, { localOnly }),
+        this.invoices.loadInvoiceMonth(month.year, month.month, { localOnly }),
+      ]);
+      if (!before.complete || !current.complete) return [];
+
+      // Without the purchases: closed or paid is what was informed, open only has what was carried over
+      const summaries = cardIds.map((cardId) => summarizeInvoice(cardId, month, [...before.items, ...current.items], []));
+      const totals = new Map(cardIds.map((id) => [id, cached.get(CARD_CACHE_PREFIX + id)?.[key]]));
+      const missing = summaries.filter(({ cardId, state }) => state === "open" && totals.get(cardId) === undefined);
+      if (missing.length > 0) {
+        const { complete, confirmed, items } = await this.entries.loadInvoiceMonth(month.year, month.month, { localOnly });
+        if (complete) {
+          for (const { cardId } of missing) {
+            totals.set(cardId, summarizeInvoice(cardId, month, [], items).entries.reduce((sum, { value }) => sum + toCents(value), 0));
+          }
+          if (confirmed && canSave) {
+            const sums = missing.map(({ cardId }) => [CARD_CACHE_PREFIX + cardId, { [key]: totals.get(cardId)! }] as const);
+            this.cache.save(new Map(sums), revision).catch((error) => console.warn("Could not save the invoice totals", error));
+          }
+        }
+      }
+      return summaries.flatMap(({ cardId, state, total }) => {
+        if (state !== "open") return [{ cardId, month, total }];
+        const purchases = totals.get(cardId);
+        // Without all of the month the total would be wrong
+        return purchases === undefined ? [] : [{ cardId, month, total: (toCents(total) + purchases) / 100 }];
+      });
+    }));
+    return new Map(found.flat().map((invoice) => [invoice.cardId, invoice]));
   }
 
   /** Closed invoices still to be paid. They do not depend on the entries, which are not read. */

@@ -165,6 +165,9 @@ describe("backup ZIP", () => {
   it("restaura em outra conta datas, centavos, tags, transferências e faturas", async () => {
     await login("origem");
     const source = getRepositories();
+    // The saved balances are derived data: no loop over the collections finds them
+    expect(source.balanceCache).toBeDefined();
+    expect(Object.keys(source)).not.toContain("balanceCache");
     const transfer = new TransferTransaction(
       "", { transferId: "transfer-1", sourceAccountId: "account-1", targetAccountId: "account-2" },
       "account-1", new Date(2026, 0, 31, 23, 59, 59), "Reserva", 1000.01, ["reserva"],

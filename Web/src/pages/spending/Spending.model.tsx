@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { useNavigate, useSearchParams } from "react-router-dom";
 
-import { addSpending, breakDown, emptySpending, entriesMonthSource, type BreakdownItem, type MonthResult } from "@features/spending";
+import { addSpending, breakDown, emptySpending, type BreakdownItem, type MonthResult } from "@features/spending";
 import { TimelineParam } from "@features/tabs/timeline/TimelineScreen.model";
 import {
   SpendingItem, SpendingRoute, SpendingViewModel, ToCategoryRoute, ToMoreRoute,
@@ -87,12 +87,12 @@ export function useSpendingModel(): SpendingViewModel {
     try {
       // Never the whole collections of entries: each month reads its own
       await waitUntilReady("categories");
-      const source = entriesMonthSource(getRepositories(), getPeriod());
+      const { spending } = getServices();
       const months = view === "month" ? [key as MonthKey] : monthsOfYear(Number(key), getPeriod().getMonthForDate(new Date()));
       let total: MonthResult = { spending: emptySpending(), complete: true, missing: false };
       // One month at a time: later each one comes from its saved consolidation
       for (const monthKey of months) {
-        const next = await source.getMonth(monthKey);
+        const next = await spending.getMonth(monthKey);
         if (request.current !== current) return false;
         total = {
           spending: addSpending(total.spending, next.spending),

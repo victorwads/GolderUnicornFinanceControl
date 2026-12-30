@@ -11,6 +11,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { useAccountTransactionModel } from "@pages/accounts/AddAccountTransaction.model";
 import { useAddCreditCardTransactionModel } from "@pages/credit-cards/AddCreditCardTransaction.model";
 import AccountTransactionsRepository from "../../data/repositories/AccountTransactionsRepository";
+import BalanceCacheRepository from "../../data/repositories/BalanceCacheRepository";
 import CreditCardsRegistryRepository from "../../data/repositories/CreditCardsRegistryRepository";
 import { FakeFirestore } from "../../data/repositories/testing/fakeFirestore";
 import Encryptor from "../../data/crypt/Encryptor";
@@ -29,6 +30,10 @@ vi.mock("firebase/firestore", async (original) => {
 });
 vi.mock("../../data/repositories/ResourcesUseRepositoryShared", () => ({ addResourceUse: vi.fn() }));
 vi.mock("../../data/repositories", () => ({ default: () => holder.store }));
+vi.mock("@services", async () => {
+  const { TransferService, isTransfer, withChanges } = await import("../../data/service/TransferService");
+  return { isTransfer, withChanges, getServices: () => ({ transfers: new TransferService(holder.store.accountTransactions) }) };
+});
 vi.mock("@repositories", () => ({
   default: () => holder.store,
   /** As the real one: waiting for a collection reads it whole. */
@@ -91,8 +96,8 @@ beforeEach(async () => {
     accounts: { getCacheWithBank: () => named },
     creditCards: { getCacheWithBank: () => [card], getLocalById: () => card },
     categories: { getCache: () => [] },
-    accountTransactions: await open(new AccountTransactionsRepository()),
-    creditCardsTransactions: await open(new CreditCardsRegistryRepository()),
+    accountTransactions: await open(new AccountTransactionsRepository(new BalanceCacheRepository("u", encryptor))),
+    creditCardsTransactions: await open(new CreditCardsRegistryRepository(new BalanceCacheRepository("u", encryptor))),
   });
   holder.documents.length = 0;
 });

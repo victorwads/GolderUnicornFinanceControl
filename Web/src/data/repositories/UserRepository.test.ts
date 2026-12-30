@@ -29,9 +29,8 @@ const saved = async () => encryptor.decrypt(fake.server.get(USER)!);
 async function openDevice(day?: number) {
   localStorage.clear();
   if (day) localStorage.setItem("guapp_financeDay", String(day));
-  user = new UserRepository();
+  user = new UserRepository({ deleteAll } as any);
   user.config(encryptor);
-  user.setBalanceCache({ deleteAll } as any);
   await user.reset("u");
 }
 

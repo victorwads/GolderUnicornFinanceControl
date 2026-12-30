@@ -26,7 +26,7 @@ import getRepositories, { waitUntilReady } from "@repositories";
 
 import { buildCardOptions } from "./cardOptions";
 import { isCardDay } from "./cardDays";
-import { splitInstallments } from "./installments";
+import { splitInstallments } from "@services";
 
 /** Same limit shown in the form, which submits without the native validation. */
 const MAX_INSTALLMENTS = 24;

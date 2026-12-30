@@ -21,23 +21,31 @@ export const SpeedDial = ({ embedded = false }: { embedded?: boolean }) => {
 
   return (
     <div className={cn(
-      "z-40",
-      embedded ? "pointer-events-none absolute inset-0" : "fixed bottom-[4.5rem] right-6 flex flex-col items-end"
+      // Only what is drawn takes clicks: the closed menu would cover what is under it
+      "pointer-events-none z-40",
+      embedded ? "absolute inset-0" : "fixed bottom-[4.5rem] right-6 flex flex-col items-end"
     )}>
       <div className={cn(
         "flex flex-col-reverse gap-3 mb-3",
-        embedded && "pointer-events-auto absolute bottom-6 right-6 items-end"
+        isOpen && "pointer-events-auto",
+        embedded && "absolute bottom-20 right-6 items-end" // above the toggle, which is absolute too
       )}>
         {actions.map((action, index) => {
           const Icon = action.icon;
           return (
             <div
               key={action.id}
+              // On the row, so that the label clicks as the button does
+              onClick={() => {
+                incrementClickCount(action.id);
+                navigate(`${action.path}${search}`);
+                setIsOpen(false);
+              }}
               className={cn(
-                "flex items-center justify-end gap-3 transition-all duration-300",
+                "flex cursor-pointer items-center justify-end gap-3 transition-all duration-300",
                 isOpen
                   ? "opacity-100 translate-y-0"
-                  : "opacity-0 translate-y-4 pointer-events-none"
+                  : "opacity-0 translate-y-4"
               )}
               style={{
                 transitionDelay: isOpen ? `${index * 50}ms` : "0ms",
@@ -52,11 +60,6 @@ export const SpeedDial = ({ embedded = false }: { embedded?: boolean }) => {
                   "h-12 w-12 rounded-full shadow-lg transition-transform hover:scale-110",
                   action.color
                 )}
-                onClick={() => {
-                  incrementClickCount(action.id);
-                  navigate(`${action.path}${search}`);
-                  setIsOpen(false);
-                }}
               >
                 <Icon className="h-5 w-5 text-white" />
               </Button>
@@ -68,8 +71,7 @@ export const SpeedDial = ({ embedded = false }: { embedded?: boolean }) => {
       <Button
         size="icon"
         className={cn(
-          "h-14 w-14 rounded-full shadow-lg transition-all duration-300",
-          embedded && "pointer-events-auto",
+          "pointer-events-auto h-14 w-14 rounded-full shadow-lg transition-all duration-300",
           isOpen ? "rotate-45 bg-destructive hover:bg-destructive/90" : "bg-primary hover:bg-primary/90"
         )}
         style={embedded ? { position: "absolute", right: "1.5rem", bottom: "1.5rem" } : undefined}
@@ -82,8 +84,8 @@ export const SpeedDial = ({ embedded = false }: { embedded?: boolean }) => {
       {isOpen && (
         <div
           className={cn(
-            "-z-10 bg-background/80 backdrop-blur-sm animate-fade-in",
-            embedded ? "pointer-events-auto absolute inset-0" : "fixed inset-0"
+            "pointer-events-auto -z-10 bg-background/80 backdrop-blur-sm animate-fade-in",
+            embedded ? "absolute inset-0" : "fixed inset-0"
           )}
           onClick={() => setIsOpen(false)}
         />

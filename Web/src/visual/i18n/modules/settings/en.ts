@@ -83,6 +83,7 @@ const en: SettingsModuleTranslation = {
       turnOn: "Turn on",
       idle: "On. The model opens when you use the assistant search.",
       loading: (percent) => `Preparing the model: ${percent}%`,
+      unencrypted: "Experimental feature: the vectors are kept on this device without encryption and reveal the meaning of your entries.",
       reading: "Reading your records…",
       indexing: (done, total) => `Preparing your records: ${done} of ${total}`,
       paused: (done, total) => `Paused at ${done} of ${total} records.`,

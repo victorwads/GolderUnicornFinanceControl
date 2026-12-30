@@ -1,5 +1,5 @@
 import {
-  and, DocumentData, getCountFromServer, getDocFromCache, getDocs, getDocsFromCache, doc,
+  and, DocumentData, getCountFromServer, getDocs, getDocsFromCache,
   limit, or, orderBy, Query, query, QuerySnapshot, Timestamp, where,
 } from "firebase/firestore";
 
@@ -47,8 +47,6 @@ interface Coverage {
   undated: boolean;
   /** Invoice months, as "AAAA-MM", read by their own fields. */
   invoices: string[];
-  /** A document that must be in the cache: without it the browser dropped the data. */
-  probe?: string;
 }
 
 const EMPTY: Coverage = { ranges: [], undated: false, invoices: [] };
@@ -71,7 +69,6 @@ export default abstract class PeriodRepository<Model extends DocumentModel> exte
   private held = new Set<DateRange>();
   /** Being read now: parts of a screen ask for the same period at the same time. */
   private reading = new Map<string, Promise<unknown>>();
-  private probed: Promise<void> | null = null;
   private starting: Promise<boolean> | null = null;
   private recentSync: Promise<boolean> | null = null;
   private hasSynced = false;
@@ -89,7 +86,6 @@ export default abstract class PeriodRepository<Model extends DocumentModel> exte
     this.keepsAll = false;
     this.held.clear();
     this.reading.clear();
-    this.probed = null;
     this.starting = null;
     this.recentSync = null;
     this.hasSynced = false;
@@ -111,7 +107,6 @@ export default abstract class PeriodRepository<Model extends DocumentModel> exte
   public async loadPeriod(
     range: DateRange, { onLocal, localOnly = false }: { onLocal?: () => void; localOnly?: boolean } = {}
   ): Promise<LoadResult> {
-    await this.checkProbe();
     const key = `${range.start.getTime()} ${range.end.getTime()}`;
     await this.share(`local ${key}`, async () => {
       const at = ++this.clock;
@@ -202,7 +197,6 @@ export default abstract class PeriodRepository<Model extends DocumentModel> exte
   }
 
   private async readInvoiceMonth(year: number, month: number, localOnly: boolean): Promise<LoadResult & { items: Model[] }> {
-    await this.checkProbe();
     const key = `${year}-${String(month).padStart(2, "0")}`;
     const source = this.createInvoiceMonthQuery(year, month);
     const read = async () => {
@@ -225,7 +219,7 @@ export default abstract class PeriodRepository<Model extends DocumentModel> exte
       const snap = await this.fetch(source).catch(this.toNull);
       if (snap && !snap.metadata.fromCache) {
         const coverage = this.readCoverage();
-        this.writeCoverage({ ...coverage, invoices: [...coverage.invoices, key], probe: coverage.probe ?? snap.docs[0]?.id });
+        this.writeCoverage({ ...coverage, invoices: [...coverage.invoices, key] });
       }
     }
     const { local, items } = await read();
@@ -262,7 +256,6 @@ export default abstract class PeriodRepository<Model extends DocumentModel> exte
    */
   public async walk({ range = ALL_TIME, signal, everything = false }: WalkOptions, visit: WalkVisitor<Model>): Promise<LoadResult> {
     if (isOffline()) return this.walkLocal({ range, signal }, visit);
-    await this.checkProbe();
     const isRecent = await this.syncRecent();
     if (everything) await this.downloadHistory(range, signal);
     if (this.isCovered(range)) return this.walkCovered(range, isRecent, signal, visit);
@@ -358,7 +351,6 @@ export default abstract class PeriodRepository<Model extends DocumentModel> exte
   private async walkStored(
     { range = ALL_TIME, signal }: WalkOptions, visit: WalkVisitor<Model>
   ): Promise<LoadResult & { isPending: boolean }> {
-    await this.checkProbe();
     const isWhole = range.start <= FIRST_DATE;
     // The undated ones can only be found by reading everything
     const snap = await getDocsFromCache(isWhole ? this.ref : this.createRangeQuery(range));
@@ -399,7 +391,6 @@ export default abstract class PeriodRepository<Model extends DocumentModel> exte
   // ---- The whole collection in memory, for the screens not migrated yet
 
   public override async getAll(fieldsFilter?: Partial<Model>): Promise<Model[]> {
-    await this.checkProbe();
     this.keepsAll = true;
     return super.getAll(fieldsFilter);
   }
@@ -421,7 +412,6 @@ export default abstract class PeriodRepository<Model extends DocumentModel> exte
   /** Not the whole collection: it would be read again whenever the app is opened after a while. */
   protected override async createListenerQuery(): Promise<Query<any, DocumentData>> {
     // Before anything arrives: the listener could bring back the document it looks for
-    await this.checkProbe();
     await this.ensureCursor();
     return this.createUpdatedSinceQuery(this.readCursor()!);
   }
@@ -452,9 +442,8 @@ export default abstract class PeriodRepository<Model extends DocumentModel> exte
    * @returns whether the server answered.
    */
   private syncRecent(): Promise<boolean> {
-    if (this.hasSynced && this.isConfirmed()) return Promise.resolve(true);
+    if (this.hasSynced && this.isConfirmed() && this.readCursor()) return Promise.resolve(true);
     this.recentSync ??= (async () => {
-      await this.checkProbe();
       if (await this.ensureCursor()) return true;
       const sync = this.syncWithServer();
       this.publishInBackground(sync);
@@ -485,7 +474,7 @@ export default abstract class PeriodRepository<Model extends DocumentModel> exte
       if (!snap || snap.metadata.fromCache) {
         return { result: { complete: missing().length === 0, confirmed: false, missing: missing() }, changed: true };
       }
-      this.cover(part, snap.docs[0]?.id);
+      this.cover(part);
     }
     const confirmed = isRecent && !hasPending(await getDocsFromCache(source));
     // The recent changes may be in this period
@@ -611,28 +600,10 @@ export default abstract class PeriodRepository<Model extends DocumentModel> exte
     ProjectStorage.set(this.coverageKey, JSON.stringify(coverage));
   }
 
-  private cover(range: DateRange, probe?: string): void {
+  private cover(range: DateRange): void {
     const coverage = this.readCoverage();
-    this.writeCoverage({
-      ...coverage,
-      ranges: addRange(coverage.ranges, range),
-      probe: coverage.probe ?? probe,
-    });
+    this.writeCoverage({ ...coverage, ranges: addRange(coverage.ranges, range) });
   }
-
-  /** Once per session: the browser may erase the Firestore cache and keep this record. */
-  private checkProbe(): Promise<void> {
-    this.probed ??= (async () => {
-      const { probe } = this.readCoverage();
-      const isHere = probe
-        ? (await getDocFromCache(doc(this.ref, probe)).catch(() => null))?.exists()
-        // Covered while there was nothing: any document tells that the cache was not erased
-        : !(await getDocsFromCache(query(this.ref, limit(1)))).empty;
-      if (!isHere) ProjectStorage.remove(this.coverageKey);
-    })();
-    return this.probed;
-  }
-
 }
 
 type DocumentSnap = QuerySnapshot<any>["docs"][number];

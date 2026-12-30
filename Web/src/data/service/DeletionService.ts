@@ -1,10 +1,10 @@
 import { INTERNAL_CATEGORY_IDS, type CreditCardRegistry, type DocumentModel, type TransferTransaction } from "@models";
-import type { LoadResult, Repositories, RepoName } from "@repositories";
+import type { LoadResult, Repositories, RepoName, WriteState } from "@repositories";
 
-import type { DeletionKind, DeletionOption, DeletionPlan, LinkCount } from "../models/deletion";
-import { fingerprint, isTransferSide, pickTransferLegs, RECORD_LINKS } from "./recordRules";
+import { UNDOABLE_KINDS, type DeletionKind, type DeletionOption, type DeletionPlan, type DeletionScope, type LinkCount } from "@features/record-deletion/models/deletion";
+import { fingerprint, isTransferSide, pickTransferLegs, RECORD_LINKS } from "@features/record-deletion/services/recordRules";
 
-export const DELETION_REPOSITORY = {
+const DELETION_REPOSITORY = {
   accountEntry: "accountTransactions",
   cardEntry: "creditCardsTransactions",
   transfer: "accountTransactions",
@@ -46,31 +46,63 @@ async function readAll(source: Source, visit: (items: DocumentModel[]) => void |
   return true;
 }
 
-/** Reads what is stored now and says whether, and how, the record can be deleted. Writes nothing. */
-export async function planDeletion(repositories: Repositories, kind: DeletionKind, id: string): Promise<DeletionPlan> {
-  const name: RepoName = DELETION_REPOSITORY[kind];
-  const source = sourceOf(repositories, name);
-  // loadById() reads one entry; waiting for its collection would read the whole history into memory
-  if (!source.loadById) await source.waitUntilReady();
-  const record = source.loadById ? await source.loadById(id) : source.getLocalById(id);
+type Undo = () => Promise<WriteState>;
 
-  if (!record || record._deletedAt) return { status: "blocked", reason: "missing" };
-  if (isUnreadable(record)) return { status: "blocked", reason: "unreadable" };
+export class DeletionService {
+  constructor(private readonly repositories: Repositories) {}
 
-  switch (kind) {
-    case "accountEntry":
-      return isTransferSide(record) ? { status: "blocked", reason: "transferSide" } : ready([record]);
-    case "transfer":
-      return planTransfer(repositories, record as TransferTransaction);
-    case "cardEntry":
-      return planCardEntry(repositories, record as CreditCardRegistry);
-    case "recurrence":
-      return ready([record]);
-    case "category":
-      if (INTERNAL_CATEGORY_IDS.includes(id)) return { status: "blocked", reason: "internalCategory" };
-      return planUnlinked(repositories, name, record);
-    default:
-      return planUnlinked(repositories, name, record);
+  /** Reads what is stored now and says whether, and how, the record can be deleted. Writes nothing. */
+  async plan(kind: DeletionKind, id: string): Promise<DeletionPlan> {
+    const { repositories } = this;
+    const name: RepoName = DELETION_REPOSITORY[kind];
+    const source = sourceOf(repositories, name);
+    // loadById() reads one entry; waiting for its collection would read the whole history into memory
+    if (!source.loadById) await source.waitUntilReady();
+    const record = source.loadById ? await source.loadById(id) : source.getLocalById(id);
+
+    if (!record || record._deletedAt) return { status: "blocked", reason: "missing" };
+    if (isUnreadable(record)) return { status: "blocked", reason: "unreadable" };
+
+    switch (kind) {
+      case "accountEntry":
+        return isTransferSide(record) ? { status: "blocked", reason: "transferSide" } : ready([record]);
+      case "transfer":
+        return planTransfer(repositories, record as TransferTransaction);
+      case "cardEntry":
+        return planCardEntry(repositories, record as CreditCardRegistry);
+      case "recurrence":
+        return ready([record]);
+      case "category":
+        if (INTERNAL_CATEGORY_IDS.includes(id)) return { status: "blocked", reason: "internalCategory" };
+        return planUnlinked(repositories, name, record);
+      default:
+        return planUnlinked(repositories, name, record);
+    }
+  }
+
+  /** Deletes what was confirmed. When it changed meanwhile, writes nothing and gives the new plan. */
+  async delete(kind: DeletionKind, id: string, shown: DeletionPlan & { status: "ready" }, scope: DeletionScope) {
+    // Another tab or device may have changed it while the question was open
+    const fresh = await this.plan(kind, id);
+    const option = fresh.status === "ready" && fresh.fingerprint === shown.fingerprint
+      ? fresh.options.find((candidate) => candidate.scope === scope)
+      : undefined;
+    if (!option) return { changed: fresh };
+
+    const repository = this.repositories[DELETION_REPOSITORY[kind]];
+    const state: WriteState = await repository.deleteMany(option.ids);
+    const undo: Undo | undefined = UNDOABLE_KINDS.includes(kind) ? () => repository.restore(option.ids) : undefined;
+    return { state, undo };
+  }
+
+  /** For what cannot be deleted because it is in use. Gives back how to undo it. */
+  async archive(kind: DeletionKind, id: string): Promise<Undo> {
+    const repository = this.repositories[DELETION_REPOSITORY[kind] as "accounts" | "creditCards"];
+    await repository.set({ id, archived: true }, true);
+    return async () => {
+      await repository.set({ id, archived: false }, true);
+      return "synced";
+    };
   }
 }
 

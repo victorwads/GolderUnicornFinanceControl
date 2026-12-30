@@ -1,7 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { clearSemanticSearch, contentHash, getActiveSemanticSearch, SemanticSearch } from './semanticSearch';
-import type { Embedder, EmbeddingRole, ModelStatus } from '../models/types';
-import { MemoryVectorStore } from './vectorStore';
+import type { Embedder, EmbeddingRole, ModelStatus, StoredVector, VectorStore } from '../models/types';
 
 /** Meaning by keyword: enough to tell text ranking from vector ranking. */
 class FakeEmbedder implements Embedder {
@@ -37,13 +36,32 @@ class FakeEmbedder implements Embedder {
   }
 }
 
-/** Keeps the data after close(), as the disk does. */
-class PersistentStore extends MemoryVectorStore {
+/** In memory, keeping the data after close() as the disk does. */
+class PersistentStore implements VectorStore {
   destroyed = false;
+  private readonly records = new Map<string, StoredVector & { modelId: string }>();
+
+  async load(namespace: string, modelId: string) {
+    return [...this.records.values()].filter((item) => item.namespace === namespace && item.modelId === modelId);
+  }
+
+  async save(modelId: string, vectors: StoredVector[]) {
+    for (const item of vectors) this.records.set(item.namespace + '/' + item.id, { ...item, modelId });
+  }
+
+  async remove(namespace: string, ids: string[]) {
+    for (const id of ids) this.records.delete(namespace + '/' + id);
+  }
+
+  async pruneOtherModels(modelId: string) {
+    for (const [key, item] of this.records) if (item.modelId !== modelId) this.records.delete(key);
+  }
+
   close() {}
+
   async destroy() {
     this.destroyed = true;
-    super.close();
+    this.records.clear();
   }
 }
 
@@ -51,7 +69,7 @@ const power = { id: 'power', text: 'ENEL Distribuição' };
 const market = { id: 'market', text: 'Supermercado' };
 
 function createEngine(embedder = new FakeEmbedder(), store = new PersistentStore(), userId = 'user') {
-  return { embedder, store, engine: new SemanticSearch({ userId, encryptionSecret: null, embedder, store }) };
+  return { embedder, store, engine: new SemanticSearch({ userId, embedder, store }) };
 }
 
 afterEach(async () => { await clearSemanticSearch(); });

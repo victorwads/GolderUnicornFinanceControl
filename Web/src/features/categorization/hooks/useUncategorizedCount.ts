@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { loadUncategorizedTransactions } from '../data/categorizationRepository';
+import { waitUntilReady } from '@repositories';
+import { getServices } from '@services';
 
 /** Counts only when asked, from the history on this device: opening the timeline does not need it. */
 export function useUncategorizedCount() {
@@ -12,7 +13,8 @@ export function useUncategorizedCount() {
   }, []);
 
   const refreshUncategorizedCount = useCallback(() => {
-    loadUncategorizedTransactions()
+    waitUntilReady()
+      .then(() => getServices().categorization.loadUncategorizedTransactions())
       .then(({ groups }) => { if (mounted.current) setUncategorizedCount(groups.length); })
       .catch((error) => console.warn('Could not count uncategorized entries', error));
   }, []);

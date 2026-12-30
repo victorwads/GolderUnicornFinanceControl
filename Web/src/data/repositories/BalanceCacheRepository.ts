@@ -2,6 +2,7 @@ import {
   collection, deleteField, doc, DocumentData, getDocs, getDocsFromCache, getFirestore, onSnapshot, setDoc, WriteBatch, writeBatch,
 } from "firebase/firestore";
 
+import { CARD_CACHE_PREFIX } from "@models";
 import { Collections } from "../firebase/Collections";
 import type Encryptor from "../crypt/Encryptor";
 import { configKey, deviceTimeZone, FinancialMonthConfig, readLocalFinancialMonth, toFinancialMonth } from "./financialMonth";
@@ -13,6 +14,9 @@ import { configKey, deviceTimeZone, FinancialMonthConfig, readLocalFinancialMont
  *
  * The batch that writes an entry also erases the balances from its month on. There is never a month
  * without the ones before it: what comes after a gap is not used.
+ *
+ * It also keeps, in a document per card, the total of the purchases of each invoice month, in cents. Each
+ * one stands alone and only a purchase of that month erases it.
  */
 interface SavedBalance {
   /** Thousandths, without the initial balance. */
@@ -25,7 +29,7 @@ interface SavedBalance {
   calculatedAt?: string;
 }
 
-/** By month, in thousandths and without the initial balance. */
+/** By month. Of an account: in thousandths and without the initial balance. Of a card: in cents. */
 export type MonthlyBalances = Record<string, number>;
 
 /** Change it whenever the calculation or the format changes: older balances are then ignored. */
@@ -91,7 +95,7 @@ export default class BalanceCacheRepository {
     const documents = new Map(stored.map((document) => [document.id, document.data()]));
     const config = readLocalFinancialMonth();
     const canSave = !localOnly && this.canSave(config);
-    const months = await Promise.all(accountIds.map(async (id) => [id, await this.decodeAccount(documents.get(id), config)] as const));
+    const months = await Promise.all(accountIds.map(async (id) => [id, await this.decodeDocument(id, documents.get(id), config)] as const));
     return { months: new Map(months), canSave };
   }
 
@@ -129,13 +133,14 @@ export default class BalanceCacheRepository {
     await setDoc(doc(this.ref, accountId), { balances: { [month]: text } }, { merge: true });
   }
 
-  /** Adds to the batch of the change what erases the balances from its month on. */
+  /** Adds to the batch of the change what erases the balances from its month on, or the total of a card of its month. */
   public addInvalidation(batch: WriteBatch, keys: Set<string>): void {
     const current = toFinancialMonth(new Date(), readLocalFinancialMonth());
     const first = new Map<string, string>();
     for (const key of keys) {
-      const [accountId, month] = key.split("/");
-      if (month < (first.get(accountId) ?? "9999-99")) first.set(accountId, month);
+      const [id, month] = key.split("/");
+      if (id.startsWith(CARD_CACHE_PREFIX)) batch.set(doc(this.ref, id), { balances: { [month]: deleteField() } }, { merge: true });
+      else if (month < (first.get(id) ?? "9999-99")) first.set(id, month);
     }
     first.forEach((month, accountId) => {
       const isWhole = month <= addMonths(current, -MAX_ERASED_MONTHS);
@@ -184,7 +189,7 @@ export default class BalanceCacheRepository {
     return this.isLive && !isOffline() && config.timeZone === deviceTimeZone();
   }
 
-  private async decodeAccount(document: DocumentData | undefined, config: FinancialMonthConfig): Promise<MonthlyBalances> {
+  private async decodeDocument(id: string, document: DocumentData | undefined, config: FinancialMonthConfig): Promise<MonthlyBalances> {
     const months: MonthlyBalances = {};
     if (config.timeZone !== deviceTimeZone()) return months;
     const stored = Object.entries(document?.balances ?? {}).sort(([a], [b]) => (a < b ? -1 : 1));
@@ -195,7 +200,8 @@ export default class BalanceCacheRepository {
       if (next && (!isValid || balance.month !== next)) break;
       if (!isValid) continue;
       months[balance.month] = balance.units;
-      next = addMonths(balance.month, 1);
+      // A total of a card does not come from the ones before it
+      if (!id.startsWith(CARD_CACHE_PREFIX)) next = addMonths(balance.month, 1);
     }
     return months;
   }

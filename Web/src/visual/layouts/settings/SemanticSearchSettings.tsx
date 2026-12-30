@@ -37,6 +37,7 @@ export default function SemanticSearchSettings({ model }: SemanticSearchSettings
         <p className="text-sm font-medium text-foreground">{LocalLang.title}</p>
         <p className="text-xs text-muted-foreground">{LocalLang.description}</p>
       </div>
+      {phase !== "incompatible" && <p className="text-xs text-muted-foreground">{LocalLang.unencrypted}</p>}
       {status && <p className="text-sm text-foreground" role="status">{status}</p>}
       {(isIndexing || phase === "loading") && <Progress className="h-2" value={progress} />}
       {model.isPartial && <p className="text-xs text-muted-foreground">{LocalLang.partial}</p>}

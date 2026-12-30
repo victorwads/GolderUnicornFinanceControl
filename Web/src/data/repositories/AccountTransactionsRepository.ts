@@ -1,4 +1,5 @@
 import BalanceAffectingRepository, { BalanceEffect } from './BalanceAffectingRepository';
+import type BalanceCacheRepository from "./BalanceCacheRepository";
 
 import { Collections } from "../firebase/Collections";
 import { AccountsRegistry as AccountTransaction, TransferTransaction } from '@models';
@@ -7,8 +8,9 @@ import { AccountsRegistry as AccountTransaction, TransferTransaction } from '@mo
 const LEG_DISTANCE_MS = 5 * 24 * 60 * 60 * 1000;
 
 export default class AccountTransactionsRepository extends BalanceAffectingRepository<AccountTransaction> {
-  constructor() {
+  constructor(balances: BalanceCacheRepository) {
     super(
+      balances,
       "Account Registry",
       `${Collections.Users}/{userId}/${Collections.AccountsRegistries}`,
        AccountTransaction,

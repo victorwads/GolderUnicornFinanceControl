@@ -17,7 +17,7 @@ vi.mock('firebase/firestore', async (original) => {
 vi.mock('../../data/repositories/ResourcesUseRepositoryShared', async (original) => ({ ...(await original<object>()), addResourceUse: vi.fn() }));
 
 import { AccountsRegistry, RegistryType } from '@models';
-import getRepositories, { clearRepositories, getBalanceCache, resetRepositories, waitUntilReady } from '@repositories';
+import getRepositories, { clearRepositories, resetRepositories, waitUntilReady } from '@repositories';
 import { clearServices, getServices, resetServices } from '@services';
 import Encryptor from '../../data/crypt/Encryptor';
 import { BalanceValue } from '@components/BalanceValue';
@@ -139,6 +139,8 @@ describe('reads of the screens, with the real repositories', () => {
     hash = await Encryptor.createHash('password');
     encryptor = new Encryptor(1);
     await encryptor.initWithHash(hash);
+    // The document of the person is there since the password was created
+    fake.remoteSet('Users/u', await encryptor.encrypt({ _updatedAt: OLD }));
     await put('Accounts/a', { name: 'A', initialBalance: 100, includeInTotal: true, archived: false, bankId: '' });
     await put('Accounts/b', { name: 'B', initialBalance: 0.5, includeInTotal: true, archived: false, bankId: '' });
     fake.remoteSet('Banks/bank', { name: 'Banco', _updatedAt: OLD });
@@ -316,7 +318,7 @@ describe('reads of the screens, with the real repositories', () => {
     }, 30_000);
   });
 
-  it('the Home reads only the saved balances, and no entry', async () => {
+  it('the Home reads only the saved balances and invoice totals, and no entry', async () => {
     const first = await openHome();
     expect(received('AccountsRegistries')).toHaveLength(MONTHS * 2);
     await waitFor(() => expect(savedMonths().length).toBeGreaterThanOrEqual(MONTHS - 1));
@@ -331,8 +333,8 @@ describe('reads of the screens, with the real repositories', () => {
     await waitFor(() => expect(received('AccountsRegistries')).toEqual(['a0', 'b0']));
     // The current invoice and the previous one, for its total
     expect(received('CreditCardInvoices')).toEqual(['i0']);
-    // And the newest document, which tells from where to ask what changed
-    expect(received('CreditCardRegistries')).toEqual(['current', 'r0']);
+    // The total of the open invoice was saved by the first device
+    expect(received('CreditCardRegistries')).toEqual([]);
     await waitFor(() => expect(getRepositories().accountTransactions.getCache(true)).toEqual([]));
   }, 20_000);
 
@@ -622,7 +624,9 @@ describe('reads of the screens, with the real repositories', () => {
   }, 20_000);
 
   it('a new account confirmed by the server shows zero, and still does when opened again offline', async () => {
+    const person = fake.server.get('Users/u')!;
     fake.server.clear();
+    fake.server.set('Users/u', person);
     await openNewDevice();
     const open = async () => {
       const home = renderHook(useHomeModel, { wrapper: wrapper() });

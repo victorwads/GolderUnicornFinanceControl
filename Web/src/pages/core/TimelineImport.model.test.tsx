@@ -7,6 +7,16 @@ import { AccountsRegistry, CreditCard, CreditCardRegistry, RegistryType } from "
 
 const { repositories } = vi.hoisted(() => ({ repositories: {} as any }));
 vi.mock("@repositories", () => ({ default: () => repositories, waitUntilReady: async () => undefined }));
+vi.mock("@services", async () => {
+  const { ImportService } = await import("../../data/service/import/ImportService");
+  return {
+    ...(await import("../../data/service/import/ofxCardEntries")),
+    ...(await import("../../data/service/import/timelineImportIdentity")),
+    getServices: () => ({
+      imports: new ImportService(repositories.accountTransactions, repositories.creditCardsTransactions, repositories.creditCards),
+    }),
+  };
+});
 
 import TimelineImport from "@layouts/core/TimelineImport";
 import { useTimelineImportModel } from "./TimelineImport.model";

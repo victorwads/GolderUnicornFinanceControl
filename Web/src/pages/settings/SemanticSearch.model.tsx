@@ -2,20 +2,14 @@ import { useEffect, useState, useSyncExternalStore } from "react";
 
 import { EMBEDDING_MODEL } from "@features/semantic-search/models/embeddingModel";
 import { isModelDownloaded } from "@features/semantic-search/services/modelCache";
-import {
-  acceptSemanticSearch,
-  getSemanticSearchState,
-  isSemanticSearchAccepted,
-  removeSemanticSearch,
-  setIndexingPaused,
-  subscribeToSemanticSearch,
-} from "@features/semantic-search/services/semanticSearchSession";
 import { canRunModel } from "@features/semantic-search/services/webGpu";
 import type { SemanticSearchSettingsViewModel } from "@layouts/settings/SemanticSearchSettings";
+import type { SemanticSearchSessionState } from "../../data/service/SemanticSearchService";
+import { getServices } from "@services";
 
 type Phase = SemanticSearchSettingsViewModel["phase"];
 
-function phaseOf(isCompatible: boolean | null, isAccepted: boolean, state: ReturnType<typeof getSemanticSearchState>): Phase {
+function phaseOf(isCompatible: boolean | null, isAccepted: boolean, state: SemanticSearchSessionState | null): Phase {
   if (isCompatible === null) return "checking";
   if (!isCompatible) return "incompatible";
   if (!isAccepted) return "off";
@@ -27,8 +21,9 @@ function phaseOf(isCompatible: boolean | null, isAccepted: boolean, state: Retur
 }
 
 export function useSemanticSearchModel(): SemanticSearchSettingsViewModel {
-  const state = useSyncExternalStore(subscribeToSemanticSearch, getSemanticSearchState);
-  const isAccepted = useSyncExternalStore(subscribeToSemanticSearch, isSemanticSearchAccepted);
+  const search = getServices().semanticSearch;
+  const state = useSyncExternalStore(search.subscribe, search.getState);
+  const isAccepted = useSyncExternalStore(search.subscribe, search.isAccepted);
   const [isCompatible, setCompatible] = useState<boolean | null>(null);
   const [isDownloaded, setDownloaded] = useState(false);
 
@@ -55,9 +50,9 @@ export function useSemanticSearchModel(): SemanticSearchSettingsViewModel {
     total: state?.total ?? 0,
     isPartial: state?.isPartial ?? false,
     canRemove: isAccepted || isDownloaded,
-    onAccept: () => void acceptSemanticSearch(),
-    onPause: () => setIndexingPaused(true),
-    onResume: () => setIndexingPaused(false),
-    onRemove: () => void removeSemanticSearch().then(() => setDownloaded(false)),
+    onAccept: () => void search.accept(),
+    onPause: () => search.setPaused(true),
+    onResume: () => search.setPaused(false),
+    onRemove: () => void search.remove().then(() => setDownloaded(false)),
   };
 }

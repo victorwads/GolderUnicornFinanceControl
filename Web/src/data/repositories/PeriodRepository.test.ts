@@ -18,6 +18,8 @@ vi.mock(".", () => ({ default: () => ({}) }));
 import { AccountsRegistry } from "@models";
 import { Timestamp } from "firebase/firestore";
 import AccountTransactionsRepository from "./AccountTransactionsRepository";
+import { checkLocalCache, endSession } from "./userDocument";
+import BalanceCacheRepository from "./BalanceCacheRepository";
 import { ALL_TIME, addRange, findMissing } from "./coverage";
 import { toFinancialMonth } from "./financialMonth";
 import CreditCardsRegistryRepository from "./CreditCardsRegistryRepository";
@@ -42,9 +44,14 @@ const setOnline = (online: boolean) => {
   Object.defineProperty(navigator, "onLine", { value: online, configurable: true });
   if (online) fake.goOnline(); else fake.online = false;
 };
+/** As the start of the app does, before anything uses the repositories. */
+async function newSession() {
+  endSession();
+  await checkLocalCache("u");
+}
 /** A new start of the app on the same device. */
 async function open(): Promise<AccountTransactionsRepository> {
-  const repo = new AccountTransactionsRepository();
+  const repo = new AccountTransactionsRepository(new BalanceCacheRepository("u", current));
   repo.config(current);
   await repo.reset("u");
   return repo;
@@ -181,6 +188,7 @@ describe("loading by period", () => {
   it("downloads again when the browser erased the Firestore cache", async () => {
     await (await open()).loadPeriod(month("2026-06"));
     fake.local.clear();
+    await newSession();
     const repo = await open();
     await repo.loadPeriod(month("2026-06"));
     expect(ids(repo.getCache())).toEqual(["june-1", "june-2"]);
@@ -267,7 +275,7 @@ describe("loading by period", () => {
     fake.remoteSet(at("b"), await legacy.encrypt(card(2026, 6)));
     fake.remoteSet(at("c"), card(2026, 6));
     fake.remoteSet(at("d"), await current.encrypt(card(2026, 7)));
-    const repo = new CreditCardsRegistryRepository();
+    const repo = new CreditCardsRegistryRepository(new BalanceCacheRepository("u", current));
     repo.config(current);
     await repo.reset("u");
     const { items, ...result } = await repo.loadInvoiceMonth(2026, 6);
@@ -327,10 +335,36 @@ it("reads again a month covered while empty, when the browser erased the cache",
   await put("later", "2026-07-10");
   // Changes brought at the start are older than the cursor of this device
   vi.setSystemTime(NOW.getTime() + 60_000);
+  await newSession();
   const repo = await open();
   repo.hold(month("2026-07"));
   await expect(repo.loadPeriod(month("2026-07"))).resolves.toMatchObject({ complete: true });
   expect(ids(repo.getCache())).toEqual(["later"]);
+});
+
+it("keeps what it read of an empty collection when the app is opened again", async () => {
+  // The document of the person, which is in the cache since the first access
+  fake.local.set("Users/u", {});
+  await (await open()).loadPeriod(month("2026-07"));
+  await newSession();
+  setOnline(false);
+  await expect((await open()).loadPeriod(month("2026-07"))).resolves.toEqual({ complete: true, confirmed: false, missing: [] });
+});
+
+it("goes on answering after another device deleted everything while this one was listening", async () => {
+  await put("july", "2026-07-10");
+  const repo = await open();
+  repo.hold(month("2026-07"));
+  repo.addUpdatedEventListenner(() => {});
+  await flush();
+  fake.push();
+  await repo.loadPeriod(month("2026-07"));
+  vi.setSystemTime(NOW.getTime() + 60_000);
+  fake.remoteDelete(path("july"));
+  fake.remoteSet(path("_wiped"), await current.encrypt({ _deletedAt: new Date(), _updatedAt: Timestamp.now() }));
+  fake.push();
+  await flush();
+  await expect(repo.loadPeriod(month("2026-07"))).resolves.toMatchObject({ complete: true });
 });
 
 it("reads the months again after another device deleted everything", async () => {

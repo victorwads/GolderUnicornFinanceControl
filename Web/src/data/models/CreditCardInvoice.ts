@@ -8,6 +8,12 @@ export function getInvoicePaidAmount({ value, paidValue, closed }: Pick<CreditCa
   return closed === undefined ? value : paidValue ?? 0;
 }
 
+/** "AAAA-MM" of an invoice. */
+export const getInvoiceMonthKey = ({ year, month }: { year: number; month: number }) => `${year}-${String(month).padStart(2, '0')}`;
+
+/** Document of the cache of balances with the totals of the purchases of a card, by invoice month, in cents. */
+export const CARD_CACHE_PREFIX = 'card_';
+
 export class CreditCardInvoice extends DocumentModel {
   constructor(
     public id: string,

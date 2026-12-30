@@ -188,8 +188,6 @@ export default abstract class BaseRepository<Model extends DocumentModel> {
     if (!this.hasSyncedOnce) return this.waitUntilReady();
     const at = ++this.clock;
     const { docs } = await this.readLocal();
-    // The browser may have erased the documents and kept the record of having read them
-    if (docs.length === 0) return this.waitUntilReady();
     for (const model of await this.decode(docs)) this.applyToCache(model, at);
     this.waitUntilReady()
       .then(() => this.callEventListenners())
@@ -351,10 +349,8 @@ export default abstract class BaseRepository<Model extends DocumentModel> {
    * later ones return at once and publish what the server sends when it arrives.
    */
   private async readSynced(fieldsFilter?: Partial<Model>) {
-    // Reading everything needs everything on the device. The browser may erase the documents
-    // and keep the cursor: seen before the sync, which brings some of them
-    const isErased = !this.inited && (await getDocsFromCache(query(this.ref, limit(1)))).docs.length === 0;
-    const sync = this.syncWithServer(isErased || !this.hasAllLocally());
+    // Reading everything needs everything on the device
+    const sync = this.syncWithServer(!this.hasAllLocally());
     if (this.inited || isOffline()) {
       this.publishInBackground(sync);
     } else {

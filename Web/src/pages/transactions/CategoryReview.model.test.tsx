@@ -7,6 +7,10 @@ import CategoryReviewPage from "./CategoryReview.page";
 const store = vi.hoisted(() => ({} as any));
 const ready = vi.hoisted(() => vi.fn());
 vi.mock("@repositories", () => ({ default: () => store, waitUntilReady: ready, getCurrentRepositoryUserId: () => null }));
+vi.mock("@services", async () => {
+  const { CategorizationService } = await import("../../data/service/CategorizationService");
+  return { getServices: () => ({ categorization: new CategorizationService(store as any, { score: async () => new Map() }) }) };
+});
 
 const entry = (id: string, description: string, day?: number, categoryId?: string) =>
   new AccountsRegistry(id, RegistryType.ACCOUNT, "acc", -10, description, (day && new Date(2026, 0, day)) as Date, true, [], categoryId);
@@ -38,7 +42,7 @@ beforeEach(() => {
   (globalThis as any).CurrentLangInfo = { short: "pt-BR" };
   ready.mockReset().mockResolvedValue(undefined);
   const active = [new Category("ride", "Transporte"), new Category("fun", "Rolês")];
-  store.categories = { getCache: (deleted?: boolean) => (deleted ? [...active, removed] : active) };
+  store.categories = { waitUntilReady: async () => undefined, getCache: (deleted?: boolean) => (deleted ? [...active, removed] : active) };
   store.accounts = { getLocalById: () => ({ name: "Conta" }) };
   store.creditCards = { getLocalById: () => ({ name: "Cartão" }) };
   store.accountTransactions = {

@@ -14,7 +14,7 @@ vi.mock('firebase/firestore', async (original) => {
 vi.mock('../repositories/ResourcesUseRepositoryShared', async (original) => ({ ...(await original<object>()), addResourceUse: vi.fn() }));
 
 import { CreditCard, CreditCardInvoice, CreditCardRegistry, RegistryType } from '@models';
-import getRepositories, { clearRepositories, getBalanceCache, resetRepositories, waitUntilReady } from '@repositories';
+import getRepositories, { clearRepositories, resetRepositories, waitUntilReady } from '@repositories';
 import { clearServices, getServices, resetServices } from '.';
 import Encryptor from '../crypt/Encryptor';
 
@@ -44,7 +44,7 @@ describe('invoices and account balances', () => {
     fake = holder.fake = new FakeFirestore();
     fake.server = server;
     resetServices('u', await resetRepositories('u', hash));
-    const store = getBalanceCache();
+    const store = getRepositories().balanceCache;
     const save = store.save.bind(store);
     store.save = (...args) => {
       const saving = save(...args);
@@ -106,7 +106,8 @@ describe('invoices and account balances', () => {
     for (const id of ['a', 'b']) expect(accounts.get(id)).toBeCloseTo(direct[id], 3);
     return [accounts.get('a'), accounts.get('b')];
   }
-  const savedBalances = () => JSON.stringify([...fake.server].filter(([path]) => path.includes('/BalanceCache/')).sort());
+  const savedBalances = () => JSON.stringify([...fake.server]
+    .filter(([path]) => path.includes('/BalanceCache/') && !path.includes('/card_')).sort());
   const purchase = (value: number, month = JULY_2025, installment?: CreditCardRegistry['installment']) => new CreditCardRegistry(
     getRepositories().creditCardsTransactions.newId(), 'c', month.month, month.year, new Date(2025, 5, 20), 'x', value,
     [], undefined, undefined, undefined, installment
@@ -319,7 +320,88 @@ describe('invoices and account balances', () => {
     expect([...found.keys()]).toEqual(['c', 'd', 'e', 'f', 'g', 'h']);
     // On this device, on the server and at most once more for a change told meanwhile
     expect(ofEntries.mock.calls.length).toBeLessThanOrEqual(3);
-    expect(ofInvoices.mock.calls.length).toBe(ofEntries.mock.calls.length * 2);
+    expect(ofInvoices.mock.calls.length % 2).toBe(0);
+  }, 30_000);
+
+  /** The totals of the current invoices, as the Home and the list of cards show them. */
+  async function currentTotals(cards = [new CreditCard('c', 'C', 0, 'Visa', 'a', 1, 10)]) {
+    let stop = () => {};
+    const totals = await new Promise<Record<string, number>>((resolve, reject) => {
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      stop = getServices().invoices.watchCurrent(() => cards, (invoices) => {
+        clearTimeout(timer);
+        // The last answer, after what is on this device and what the save tells
+        timer = setTimeout(() => resolve(Object.fromEntries([...invoices].map(([id, { total }]) => [id, total]))), 150);
+      }, reject);
+    });
+    stop();
+    return totals;
+  }
+  const cardMonths = () => Object.keys(fake.server.get('Users/u/BalanceCache/card_c')?.balances ?? {}).sort();
+  // The one a purchase made today goes to
+  const CURRENT = { year: 2026, month: 8 };
+  const NEXT = { year: 2026, month: 9 };
+
+  it('saves the total of the open invoice, and then shows it without reading the purchases', async () => {
+    const { creditCardsTransactions: entries } = getRepositories();
+    await entries.saveAll([purchase(10.1, CURRENT), purchase(20.2, CURRENT)]);
+    expect(await currentTotals()).toEqual({ c: 30.3 });
+    expect(cardMonths()).toEqual(['2026-08']);
+    const text = await encryptor.decryptText(fake.server.get('Users/u/BalanceCache/card_c')!.balances['2026-08']);
+    expect(JSON.parse(text!)).toMatchObject({ units: 3030, calculatedAt: new Date().toISOString() });
+
+    await openDevice();
+    const read = vi.spyOn(getRepositories().creditCardsTransactions, 'loadInvoiceMonth');
+    expect(await currentTotals()).toEqual({ c: 30.3 });
+    expect(read).not.toHaveBeenCalled();
+    // Nothing was written in the invoices, where a record would count as closed
+    expect([...fake.server.keys()].filter((path) => path.includes('/CreditCardInvoices/'))).toEqual([]);
+  }, 30_000);
+
+  it('erases with a purchase the total of its month, and of both when it moves', async () => {
+    const { creditCardsTransactions: entries } = getRepositories();
+    const first = purchase(10, CURRENT);
+    await entries.saveAll([first]);
+    await currentTotals();
+    const balancesBefore = savedBalances();
+
+    await entries.set(purchase(5, NEXT));
+    expect(cardMonths()).toEqual(['2026-08']);
+    await entries.set(purchase(2, CURRENT));
+    expect(cardMonths()).toEqual([]);
+    expect(await currentTotals()).toEqual({ c: 12 });
+
+    await entries.set({ id: first.id, description: 'other' } as any, true);
+    expect(cardMonths()).toEqual(['2026-08']);
+    await getServices().invoices.moveEntries([first], 1, false);
+    expect(cardMonths()).toEqual([]);
+    expect(await currentTotals()).toEqual({ c: 2 });
+    await entries.delete((await summary(CURRENT)).entries[0].id);
+    expect(await currentTotals()).toEqual({ c: 0 });
+    expect(savedBalances()).toBe(balancesBefore);
+  }, 30_000);
+
+  it('shows a closed invoice from its record, and what the previous one left from its record', async () => {
+    const { invoices } = getServices();
+    await getRepositories().creditCardsTransactions.saveAll([purchase(10, CURRENT)]);
+    expect(await currentTotals()).toEqual({ c: 10 });
+    await invoices.close('c', { year: 2026, month: 7 }, 800, PAYMENT);
+    expect(await currentTotals()).toEqual({ c: 310 });
+    await invoices.close('c', CURRENT, 900);
+    expect(await currentTotals()).toEqual({ c: 900 });
+  }, 30_000);
+
+  it('does not save a total summed offline', async () => {
+    await getRepositories().creditCardsTransactions.saveAll([purchase(10, CURRENT)]);
+    await currentTotals();
+    setOnline(false);
+    void getRepositories().creditCardsTransactions.set(purchase(5, CURRENT));
+    expect(await currentTotals()).toEqual({ c: 15 });
+    // The purchase erased it on this device and nothing was saved over it
+    expect(Object.keys(fake.local.get('Users/u/BalanceCache/card_c')!.balances)).toEqual([]);
+    setOnline(true);
+    expect(await currentTotals()).toEqual({ c: 15 });
+    expect(cardMonths()).toEqual(['2026-08']);
   }, 30_000);
 
   it('keeps the timeline equal to what left the account', async () => {

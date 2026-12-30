@@ -16,6 +16,7 @@ vi.mock("./ResourcesUseRepositoryShared", () => ({ addResourceUse: vi.fn() }));
 vi.mock(".", () => ({ default: () => ({}) }));
 
 import AccountTransactionsRepository from "./AccountTransactionsRepository";
+import { checkLocalCache, endSession } from "./userDocument";
 import BalanceCacheRepository from "./BalanceCacheRepository";
 import CreditCardInvoicesRepository from "./CreditCardsInvoicesRepository";
 import { deviceTimeZone, writeLocalFinancialMonth } from "./financialMonth";
@@ -49,12 +50,11 @@ const setOnline = (isOnline: boolean) => {
 
 async function start() {
   balances?.stop();
-  entries = new AccountTransactionsRepository();
-  invoices = new CreditCardInvoicesRepository();
   balances = new BalanceCacheRepository("u", encryptor);
+  entries = new AccountTransactionsRepository(balances);
+  invoices = new CreditCardInvoicesRepository(balances);
   for (const repo of [entries, invoices]) {
     repo.config(encryptor);
-    repo.setBalanceCache(balances);
     await repo.reset("u");
   }
   balances.start();
@@ -149,6 +149,21 @@ describe("cache of the balances", () => {
 
   it("erases everything for a change of an entry that is not on this device", async () => {
     await entries.set({ id: "unknown", value: 20 }, true);
+    await settle();
+    expect(stored()).toEqual([]);
+    expect(stored("b")).toEqual([]);
+  });
+
+  it("erases everything when the cache was erased and a change comes before any read", async () => {
+    await entries.saveAll([entry("x", "2026-06-10")]);
+    await entries.getAll();
+    await settle();
+    await save();
+    fake.local.clear();
+    endSession();
+    await checkLocalCache("u");
+    await start();
+    await entries.delete("x");
     await settle();
     expect(stored()).toEqual([]);
     expect(stored("b")).toEqual([]);

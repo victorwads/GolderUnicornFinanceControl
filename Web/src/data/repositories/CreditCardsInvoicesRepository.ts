@@ -3,6 +3,7 @@ import { WithInvoiceTime, CreditCardInvoice, getInvoicePaidAmount } from "@model
 import getRepositories from ".";
 import type { WriteState } from "./BaseRepository";
 import BalanceAffectingRepository, { BalanceEffect } from './BalanceAffectingRepository';
+import type BalanceCacheRepository from "./BalanceCacheRepository";
 import { Collections } from "../firebase/Collections";
 import { Month } from "@utils/FinancialMonthPeriod";
 
@@ -13,8 +14,9 @@ const monthIndex = ({ year, month }: WithInvoiceTime) => year * 12 + month - 1;
 const MAX_VIRTUAL_MONTHS = 240;
 
 export default class CreditCardInvoicesRepository extends BalanceAffectingRepository<CreditCardInvoice> {
-  constructor() {
+  constructor(balances: BalanceCacheRepository) {
     super(
+      balances,
       "Credit Card Invoice",
       `${Collections.Users}/{userId}/${Collections.CreditCardInvoices}`,
       CreditCardInvoice,

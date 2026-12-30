@@ -118,6 +118,7 @@
     "autoprefixer": "^10.4.21",
     "eslint": "^8.57.1",
     "eslint-plugin-unused-imports": "^4.4.1",
+    "fake-indexeddb": "^6.2.9",
     "globals": "^15.15.0",
     "http-proxy": "^1.18.1",
     "jsdom": "^26.1.0",

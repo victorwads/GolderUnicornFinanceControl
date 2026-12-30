@@ -1,14 +1,18 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 const session = vi.hoisted(() => ({ engine: null as unknown }));
-vi.mock('./semanticSearchSession', () => ({
-  getSemanticSearch: () => session.engine,
-  hasMeaning: (domain: string) => domain !== 'icons' && domain !== 'banks',
-  openForSearch: vi.fn(async () => undefined),
+const openForSearch = vi.hoisted(() => vi.fn(async () => undefined));
+vi.mock('@services', () => ({
+  getServices: () => ({
+    semanticSearch: {
+      getSearch: () => session.engine,
+      hasMeaning: (domain: string) => domain !== 'icons' && domain !== 'banks',
+      openForSearch,
+    },
+  }),
 }));
 
 import { prepareMeaningSearch } from './meaningSearch';
-import { openForSearch } from './semanticSearchSession';
 
 const candidates = ['uber1', 'uber2', 'enel', 'cinema'].map((id) => ({ id, text: id }));
 const [uber1, uber2, enel, cinema] = candidates;

@@ -1,3 +1,4 @@
+import { deleteAllSemanticVectors } from '../../../data/repositories/SemanticVectorsRepository';
 import { cosineSimilarity } from '../models/cosineSimilarity';
 import { relevanceOf } from '../models/embeddingModel';
 import type {
@@ -12,7 +13,6 @@ import type {
   VectorStore,
 } from '../models/types';
 import { whenIdle } from './idle';
-import { deleteAllSemanticSearchData, IndexedDbVectorStore, MemoryVectorStore } from './vectorStore';
 
 /** Small, so that pausing is quick and a search never waits long for its turn. */
 const BATCH_SIZE = 4;
@@ -20,13 +20,8 @@ const QUERY_TIMEOUT_MS = 1500;
 
 export interface SemanticSearchOptions {
   userId: string;
-  /**
-   * Raw secret of the unlocked session (CryptoPassRepository.getSyncHash(uid)?.buffer).
-   * Without it the vectors stay in memory and nothing is written to disk.
-   */
-  encryptionSecret: ArrayBuffer | null;
   embedder: Embedder;
-  store?: VectorStore;
+  store: VectorStore;
   paused?: boolean;
 }
 
@@ -229,6 +224,8 @@ export class SemanticCollection<T extends RankableDocument = RankableDocument> {
           error = toError(reason);
           break;
         }
+        // Logged out while the batch was computed: nothing else may be written
+        if (this.context.isClosed()) break;
         embedded += created.length;
         try {
           await this.context.store.save(this.context.embedder.modelId, created);
@@ -300,6 +297,7 @@ export class SemanticCollection<T extends RankableDocument = RankableDocument> {
   private async loadStored(): Promise<void> {
     if (this.storedLoaded || this.context.isClosed()) return;
     await this.context.storageReady;
+    if (this.context.isClosed()) return;
     const stored = await this.context.store.load(this.namespace, this.context.embedder.modelId);
     if (this.context.isClosed()) return;
     this.storedLoaded = true;
@@ -344,9 +342,7 @@ export class SemanticSearch {
     if (!options.userId) throw new Error('SemanticSearch requires a user id');
     this.userId = options.userId;
     this.embedder = options.embedder;
-    this.store = options.store ?? (options.encryptionSecret && typeof indexedDB !== 'undefined'
-      ? new IndexedDbVectorStore(options.userId, options.encryptionSecret)
-      : new MemoryVectorStore());
+    this.store = options.store;
     this.paused = options.paused ?? false;
     this.snapshot = { model: this.embedder.status, paused: this.paused, indexed: 0, total: 0, isPartial: false };
     this.context = {
@@ -435,7 +431,7 @@ export class SemanticSearch {
     return collection;
   }
 
-  /** Stops the worker and frees memory. The encrypted vectors stay for the next session. */
+  /** Stops the worker and frees memory. The stored vectors stay for the next session. */
   close(): void {
     this.release();
     this.store.close();
@@ -485,7 +481,7 @@ export function getActiveSemanticSearch(userId: string): SemanticSearch | null {
 export async function clearSemanticSearch(): Promise<boolean> {
   const results = await Promise.allSettled([...activeEngines].map((engine) => engine.destroy()));
   try {
-    await deleteAllSemanticSearchData();
+    await deleteAllSemanticVectors();
   } catch {
     return false;
   }

@@ -19,9 +19,15 @@ import { arrayUnion, deleteField, increment } from "firebase/firestore";
 import BaseRepository from "./BaseRepository";
 import RepositoryWithCrypt from "./RepositoryWithCrypt";
 import { addWriteRejectionListener } from "./writeRejections";
+import { checkLocalCache, endSession } from "./userDocument";
 import { DocumentModel } from "../models/DocumentModel";
 import Encryptor from "../crypt/Encryptor";
 
+/** As the start of the app does, before anything uses the repositories. */
+async function newSession() {
+  endSession();
+  await checkLocalCache("u");
+}
 const DAY = 24 * 60 * 60 * 1000;
 class Item extends DocumentModel {
   constructor(id = "", public value?: number, name?: string, public group?: string) {
@@ -133,6 +139,7 @@ describe("sync cursor", () => {
     await (await open()).getAll();
     fake.local.clear();
     fake.remoteSet(path("recent"), { _updatedAt: new Date("2026-07-20T11:00:00") });
+    await newSession();
     expect(ids(await (await open()).getAll())).toEqual(["a", "b", "recent"]);
   });
 
@@ -173,6 +180,7 @@ describe("sync cursor", () => {
     fake.remoteSet(path("old"), { _updatedAt: new Date(Date.now() - 90 * DAY) });
     await (await open()).getAll();
     fake.local.clear();
+    await newSession();
 
     expect(ids(await (await open()).getAll())).toEqual(["old"]);
   });
@@ -238,6 +246,7 @@ describe("showing what is on the device first", () => {
     await first.waitUntilLocal();
     expect(ids(first.getCache())).toEqual(["a"]);
     fake.local.clear();
+    await newSession();
     const second = await open();
     await second.waitUntilLocal();
     expect(ids(second.getCache())).toEqual(["a"]);

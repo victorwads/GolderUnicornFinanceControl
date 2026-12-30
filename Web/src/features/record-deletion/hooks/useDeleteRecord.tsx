@@ -3,11 +3,10 @@ import { useRef, useState } from "react";
 import { ToastAction } from "@components/ui/toast";
 import { toast } from "@hooks/use-toast";
 import type { DeleteRecordViewModel, DeletionDialog } from "@layouts/transactions/DeleteRecord";
-import getRepositories from "@repositories";
 import type { WriteState } from "@repositories";
+import { getServices } from "@services";
 
 import { UNDOABLE_KINDS, type DeletionKind, type DeletionPlan, type DeletionScope } from "../models/deletion";
-import { DELETION_REPOSITORY, planDeletion } from "../services/planDeletion";
 
 /** Long enough to read the message and reach the undo button. */
 const UNDO_DURATION_MS = 10_000;
@@ -25,7 +24,7 @@ export function useDeleteRecord(kind: DeletionKind, id: string | undefined, onDe
 
   if (!id) return undefined;
 
-  const plan = () => planDeletion(getRepositories(), kind, id);
+  const plan = () => getServices().deletion.plan(kind, id);
   const canUndo = UNDOABLE_KINDS.includes(kind);
 
   async function open() {
@@ -65,33 +64,20 @@ export function useDeleteRecord(kind: DeletionKind, id: string | undefined, onDe
   const confirm = (scope: DeletionScope) => write(async () => {
     const shown = dialog?.plan;
     if (shown?.status !== "ready") return;
-    // Another tab or device may have changed it while the question was open
-    const fresh = await plan();
-    const option = fresh.status === "ready" && fresh.fingerprint === shown.fingerprint
-      ? fresh.options.find((candidate) => candidate.scope === scope)
-      : undefined;
-    if (!option) {
-      setDialog({ plan: fresh, error: "changed" });
+    const result = await getServices().deletion.delete(kind, id, shown, scope);
+    if ("changed" in result) {
+      setDialog({ plan: result.changed, error: "changed" });
       return;
     }
-    const repository = getRepositories()[DELETION_REPOSITORY[kind]];
-    const state = await repository.deleteMany(option.ids);
     setDialog(null);
-    announce(
-      Lang.recordDeletion.deleted, state,
-      canUndo ? () => repository.restore(option.ids) : undefined,
-    );
+    announce(Lang.recordDeletion.deleted, result.state, result.undo);
     onDeleted();
   });
 
   const archive = () => write(async () => {
-    const repository = getRepositories()[DELETION_REPOSITORY[kind] as "accounts" | "creditCards"];
-    await repository.set({ id, archived: true }, true);
+    const undo = await getServices().deletion.archive(kind, id);
     setDialog(null);
-    announce(kind === "creditCard" ? Lang.recordDeletion.cardArchived : Lang.recordDeletion.archived, "synced", async () => {
-      await repository.set({ id, archived: false }, true);
-      return "synced";
-    });
+    announce(kind === "creditCard" ? Lang.recordDeletion.cardArchived : Lang.recordDeletion.archived, "synced", undo);
     onDeleted();
   });
 

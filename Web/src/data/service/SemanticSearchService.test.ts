@@ -6,14 +6,9 @@ const gpu = vi.hoisted(() => ({ isCompatible: true }));
 const model = vi.hoisted(() => ({ isDownloaded: true, opening: Promise.resolve() }));
 const removeModel = vi.hoisted(() => vi.fn(async () => undefined));
 vi.mock('@configs', () => ({ getCurrentUser: () => (app.uid ? { uid: app.uid } : null) }));
-vi.mock('@repositories', () => ({
-  default: () => app.repositories,
-  getCurrentRepositoryUserId: () => app.uid,
-  CryptoPassRepository: { getSyncHash: () => (app.secret ? { hex: '00', buffer: new Uint8Array(32).buffer } : null) },
-}));
-vi.mock('./modelCache', () => ({ deleteDownloadedModel: removeModel, isModelDownloaded: async () => model.isDownloaded }));
-vi.mock('./webGpu', () => ({ canRunModel: async () => gpu.isCompatible }));
-vi.mock('./workerEmbedder', () => ({
+vi.mock('../../features/semantic-search/services/modelCache', () => ({ deleteDownloadedModel: removeModel, isModelDownloaded: async () => model.isDownloaded }));
+vi.mock('../../features/semantic-search/services/webGpu', () => ({ canRunModel: async () => gpu.isCompatible }));
+vi.mock('../../features/semantic-search/services/workerEmbedder', () => ({
   WorkerEmbedder: class {
     modelId = 'model';
     status: unknown = { state: 'idle' };
@@ -33,12 +28,23 @@ vi.mock('./workerEmbedder', () => ({
 }));
 
 import { ProjectStorage } from '@utils/ProjectStorage';
-import { clearSemanticSearch } from './semanticSearch';
-import { semanticSearchPreferences } from './semanticSearchPreferences';
-import {
-  acceptSemanticSearch, getSemanticSearch, getSemanticSearchState, openForSearch, removeSemanticSearch, setIndexingPaused,
-  startSemanticSearch,
-} from './semanticSearchSession';
+import { clearSemanticSearch } from '../../features/semantic-search/services/semanticSearch';
+import { semanticSearchPreferences } from '../../features/semantic-search/services/semanticSearchPreferences';
+import { SemanticSearchService } from './SemanticSearchService';
+
+let service: SemanticSearchService;
+const createService = (userId: string) => new SemanticSearchService(userId, app.repositories as never, () => app.secret);
+const acceptSemanticSearch = () => service.accept();
+const startSemanticSearch = () => service.start();
+const getSemanticSearch = () => service.getSearch();
+const getSemanticSearchState = () => service.getState();
+const openForSearch = (domain: string) => service.openForSearch(domain);
+const removeSemanticSearch = () => service.remove();
+const setIndexingPaused = (paused: boolean) => service.setPaused(paused);
+const vectors = () => ({
+  load: async () => [], save: async () => {}, remove: async () => {}, pruneOtherModels: async () => {},
+  close: () => {}, destroy: async () => {},
+});
 
 const repository = (items: object[], loading: Promise<void> = Promise.resolve()) => {
   const listeners: (() => void)[] = [];
@@ -77,10 +83,12 @@ beforeEach(async () => {
     accountTransactions: history([{ id: 'enel', description: 'ENEL 1234', categoryId: 'home', value: -98.7 }]),
     creditCardsTransactions: history([]),
     recurrentTransactions: repository([{ id: 'rent', description: 'Aluguel' }]),
+    semanticVectors: vectors(),
   };
+  service = createService('user');
 });
 
-describe('semantic search session', () => {
+describe('SemanticSearchService', () => {
   it('stays off until the user accepts', async () => {
     expect(getSemanticSearch()).toBeNull();
     expect(await startSemanticSearch()).toBe(false);
@@ -138,8 +146,10 @@ describe('semantic search session', () => {
     const first = getSemanticSearch();
     expect(getSemanticSearch()).toBe(first);
     app.uid = 'other';
-    expect(getSemanticSearch()).not.toBe(first);
-    expect(getSemanticSearch()?.userId).toBe('other');
+    expect(getSemanticSearch()).toBeNull();
+    const other = createService('other').getSearch();
+    expect(other).not.toBe(first);
+    expect(other?.userId).toBe('other');
   });
 
   it('starts and remembers nothing on an incompatible device', async () => {

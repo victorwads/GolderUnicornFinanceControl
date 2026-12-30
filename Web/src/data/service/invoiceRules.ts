@@ -1,4 +1,4 @@
-import { addInvoiceMonths, type CreditCard, CreditCardInvoice, type CreditCardRegistry, suggestInvoice, type WithInvoiceTime } from "@models";
+import { addInvoiceMonths, type CreditCard, CreditCardInvoice, getInvoiceMonthKey, type CreditCardRegistry, suggestInvoice, type WithInvoiceTime } from "@models";
 
 export type InvoiceMonth = WithInvoiceTime;
 
@@ -38,8 +38,7 @@ export interface InvoicePayment {
 /** What was asked does not fit the state of the invoice, which another device may have changed. */
 export class InvoiceStateError extends Error {}
 
-const toCents = (value: number) => Math.round(value * 100);
-const monthKey = ({ year, month }: InvoiceMonth) => `${year}-${String(month).padStart(2, "0")}`;
+export const toCents = (value: number) => Math.round(value * 100);
 
 /** The current invoice of a card is the one a purchase made today goes to. */
 export const getCurrentInvoiceMonth = (card: CreditCard, today: Date = new Date()): InvoiceMonth => (
@@ -49,7 +48,7 @@ export const getCurrentInvoiceMonth = (card: CreditCard, today: Date = new Date(
 export const getPreviousMonth = (month: InvoiceMonth) => addInvoiceMonths(month, -1);
 
 /** The same on every device, so that two of them do not create two invoices. */
-export const getInvoiceId = (cardId: string, month: InvoiceMonth) => `${cardId}_${monthKey(month)}`;
+export const getInvoiceId = (cardId: string, month: InvoiceMonth) => `${cardId}_${getInvoiceMonthKey(month)}`;
 
 /** A date at 0 is an imported invoice without a payment date. */
 const isPaid = (invoice: CreditCardInvoice) => invoice.paid && !!invoice.paymentDate?.getTime();

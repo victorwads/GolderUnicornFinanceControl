@@ -11,6 +11,7 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { Category } from "@models";
 import Spending, { ToCategoryRoute } from "@layouts/spending/Spending";
 import AccountTransactionsRepository from "../../data/repositories/AccountTransactionsRepository";
+import BalanceCacheRepository from "../../data/repositories/BalanceCacheRepository";
 import CreditCardsRegistryRepository from "../../data/repositories/CreditCardsRegistryRepository";
 import { FakeFirestore } from "../../data/repositories/testing/fakeFirestore";
 import Encryptor from "../../data/crypt/Encryptor";
@@ -35,7 +36,11 @@ vi.mock("@repositories", () => ({
 }));
 vi.mock("@services", async () => {
   const { default: Period } = await import("@utils/FinancialMonthPeriod");
-  return { getServices: () => ({ timeline: { period: new Period(1) } }) };
+  const { SpendingService } = await import("../../data/service/SpendingService");
+  const period = new Period(1);
+  return { getServices: () => ({
+    timeline: { period }, spending: new SpendingService(holder.store.accountTransactions, holder.store.creditCardsTransactions, period),
+  }) };
 });
 
 /** Entries the server sent, by id. */
@@ -76,8 +81,8 @@ beforeEach(async () => {
   };
   Object.assign(holder.store, {
     categories: { getCache: () => [new Category("food", "Comida")] },
-    accountTransactions: await open(new AccountTransactionsRepository()),
-    creditCardsTransactions: await open(new CreditCardsRegistryRepository()),
+    accountTransactions: await open(new AccountTransactionsRepository(new BalanceCacheRepository("u", encryptor))),
+    creditCardsTransactions: await open(new CreditCardsRegistryRepository(new BalanceCacheRepository("u", encryptor))),
   });
   holder.sent.length = 0;
 });

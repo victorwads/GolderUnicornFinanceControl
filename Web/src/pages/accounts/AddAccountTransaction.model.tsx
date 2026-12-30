@@ -9,7 +9,7 @@ import { AccountsRegistry, RegistryType } from "@models";
 import { buildHierarchicalCategoryOptions } from "@pages/categories/categorySelectOptions";
 import routes from "@features/navigate";
 import { useDeleteRecord } from "@features/record-deletion";
-import { isTransfer, withChanges } from "@pages/transactions/transferLegs";
+import { isTransfer, withChanges } from "@services";
 import { useCategoryField } from "@pages/transactions/useCategoryField";
 import { useFormSubmit } from "@pages/transactions/useFormSubmit";
 import { useOpening } from "@pages/transactions/useOpening";
@@ -137,7 +137,7 @@ export function useAccountTransactionModel(): AccountTransactionViewModel {
 
     const accountId = data.account;
     const date = resolveEditedDate(data.date, registry?.date);
-    if (!accountId || !data.description.trim() || !date) {
+    if (!accountId || !data.amount || !data.description.trim() || !date) {
       window.alert(Lang.commons.fillAllFields);
       return false;
     }

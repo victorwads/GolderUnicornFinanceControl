@@ -52,6 +52,14 @@ describe('account transaction dates in America/Sao_Paulo', () => {
     expect(set).toHaveBeenCalledTimes(1);
   });
 
+  it.each(['expense', 'income'])('refuses an %s of zero', async (direction) => {
+    const { result } = renderHook(useAccountTransactionModel, { wrapper: wrapper('/create') });
+    act(() => result.current.setIsIncome(direction === 'income'));
+    await act(async () => result.current.onSubmit({ ...form, amount: 0 }));
+    expect(set).not.toHaveBeenCalled();
+    expect(window.alert).toHaveBeenCalledWith(Lang.commons.fillAllFields);
+  });
+
   it('turns a saved expense into an income', async () => {
     const { result } = renderHook(useAccountTransactionModel, { wrapper: wrapper('/entry/t1', '/entry/:id') });
     await waitFor(() => expect(result.current.watch('description')).toBe('Mercado'));

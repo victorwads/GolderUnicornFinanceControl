@@ -1,3 +1,6 @@
+import type SemanticVectorsRepository from '../../../data/repositories/SemanticVectorsRepository';
+import type { StoredVector } from '../../../data/repositories/SemanticVectorsRepository';
+
 export interface RankableDocument {
   id: string;
   text: string;
@@ -26,24 +29,10 @@ export interface Embedder {
   dispose(): void;
 }
 
-export interface StoredVector {
-  namespace: string;
-  id: string;
-  hash: string;
-  vector: Float32Array;
-}
+export type { StoredVector };
 
-export interface VectorStore {
-  /** Vectors of one namespace written by the given model. */
-  load(namespace: string, modelId: string): Promise<StoredVector[]>;
-  save(modelId: string, vectors: StoredVector[]): Promise<void>;
-  remove(namespace: string, ids: string[]): Promise<void>;
-  /** Deletes vectors written by any other model. */
-  pruneOtherModels(modelId: string): Promise<void>;
-  /** Deletes everything and closes the store for good. */
-  destroy(): Promise<void>;
-  close(): void;
-}
+/** What the engine needs from SemanticVectorsRepository. */
+export type VectorStore = Pick<SemanticVectorsRepository, 'load' | 'save' | 'remove' | 'pruneOtherModels' | 'destroy' | 'close'>;
 
 export interface SyncReport {
   /** 'degraded': some documents have no vector yet and rank by text only. */

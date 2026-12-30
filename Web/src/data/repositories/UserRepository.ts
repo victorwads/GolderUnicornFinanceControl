@@ -28,18 +28,12 @@ export class User extends DocumentModel {
 }
 
 export default class UserRepository extends RepositoryWithCrypt<User> {
-  constructor() {
+  constructor(private readonly balances: BalanceCacheRepository) {
     super(
       "User",
       Collections.Users,
       User,
     );
-  }
-
-  private balances?: BalanceCacheRepository;
-
-  public setBalanceCache(balances: BalanceCacheRepository): void {
-    this.balances = balances;
   }
 
   protected override async waitInit(): Promise<void> { }
@@ -86,7 +80,7 @@ export default class UserRepository extends RepositoryWithCrypt<User> {
   private async clearBalances(): Promise<void> {
     if (navigator.onLine === false) return;
     try {
-      await this.balances?.deleteAll();
+      await this.balances.deleteAll();
       ProjectStorage.remove(this.clearPendingKey);
     } catch (error) {
       console.error("Could not erase the monthly balances", error);

@@ -15,9 +15,9 @@ import { buildAccountOptions } from "@pages/accounts/accountOptions";
 import { buildTimelineReturnPath, isTimelineDetailPath } from "@pages/core/timelineDetailNavigation";
 import { useFormSubmit } from "@pages/transactions/useFormSubmit";
 import getRepositories, { waitUntilReady } from "@repositories";
+import { getServices, isTransfer, type TransferLegs, withChanges } from "@services";
 import { parseLocalDate, toDateInputValue } from "@utils/LocalDate";
 
-import { isTransfer, loadTransferPair, type TransferLegs, withChanges } from "./transferLegs";
 import { useOpening } from "./useOpening";
 
 const DEFAULT_DESCRIPTION = "Transferência";
@@ -81,7 +81,7 @@ export function useCreateTransferModel(): CreateTransferViewModel & { warning?: 
           navigate(buildTimelineReturnPath(location.search), { replace: true });
           return;
         }
-        const { legs, mayBeElsewhere } = await loadTransferPair(registry);
+        const { legs, mayBeElsewhere } = await getServices().transfers.loadTransferPair(registry);
         if (!active) return;
         if (mayBeElsewhere) {
           setState("offline");
@@ -123,7 +123,7 @@ export function useCreateTransferModel(): CreateTransferViewModel & { warning?: 
   async function saveChanges(data: TransferForm, original: TransferForm, date: Date) {
     // Read again: the transfer may have changed or been deleted while the form was open.
     const registry = id ? await getRepositories().accountTransactions.loadById(id) : undefined;
-    const legs = registry && !registry._deletedAt ? (await loadTransferPair(registry)).legs : undefined;
+    const legs = registry && !registry._deletedAt ? (await getServices().transfers.loadTransferPair(registry)).legs : undefined;
     if (!legs) {
       window.alert(INCOMPLETE_TRANSFER_WARNING);
       return false;

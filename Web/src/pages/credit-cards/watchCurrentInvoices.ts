@@ -1,12 +1,12 @@
 import { retryWhileMissing } from "@pages/core/retryWhileMissing";
 import getRepositories from "@repositories";
-import { getServices, type InvoiceSummary } from "@services";
+import { getServices, type CurrentInvoice } from "@services";
 
 /**
  * The current invoice of each card, following the cards and what changes in the invoices. Null while it is
  * not on this device, and then it is asked again when the internet is back.
  */
-export function watchCurrentInvoices(onChange: (invoices: Map<string, InvoiceSummary | null>) => void): () => void {
+export function watchCurrentInvoices(onChange: (invoices: Map<string, CurrentInvoice | null>) => void): () => void {
   const { creditCards } = getRepositories();
   /** What decides which invoice is the current one of each card. */
   const describeCards = () => JSON.stringify(creditCards.getCache().map(({ id, closingDay, dueDay }) => [id, closingDay, dueDay]));

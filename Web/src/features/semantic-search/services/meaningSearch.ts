@@ -1,6 +1,7 @@
+import { getServices } from '@services';
+
 import { blendMeaning, wordMatches, type BlendedMatch, type TextMatch } from '../models/meaningBlend';
 import type { RankableDocument } from '../models/types';
-import { getSemanticSearch, hasMeaning, openForSearch } from './semanticSearchSession';
 
 /** Adds the matches by meaning to the word matches of one part of the candidates. */
 export type MeaningBlender = <C extends RankableDocument>(textMatches: TextMatch<C>[], candidates: C[]) => BlendedMatch<C>[];
@@ -18,6 +19,15 @@ function wordsOnly(isExpected: boolean): MeaningSearch {
   return { blend: wordMatches, isWithoutMeaning: () => isExpected };
 }
 
+/** Null while nobody is signed in: there is nothing to search by meaning then. */
+function currentService() {
+  try {
+    return getServices().semanticSearch;
+  } catch {
+    return null;
+  }
+}
+
 /**
  * Reads the meaning of the query once, so that a long list can then be ranked in parts.
  * Without a model, or when it is slow or fails, the blender only returns the word matches.
@@ -31,10 +41,11 @@ export async function prepareMeaningSearch(
 ): Promise<MeaningSearch> {
   let isExpected = false;
   try {
-    const engine = getSemanticSearch();
-    if (!engine) return wordsOnly(false);
-    isExpected = hasMeaning(domain);
-    await openForSearch(domain);
+    const service = currentService();
+    const engine = service?.getSearch();
+    if (!service || !engine) return wordsOnly(false);
+    isExpected = service.hasMeaning(domain);
+    await service.openForSearch(domain);
     const collection = engine.collection(domain);
     if (publicList) void collection.sync(publicList.map(({ id, text }) => ({ id, text })));
 
