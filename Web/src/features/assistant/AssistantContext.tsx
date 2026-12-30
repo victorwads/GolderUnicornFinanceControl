@@ -1,10 +1,10 @@
-import { createContext, useContext, useMemo, useState, type ReactNode } from "react";
+import { createContext, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { useNavigate } from "react-router-dom";
 
 import { AssistantHistoryConversation, AssistantTimelineEntry } from "@pages/assistant/assistantHistory.types";
-import { buildAssistantHistoryConversation, buildTimelineEntries } from "@pages/assistant/assistantHistoryAdapter";
+import { buildTimelineEntries } from "@pages/assistant/assistantHistoryAdapter";
 import AssistantOnboardingPrompt from "./AssistantOnboarding.prompt";
-import AssistantController, { setPendingAiContext } from "./AssistantController";
+import AssistantController, { hasPendingAiContext } from "./AssistantController";
 
 type AssistantContextValue = {
   conversationId: string | null;
@@ -19,8 +19,6 @@ type AssistantContextValue = {
   startNewConversation: () => void;
 };
 
-let sendUserAnswerRef: ((answer: string) => void) | null = null;
-
 const AssistantContext = createContext<AssistantContextValue | undefined>(undefined);
 
 export function AssistantProvider({ children }: { children: ReactNode }) {
@@ -30,12 +28,18 @@ export function AssistantProvider({ children }: { children: ReactNode }) {
   const [conversationId, setConversationId] = useState<string | null>(null);
   const [isFinished, setIsFinished] = useState(false);
   const [isOnboardingMode, setIsOnboardingMode] = useState(false);
+  const [confirmation, setConfirmation] = useState<string | null>(null);
+  /** Answers the question of the conversation on screen. Cleared whenever the conversation changes. */
+  const answerQuestion = useRef<((answer: string) => void) | null>(null);
+  const currentRun = useRef(0);
   const navigate = useNavigate();
-  
+
   const controller = useMemo(() => 
     new AssistantController(
-      () => new Promise<string>((resolve) => {
-        sendUserAnswerRef = (answer: string) => resolve(answer);
+      (message, kind) => new Promise<string>((resolve) => {
+        answerQuestion.current = resolve;
+        // The history only has questions asked by the model, not the ones made by the app
+        setConfirmation(kind === "confirm" ? message : null);
         setProcessing(false);
       }),
       (_, context) => {
@@ -63,9 +67,25 @@ export function AssistantProvider({ children }: { children: ReactNode }) {
     []
   );
 
+  useEffect(() => () => controller.cancelSession(), [controller]);
+
+  const visibleHistory = useMemo<AssistantTimelineEntry[]>(() => confirmation === null ? history : [...history, {
+    id: "pending-confirmation",
+    type: "assistant",
+    timestamp: new Date().toLocaleTimeString(CurrentLangInfo.short),
+    content: confirmation,
+  }], [history, confirmation]);
+
+  const leaveConversation = () => {
+    currentRun.current += 1;
+    answerQuestion.current = null;
+    setConfirmation(null);
+    setProcessing(false);
+  };
+
   return <AssistantContext.Provider value={{
     conversationId,
-    history,
+    history: visibleHistory,
     processing,
     isFinished,
     isOnboardingMode,
@@ -75,31 +95,39 @@ export function AssistantProvider({ children }: { children: ReactNode }) {
       if (isFinished) {
         return;
       }
+      const resolveQuestion = answerQuestion.current;
+      if (hasPendingAiContext()) leaveConversation();
       setProcessing(true);
-      if (sendUserAnswerRef) {
-        sendUserAnswerRef?.(answer);
-        sendUserAnswerRef = null;
+      if (resolveQuestion && !hasPendingAiContext()) {
+        answerQuestion.current = null;
+        setConfirmation(null);
+        resolveQuestion(answer);
         return;
       }
 
+      const run = ++currentRun.current;
       controller
-      .run(answer, CurrentLangInfo.short)
-      .finally(() => setProcessing(false));
+        .run(answer, CurrentLangInfo.short)
+        .catch((error) => console.error("Assistant run failed", error))
+        .finally(() => {
+          if (currentRun.current === run) setProcessing(false);
+        });
     },
     openWithConversation: (conversation) => {
+      leaveConversation();
       setConversationId(conversation.id);
-      setPendingAiContext(conversation.context);
+      controller.openConversation(conversation.context);
       setHistory(conversation.entries);
       setIsFinished(Boolean(conversation.finishReason?.startsWith("finished_by_assistant")));
       setIsOnboardingMode(isOnboardingConversation(conversation));
       setIsOpen(true);
     },
     startNewConversation: () => {
-      sendUserAnswerRef = null;
+      leaveConversation();
+      controller.startNewConversation();
       setConversationId(null);
       setHistory([]);
       setIsFinished(false);
-      setProcessing(false);
       setIsOpen(true);
     },
   }}>{children}</AssistantContext.Provider>;

@@ -26,8 +26,8 @@ export default function RecurrentsList({
                 <ArrowLeft className="h-5 w-5" />
               </Button>
               <div>
-                <h1 className="text-2xl font-bold text-foreground">Recorrentes</h1>
-                <p className="text-sm text-muted-foreground">{recurrents.length} lançamentos cadastrados</p>
+                <h1 className="text-2xl font-bold text-foreground">{Lang.recurrent.title}</h1>
+                <p className="text-sm text-muted-foreground">{Lang.recurrentList.count(recurrents.length)}</p>
               </div>
             </div>
             <Button
@@ -45,15 +45,18 @@ export default function RecurrentsList({
             <div className="flex items-center gap-2 px-1">
               <TrendingUp className="h-4 w-4 text-success" />
               <h2 className="text-sm font-semibold text-muted-foreground uppercase tracking-wider">
-                Receitas ({incomes.length})
+                {Lang.recurrentList.incomes(incomes.length)}
               </h2>
             </div>
             <div className="space-y-2">
               {incomes.map((item) => (
-                <div 
-                  key={item.id}
-                  onClick={() => navigate(new ToEditRecurrentRoute(item.id.toString()))}
-                >
+                <div key={item.id} className="relative">
+                  <button
+                    type="button"
+                    className="absolute inset-0 z-10 cursor-pointer rounded-lg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                    aria-label={item.title}
+                    onClick={() => navigate(new ToEditRecurrentRoute(item.id))}
+                  />
                   <TransactionItem
                     title={item.title}
                     category={item.category}
@@ -75,15 +78,18 @@ export default function RecurrentsList({
             <div className="flex items-center gap-2 px-1">
               <TrendingDown className="h-4 w-4 text-destructive" />
               <h2 className="text-sm font-semibold text-muted-foreground uppercase tracking-wider">
-                Despesas ({expenses.length})
+                {Lang.recurrentList.expenses(expenses.length)}
               </h2>
             </div>
             <div className="space-y-2">
               {expenses.map((item) => (
-                <div 
-                  key={item.id}
-                  onClick={() => navigate(new ToEditRecurrentRoute(item.id.toString()))}
-                >
+                <div key={item.id} className="relative">
+                  <button
+                    type="button"
+                    className="absolute inset-0 z-10 cursor-pointer rounded-lg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                    aria-label={item.title}
+                    onClick={() => navigate(new ToEditRecurrentRoute(item.id))}
+                  />
                   <TransactionItem
                     title={item.title}
                     category={item.category}
@@ -106,7 +112,7 @@ export default function RecurrentsList({
 }
 
 export interface Recurrent {
-  id: number;
+  id: string;
   title: string;
   amount: number;
   type: "income" | "expense";

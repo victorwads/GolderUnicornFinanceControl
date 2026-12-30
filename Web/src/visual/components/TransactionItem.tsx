@@ -12,6 +12,8 @@ interface TransactionItemProps {
   date: string;
   type: "income" | "expense";
   compact?: boolean;
+  /** Puts the amount below the title when both do not fit in the same line. */
+  wrap?: boolean;
   account?: string;
   isPaid?: boolean;
   accountType?: "account" | "creditCard";
@@ -40,6 +42,7 @@ export const TransactionItem = ({
   date, 
   type,
   compact = false,
+  wrap = false,
   account,
   isPaid,
   accountType,
@@ -78,7 +81,7 @@ export const TransactionItem = ({
         }
       }}
     >
-      <div className="flex items-center gap-4">
+      <div className={cn("flex items-center gap-4", wrap && "flex-wrap gap-x-3 gap-y-1")}>
         {/* Bolinha com ícone da categoria */}
         <div 
           className="w-10 h-10 rounded-full flex items-center justify-center flex-shrink-0"
@@ -87,9 +90,9 @@ export const TransactionItem = ({
           <Icon icon={categoryIcon} className="w-5 h-5" style={{ color: resolvedCategoryColor }} />
         </div>
 
-        <div className="flex-1 min-w-0">
+        <div className={cn("flex-1", wrap ? "min-w-[8rem]" : "min-w-0")}>
           <h4 className="font-semibold text-foreground truncate">{title}</h4>
-          <div className="flex items-center gap-2">
+          <div className={cn("flex items-center gap-2", wrap && "flex-wrap gap-y-0")}>
             <p className="text-sm text-muted-foreground">{category}</p>
             {account && (
               <>
@@ -100,7 +103,7 @@ export const TransactionItem = ({
           </div>
         </div>
 
-        <div className="text-right">
+        <div className={cn("text-right", wrap && "ml-auto")}>
           <p className={cn(
             "font-bold",
             isIncome ? "text-success" : "text-destructive"

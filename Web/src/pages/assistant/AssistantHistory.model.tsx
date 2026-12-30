@@ -6,6 +6,7 @@ import type { Repositories } from "@repositories";
 import getRepositories from "@repositories";
 import { getAssistantModel, setAssistantModel } from "@features/assistant/AssistantController";
 import { MONTHLY_AI_COST_LIMIT_BRL } from "@features/assistant/costControl";
+import { useAiCallHistory } from "@features/assistant/hooks/useAiCallHistory";
 import { isDeveloperOptionsEnabled } from "@pages/settings/developerOptions";
 import {
   AssistantHistoryListViewModel,
@@ -19,40 +20,10 @@ export function useAssistantHistoryModel(): AssistantHistoryListViewModel {
   const router = useNavigate();
   const { conversationId } = useParams<{ conversationId?: string }>();
   const repositories = useRepositories();
-  const [contexts, setContexts] = useState<AiCallContext[]>([]);
-  const [monthlyCostBRL, setMonthlyCostBRL] = useState(0);
+  const { calls, hasMore, isLoadingMore, loadMore, monthlyCostBRL } = useAiCallHistory(repositories);
   const isDeveloperMode = isDeveloperOptionsEnabled();
 
-  useEffect(() => {
-    if (!repositories) return;
-
-    const sync = () => setContexts(repositories.aiCalls.getCache().slice());
-    sync();
-    repositories.aiCalls.getAll().then((items) => setContexts(items)).catch(sync);
-    return repositories.aiCalls.addUpdatedEventListenner(sync);
-  }, [repositories]);
-
-  useEffect(() => {
-    if (!repositories) return;
-
-    let cancelled = false;
-    const syncMonthlyCost = () => {
-      const value = getLast30DaysAiCostBRL(repositories.aiCalls.getCache());
-      if (!cancelled) setMonthlyCostBRL(Number(value.toFixed(2)));
-    };
-
-    syncMonthlyCost();
-    const unsubscribe = repositories.aiCalls.addUpdatedEventListenner(() => {
-      syncMonthlyCost();
-    });
-
-    return () => {
-      cancelled = true;
-      unsubscribe();
-    };
-  }, [repositories]);
-
-  const conversations = useMemo(() => buildAssistantHistoryConversations(contexts), [contexts]);
+  const conversations = useMemo(() => buildAssistantHistoryConversations(calls), [calls]);
 
   function navigate(route: AssistantHistoryRoute) {
     switch (true) {
@@ -71,6 +42,9 @@ export function useAssistantHistoryModel(): AssistantHistoryListViewModel {
   return {
     navigate,
     conversations,
+    hasMoreConversations: hasMore,
+    isLoadingMore,
+    onLoadMore: () => void loadMore(),
     selectedConversationId: conversationId,
     monthlyUsage: {
       currentCostBRL: monthlyCostBRL,
@@ -89,27 +63,6 @@ export function useAssistantHistoryModel(): AssistantHistoryListViewModel {
       setAssistantModel(model as AiModel);
     },
   };
-}
-
-function getLast30DaysAiCostBRL(calls: AiCallContext[]): number {
-  const now = new Date();
-  const start = new Date(now.getTime() - 30 * 24 * 60 * 60 * 1000);
-
-  return calls.reduce((total, call) => {
-    const timestamp = getRelevantTimestamp(call);
-    if (!timestamp) return total;
-    if (timestamp < start || timestamp > now) return total;
-    return total + call.getCostBRL();
-  }, 0);
-}
-
-function getRelevantTimestamp(context: AiCallContext): Date | null {
-  const finishedAt = context.finishedAt instanceof Date ? context.finishedAt : null;
-  if (finishedAt) return finishedAt;
-  const updatedAt = context._updatedAt instanceof Date ? context._updatedAt : null;
-  if (updatedAt) return updatedAt;
-  const createdAt = context._createdAt instanceof Date ? context._createdAt : null;
-  return createdAt;
 }
 
 function useRepositories(): Repositories | null {

@@ -6,6 +6,7 @@ import { Container, ContainerFixedContent, ContainerScrollContent } from '@conta
 import getRepositories from '@repositories';
 import Icon, { Icons } from '@componentsDeprecated/Icons';
 
+import './legacyScreen.css';
 import GroceryList from './GroceryList';
 import AIActionsParser, { AIActionHandler } from '../speech/AIParserManager';
 import { AIGroceryListConfig, normalizer } from './GroceryListAiInfo';
@@ -54,11 +55,11 @@ const SpeechScreen = () => {
   const noItems = toBuyItems.length === 0 && onStorage.length === 0;
 
   return (
-    <Container screen spaced className="SpeechScreen">
+    <Container screen spaced className="SpeechScreen legacy-screen">
       <ContainerFixedContent>
         <div className="GroceryHeader">
           <h2>{Lang.groceries.title} (Beta)</h2>
-          <Link to="/groceries/removed" className="TrashButton">
+          <Link to="/groceries/removed" className="TrashButton" aria-label={Lang.groceries.removedItems}>
             <Icon icon={Icons.faTrash} />
             {removedCount > 0 && <span className="TrashCount">{removedCount}</span>}
           </Link>
@@ -66,6 +67,9 @@ const SpeechScreen = () => {
         {/* <h3>{Lang.speech.howToUseTitle}</h3> */}
         <p>{Lang.speech.intro1}</p>
         <p>{Lang.speech.intro2}</p>
+        <div className="PantryActions">
+          <Link to="/groceries/create" className="PantryAction">{Lang.groceries.addItem}</Link>
+        </div>
         {/* <p>{Lang.speech.examplesTitle}</p>
         <ul>
           {Lang.speech.examples.map((ex, i) => (

@@ -47,7 +47,7 @@ export default function AIChatbox({ model }: AIChatboxProps) {
           "flex h-full w-full flex-col lg:w-[26rem]",
           "transition-all duration-300",
           model.open
-            ? "pointer-events-auto overflow-hidden rounded-[2rem] border border-border/60 bg-background/95 shadow-[0_24px_80px_rgba(15,23,42,0.14)] scale-100"
+            ? "pointer-events-auto overflow-hidden rounded-[2rem] border border-border/60 bg-background shadow-[0_24px_80px_rgba(15,23,42,0.14)] scale-100"
             : "pointer-events-none overflow-visible bg-transparent shadow-none justify-end"
         )}
       >
@@ -60,7 +60,13 @@ export default function AIChatbox({ model }: AIChatboxProps) {
               : "pointer-events-none flex-none overflow-hidden pb-2"
           )}
         >
-          <div className="flex min-h-full flex-col justify-end">
+          <div
+            className={cn(
+              "flex min-h-full flex-col justify-end",
+              // With the panel closed, the messages float over the screen and need their own background
+              !model.open && (entries.length > 0 || model.loading) && "rounded-[1.5rem] border border-border/60 bg-background p-3 shadow-sm",
+            )}
+          >
             {model.open && model.isOnboardingMode ? (
               <div className="mb-3 rounded-[1.5rem] border border-primary/15 bg-primary/6 p-3">
                 <div className="flex items-start gap-3">
@@ -109,7 +115,7 @@ export default function AIChatbox({ model }: AIChatboxProps) {
               "rounded-[1.8rem] p-3 transition-all duration-300",
               model.open
                 ? "border border-border/60 bg-background shadow-sm"
-                : "border border-border/30 bg-background/95 shadow-[0_10px_30px_rgba(15,23,42,0.10)]"
+                : "border border-border/30 bg-background shadow-[0_10px_30px_rgba(15,23,42,0.10)]"
             )}
           >
             {model.isFinished ? (
@@ -168,8 +174,8 @@ export default function AIChatbox({ model }: AIChatboxProps) {
                       onTouchStart={model.onMicrophonePressStart}
                       onTouchEnd={model.onMicrophonePressEnd}
                       onTouchCancel={model.onMicrophonePressEnd}
-                      title={model.isListening ? Lang.assistant.micStop : Lang.assistant.micStart}
-                      aria-label={model.isListening ? Lang.assistant.micStop : Lang.assistant.micStart}
+                      title={model.isListening ? Lang.speech.micStop : Lang.speech.micStart}
+                      aria-label={model.isListening ? Lang.speech.micStop : Lang.speech.micStart}
                     >
                       {model.isListening ? (
                         <>

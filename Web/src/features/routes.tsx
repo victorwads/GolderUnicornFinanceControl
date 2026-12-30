@@ -4,7 +4,6 @@ import { withRepos } from '@componentsDeprecated/WithRepo';
 
 import TabScreen from '@features/tabs/TabScreen';
 import EmptyScreen from '@features/commons/EmptyScreen';
-import RegistryScreenForm from '@features/accounts/RegistryScreenForm';
 import GroceryItemForm from '@features/groceries/GroceryItemForm';
 import GroceriesMainScreen from '@features/groceries/GroceriesMainScreen';
 import GroceriesTrashScreen from '@features/groceries/GroceriesTrashScreen';
@@ -24,6 +23,8 @@ import ResourceUsagePage from '@pages/settings/ResourceUsage.page';
 import HomePage from '@pages/core/Home.page';
 import TimelinePage from '@pages/core/Timeline.page';
 import TimelineImportPage from '@pages/core/TimelineImport.page';
+import CategoryReviewPage from '@pages/transactions/CategoryReview.page';
+import SpendingPage from '@pages/spending/Spending.page';
 import CreateRecurrentPage from '@pages/transactions/CreateRecurrent.page';
 import RecurrentsListPage from '@pages/transactions/RecurrentsList.page';
 import InvoicesListPage from '@pages/transactions/InvoicesList.page';
@@ -37,6 +38,7 @@ import CategoriesListPage from '@pages/categories/CategoriesList.page';
 import CreateCategoryPage from '@pages/categories/CreateCategory.page';
 import CreditCardsListPage from '@pages/credit-cards/CreditCardsList.page';
 import CreateCreditCardPage from '@pages/credit-cards/CreateCreditCard.page';
+import UnpaidInvoicesPage from '@pages/credit-cards/UnpaidInvoices.page';
 import AddCreditCardTransactionPage from '@pages/credit-cards/AddCreditCardTransaction.page';
 import AssistantHistoryPage from '@pages/assistant/AssistantHistory.page';
 import AssistantConversationPage from '@pages/assistant/AssistantConversation.page';
@@ -49,6 +51,8 @@ const privateRouterRoutes = [
       { index: true, element: <HomePage /> },
       { path: 'timeline/filters', element: <TimelinePage /> },
       { path: 'timeline/import', element: <TimelineImportPage /> },
+      { path: 'timeline/uncategorized', element: <CategoryReviewPage /> },
+      { path: 'spending', element: <SpendingPage /> },
       {
         path: 'timeline',
         element: (
@@ -65,7 +69,7 @@ const privateRouterRoutes = [
           { path: 'entry/credit/create', element: <AddCreditCardTransactionPage /> },
           { path: 'entry/credit/:id', element: <AddCreditCardTransactionPage /> },
           { path: 'entry/transfer/create', element: <CreateTransferPage /> },
-          { path: 'entry/transfer/:id', element: withRepos(<RegistryScreenForm />, 'accounts', 'banks', 'categories', 'accountTransactions') },
+          { path: 'entry/transfer/:id', element: <CreateTransferPage /> },
           {
             path: 'entry/creditcards/:cardId/invoices/:selected?',
             element: <InvoicesListPage />,
@@ -114,17 +118,17 @@ const privateRouterRoutes = [
       { path: 'settings/developer', element: <DeveloperPage /> },
       {
         path: 'accounts',
+        // The lists show what is on the device at once; the forms wait for the server
         element: withRepos(
           <MasterDetailShell
             basePath="/accounts"
             listPane={<AccountsListPage embedded />}
-          />,
-          'accounts', 'banks'
+          />
         ),
         children: [
           { index: true, element: <AccountsListPage /> },
-          { path: 'create', element: <CreateBankAccountPage /> },
-          { path: ':id', element: <CreateBankAccountPage /> },
+          { path: 'create', element: withRepos(<CreateBankAccountPage />, 'accounts', 'banks') },
+          { path: ':id', element: withRepos(<CreateBankAccountPage />, 'accounts', 'banks') },
         ],
       },
       {
@@ -133,13 +137,13 @@ const privateRouterRoutes = [
           <MasterDetailShell
             basePath="/creditcards"
             listPane={<CreditCardsListPage embedded />}
-          />,
-          'creditCards', 'banks', 'accounts'
+          />
         ),
         children: [
           { index: true, element: <CreditCardsListPage /> },
-          { path: 'create', element: <CreateCreditCardPage /> },
-          { path: ':id', element: <CreateCreditCardPage /> },
+          { path: 'create', element: withRepos(<CreateCreditCardPage />, 'creditCards', 'banks', 'accounts') },
+          { path: 'unpaid', element: withRepos(<UnpaidInvoicesPage />, 'creditCards') },
+          { path: ':id', element: withRepos(<CreateCreditCardPage />, 'creditCards', 'banks', 'accounts') },
         ],
       },
       {
@@ -161,13 +165,12 @@ const privateRouterRoutes = [
           <MasterDetailShell
             basePath="/categories"
             listPane={<CategoriesListPage embedded />}
-          />,
-          'categories'
+          />
         ),
         children: [
           { index: true, element: <CategoriesListPage /> },
-          { path: 'create', element: <CreateCategoryPage /> },
-          { path: ':id', element: <CreateCategoryPage /> },
+          { path: 'create', element: withRepos(<CreateCategoryPage />, 'categories') },
+          { path: ':id', element: withRepos(<CreateCategoryPage />, 'categories') },
         ],
       },
       { path: '/groceries/create', element: <GroceryItemForm /> },

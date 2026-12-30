@@ -1,4 +1,7 @@
+import type { DocumentData, DocumentReference } from 'firebase/firestore';
+
 import getRepositories from '.';
+import type BalanceCacheRepository from './BalanceCacheRepository';
 import RepositoryWithCrypt from './RepositoryWithCrypt';
 import { Collections } from '../../data/firebase/Collections'
 
@@ -6,12 +9,22 @@ import { Account, Bank, WithInfoAccount } from '@models';
 
 export default class AccountsRepository extends RepositoryWithCrypt<Account> {
 
-  constructor() {
+  constructor(private readonly balances: BalanceCacheRepository) {
     super(
       "Account",
       `${Collections.Users}/{userId}/${Collections.Accounts}`,
       Account,
     );
+  }
+
+  public override async set(model: Account | DocumentData, merge?: boolean): Promise<DocumentReference<Account>> {
+    const isNew = !model.id || this.createdIds.has(model.id);
+    const result = await super.set(model, merge);
+    if (isNew) {
+      this.balances.saveOpening(result.id)
+        .catch((error) => console.error("Could not save the opening balance", error));
+    }
+    return result;
   }
 
   public getCacheWithBank(showArchived: boolean|null = false): WithInfoAccount[] {

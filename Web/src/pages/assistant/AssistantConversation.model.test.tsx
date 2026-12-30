@@ -1,0 +1,48 @@
+import { cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { MemoryRouter, Route, Routes } from "react-router-dom";
+import { afterEach, describe, expect, it, vi } from "vitest";
+
+const app = vi.hoisted(() => ({ aiCalls: null as any }));
+vi.mock("@repositories", () => ({ default: () => ({ aiCalls: app.aiCalls }) }));
+vi.mock("@features/assistant/AssistantContext", () => ({ useAssistantContext: () => ({ openWithConversation: vi.fn() }) }));
+vi.mock("@features/assistant/AssistantController", () => ({ getAssistantModel: () => "gpt-6-luna" }));
+vi.mock("@pages/settings/developerOptions", () => ({ isDeveloperOptionsEnabled: () => false }));
+
+import AssistantConversationPage from "./AssistantConversation.page";
+
+/** `found` is what loadById() answers: nothing, or that it could not ask. */
+function open(found: undefined | null) {
+  app.aiCalls = {
+    loadById: vi.fn(async () => found),
+    getLocalById: () => undefined,
+    addUpdatedEventListenner: () => () => {},
+  };
+  return render(
+    <MemoryRouter initialEntries={["/assistant/c1"]}>
+      <Routes>
+        <Route path="/assistant" element={<p>lista</p>} />
+        <Route path="/assistant/:conversationId" element={<AssistantConversationPage />} />
+      </Routes>
+    </MemoryRouter>,
+  );
+}
+
+afterEach(() => { cleanup(); });
+
+describe("a conversation of the history", () => {
+  it("says it was not found, without inventing one, and goes back", async () => {
+    open(undefined);
+
+    await screen.findByText(Lang.visual.assistant.conversationNotFound);
+    expect(screen.queryByText(/empty|gpt-|R\$/)).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: Lang.visual.assistant.backToHistory }));
+    await screen.findByText("lista");
+  });
+
+  it("says that without connection it may not be on this device", async () => {
+    open(null);
+
+    await screen.findByText(Lang.visual.assistant.conversationUnavailableDescription);
+    expect(screen.queryByText(Lang.visual.assistant.conversationNotFound)).toBeNull();
+  });
+});

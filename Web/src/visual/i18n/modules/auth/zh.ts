@@ -31,6 +31,13 @@ const zh: AuthModuleTranslation = {
       keyDownloadErrorTitle: "Failed to download key",
       savePassword: "Save password"
     },
+    encryptionProgress: {
+      title: "正在保护您的数据",
+      keepOpen: "完成前请保持此页面打开。",
+      background: "您可以继续使用应用。",
+      preparing: "正在准备您的数据",
+      records: (label, current, max) => `${label}：${current} / ${max}`,
+    },
     encryptionUnlock: {
       title: "Unlock encryption",
       description: "Enter your password to access your local data.",

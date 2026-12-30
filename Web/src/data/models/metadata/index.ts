@@ -3,7 +3,7 @@ import { DocumentData } from "firebase/firestore";
 import { RawData } from "./ModelContext";
 
 export type Result<T> =
-  | { success: true; result: T }
+  | { success: true; result: T; /** Extra information for the assistant about the result. */ notice?: string }
   | { success: false; errors?: string[] | string };
 
 type BaseProperty = {
@@ -42,6 +42,8 @@ export interface ModelMetadata<M, R extends string = Extract<keyof M, string>, D
     description: string;
     properties: Partial<{ [K in R]?: Properties }>;
     required: R[];
+    /** Fields an update may leave empty with null. In any other field null is refused. */
+    clearable?: R[];
   };
   from: (data: D, repositories: Repositories, update?: boolean, oldData?: M) => Result<DocumentData>;
 }

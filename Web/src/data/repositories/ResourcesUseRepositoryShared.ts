@@ -32,7 +32,7 @@ export interface ResourcesUseRepository {
 }
 
 export interface ResourceUseNode<T = number> {
-  [key: string]: T | ResourceUseNode<T> | undefined;
+  [key: string]: T | ResourceUseNode<T> | null | undefined;
 }
 
 interface DBResourceUse<T = number> extends ResourceUseNode<T> {

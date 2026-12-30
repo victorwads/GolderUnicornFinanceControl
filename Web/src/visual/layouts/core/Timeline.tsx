@@ -1,10 +1,14 @@
 import { TransactionItem } from "@components/TransactionItem";
 import { TimelineMonthNavigator } from "@components/TimelineMonthNavigator";
+import { BalanceStatus, BalanceValue } from "@components/BalanceValue";
+import { MissingValue } from "@components/CollectionStatus";
+import { HistoryNotice, HistoryState } from "@components/HistoryNotice";
+import { LoadingIndicator } from "@components/LoadingIndicator";
 import { SpeedDial } from "@components/SpeedDial";
 import { Card } from "@components/ui/card";
 import { Button } from "@components/ui/button";
 import { Input } from "@components/ui/input";
-import { Filter, TrendingUp, TrendingDown, Search, MoreVertical, Download, Upload, Trash2, BarChart3, Rows3, CalendarDays, CalendarRange, Clock3, ListOrdered } from "lucide-react";
+import { Filter, TrendingUp, TrendingDown, Search, MoreVertical, Download, Upload, Trash2, BarChart3, Rows3, CalendarDays, CalendarRange, Clock3, ListOrdered, Tag } from "lucide-react";
 import { Skeleton } from "@components/ui/skeleton";
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle, DialogFooter } from "@components/ui/dialog";
 import { Label } from "@components/ui/label";
@@ -43,6 +47,13 @@ export default function Timeline({ model, embedded = false }: TimelineProps) {
     toggleSearch,
     timelineData,
     summary,
+    balance,
+    areTotalsMissing,
+    balanceStatus,
+    isLoading,
+    history,
+    searchHistory,
+    cancelHistorySearch,
     searchText,
     setSearchText,
     isFilterModalOpen,
@@ -73,6 +84,8 @@ export default function Timeline({ model, embedded = false }: TimelineProps) {
     tagOptions,
     applyFilters,
     clearFilters,
+    uncategorizedCount,
+    refreshUncategorizedCount,
   } = model;
 
   const formatCurrency = (value: number) =>
@@ -88,12 +101,13 @@ export default function Timeline({ model, embedded = false }: TimelineProps) {
     <div className="p-4 space-y-6 animate-fade-in pb-24">
       <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
         <Card className="lg:col-span-3 p-5 bg-gradient-card border border-border/50">
-          <div className="grid grid-cols-2 md:grid-cols-4 gap-4">
+          {/* Sized by the values, not by the screen: the list pane is narrow on a wide screen */}
+          <div className="flex flex-wrap gap-x-6 gap-y-4 [&>div]:flex-1">
             <div>
               <p className="text-xs text-muted-foreground mb-1">{texts.summaryIncomeLabel}</p>
               <div className="flex items-center gap-2">
                 <TrendingUp className="h-4 w-4 text-success" />
-                {summary === null ? (
+                {areTotalsMissing ? <MissingValue /> : summary === null ? (
                   <Skeleton className="h-7 w-28" />
                 ) : (
                   <p className="text-xl font-bold text-success">{formatCurrency(summary.income)}</p>
@@ -104,20 +118,21 @@ export default function Timeline({ model, embedded = false }: TimelineProps) {
               <p className="text-xs text-muted-foreground mb-1">{texts.summaryExpenseLabel}</p>
               <div className="flex items-center gap-2">
                 <TrendingDown className="h-4 w-4 text-expense" />
-                {summary === null ? (
+                {areTotalsMissing ? <MissingValue /> : summary === null ? (
                   <Skeleton className="h-7 w-28" />
                 ) : (
                   <p className="text-xl font-bold text-expense">{formatCurrency(summary.expense)}</p>
                 )}
               </div>
             </div>
-            <div className="md:col-span-2">
+            <div>
               <p className="text-xs text-muted-foreground mb-1">{texts.summaryBalanceLabel}</p>
-              {summary === null ? (
-                <Skeleton className="h-8 w-32" />
-              ) : (
-                <p className="text-2xl font-bold text-foreground">{formatCurrency(summary.balance)}</p>
-              )}
+              <BalanceValue
+                value={balance}
+                status={balanceStatus}
+                className="text-2xl font-bold text-foreground"
+                skeletonClassName="h-8 w-32"
+              />
             </div>
           </div>
         </Card>
@@ -147,6 +162,7 @@ export default function Timeline({ model, embedded = false }: TimelineProps) {
               </section>
             ))
           )}
+          <HistoryNotice history={history} onSearch={searchHistory} onCancel={cancelHistorySearch} />
         </div>
       </div>
     </div>
@@ -156,11 +172,20 @@ export default function Timeline({ model, embedded = false }: TimelineProps) {
     <div className={cn(embedded ? "relative flex h-full min-h-0 flex-col" : "relative mx-auto max-w-7xl")}>
       <header className="sticky top-0 z-10 bg-background/80 backdrop-blur-[4px] border-b border-border/50">
         <div className="p-4 space-y-3">
-          <div className="grid grid-cols-[1fr_auto_1fr] items-center gap-x-3 gap-y-2 max-[720px]:grid-cols-[1fr_auto]">
-            <h1 className="text-lg font-bold text-foreground shrink-0 justify-self-start">{texts.title}</h1>
+          <div
+            className={cn(
+              "grid items-center gap-x-3 gap-y-2",
+              // In the list pane, as on a phone, the month goes below so the buttons always fit
+              embedded ? "grid-cols-[minmax(0,1fr)_auto]" : "grid-cols-[1fr_auto_1fr] max-[720px]:grid-cols-[1fr_auto]"
+            )}
+          >
+            <div className="flex items-center gap-2 shrink-0 justify-self-start">
+              <h1 className="text-lg font-bold text-foreground">{texts.title}</h1>
+              <LoadingIndicator isLoading={isLoading} label={Lang.timeline.loadingEntries} />
+            </div>
 
             {isTimeRangeFilterActive ? (
-              <div className="text-center justify-self-center max-[720px]:col-span-2 max-[720px]:row-start-2 max-[720px]:w-full max-[720px]:pt-1">
+              <div className={cn("text-center justify-self-center max-[720px]:col-span-2 max-[720px]:row-start-2 max-[720px]:w-full max-[720px]:pt-1", embedded && "col-span-2 row-start-2 w-full pt-1")}>
                 <p className="text-sm font-semibold text-foreground leading-tight">{monthRange}</p>
               </div>
             ) : (
@@ -169,7 +194,7 @@ export default function Timeline({ model, embedded = false }: TimelineProps) {
                 monthRange={monthRange}
                 onPrevious={goToPreviousMonth}
                 onNext={goToNextMonth}
-                className="justify-self-center max-[720px]:col-span-2 max-[720px]:row-start-2 max-[720px]:w-full max-[720px]:pt-1"
+                className={cn("justify-self-center max-[720px]:col-span-2 max-[720px]:row-start-2 max-[720px]:w-full max-[720px]:pt-1", embedded && "col-span-2 row-start-2 w-full pt-1")}
               />
             )}
 
@@ -200,13 +225,19 @@ export default function Timeline({ model, embedded = false }: TimelineProps) {
               >
                 <Filter className="h-4 w-4" />
               </Button>
-              <DropdownMenu>
+              <DropdownMenu onOpenChange={(open) => open && refreshUncategorizedCount()}>
                 <DropdownMenuTrigger asChild>
-                  <Button variant="outline" size="icon" className="h-9 w-9">
+                  <Button variant="outline" size="icon" className="h-9 w-9" aria-label={Lang.timeline.moreActions}>
                     <MoreVertical className="h-4 w-4" />
                   </Button>
                 </DropdownMenuTrigger>
                 <DropdownMenuContent align="end" className="w-48">
+                  {uncategorizedCount > 0 && (
+                    <DropdownMenuItem onClick={() => navigate(new ToCategoryReviewRoute())}>
+                      <Tag className="h-4 w-4 mr-2" />
+                      {texts.uncategorizedLabel(uncategorizedCount)}
+                    </DropdownMenuItem>
+                  )}
                   <DropdownMenuItem onClick={() => navigate(new ToImportRoute())}>
                     <Upload className="h-4 w-4 mr-2" />
                     {texts.importTransactionsLabel}
@@ -494,6 +525,7 @@ export interface TimelineTexts {
   searchPlaceholder: string;
   compactViewTitle: string;
   filtersButtonTitle: string;
+  uncategorizedLabel: (count: number) => string;
   importTransactionsLabel: string;
   exportTransactionsLabel: string;
   statisticsLabel: string;
@@ -544,7 +576,17 @@ export interface TimelineViewModel {
   isSearchOpen: boolean;
   toggleSearch: () => void;
   timelineData: TimelineData | null;
-  summary: { income: number; expense: number; balance: number } | null;
+  /** The balance is null until it is known. */
+  summary: { income: number; expense: number } | null;
+  balance: number | null;
+  /** Entries of the period are missing, so the income and the expenses cannot be shown. */
+  areTotalsMissing: boolean;
+  balanceStatus: BalanceStatus;
+  /** The items shown stay on the screen while others are loaded. */
+  isLoading: boolean;
+  history: HistoryState;
+  searchHistory: () => void;
+  cancelHistorySearch: () => void;
   searchText: string;
   setSearchText: (value: string) => void;
   isFilterModalOpen: boolean;
@@ -575,11 +617,15 @@ export interface TimelineViewModel {
   tagOptions: SelectListOption[];
   applyFilters: () => void;
   clearFilters: () => void;
+  /** Entries without a category, in all periods and accounts; 0 until it is counted. */
+  uncategorizedCount: number;
+  refreshUncategorizedCount: () => void;
 }
 
 export class TimelineRoute {}
 export class ToOpenFiltersRoute extends TimelineRoute {}
 export class ToImportRoute extends TimelineRoute {}
+export class ToCategoryReviewRoute extends TimelineRoute {}
 export class ToExportRoute extends TimelineRoute {}
 export class ToStatisticsRoute extends TimelineRoute {}
 export class ToClearHistoryRoute extends TimelineRoute {}

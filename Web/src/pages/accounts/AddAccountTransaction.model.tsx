@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useState } from "react";
 import { useForm } from "react-hook-form";
 import { useLocation, useNavigate, useParams } from "react-router-dom";
 
@@ -7,11 +7,15 @@ import { AccountTransactionForm, AccountTransactionRoute, AccountTransactionView
 import getRepositories, { waitUntilReady } from "@repositories";
 import { AccountsRegistry, RegistryType } from "@models";
 import { buildHierarchicalCategoryOptions } from "@pages/categories/categorySelectOptions";
+import routes from "@features/navigate";
+import { useDeleteRecord } from "@features/record-deletion";
+import { isTransfer, withChanges } from "@services";
+import { useCategoryField } from "@pages/transactions/useCategoryField";
+import { useFormSubmit } from "@pages/transactions/useFormSubmit";
+import { useOpening } from "@pages/transactions/useOpening";
+import { buildAccountOptions } from "./accountOptions";
 import { buildTimelineReturnPath, isTimelineDetailPath } from "@pages/core/timelineDetailNavigation";
-
-function toDateInputValue(date: Date): string {
-  return new Date(date.getTime() - (date.getTimezoneOffset() * 60_000)).toISOString().slice(0, 10);
-}
+import { resolveEditedDate, toDateInputValue } from "@utils/LocalDate";
 
 export function useAccountTransactionModel(): AccountTransactionViewModel {
   const navigate = useNavigate();
@@ -22,6 +26,7 @@ export function useAccountTransactionModel(): AccountTransactionViewModel {
   const [registry, setRegistry] = useState<AccountsRegistry | null>(null);
   const [accounts, setAccounts] = useState<SelectListOption[]>([]);
   const [categories, setCategories] = useState<SelectListOption[]>([]);
+  const { opening, attempt, setState, fail } = useOpening(id);
 
   const { register, handleSubmit, setValue, watch, reset } = useForm<AccountTransactionForm>({
     defaultValues: {
@@ -40,58 +45,69 @@ export function useAccountTransactionModel(): AccountTransactionViewModel {
     let active = true;
 
     const sync = async () => {
-      await waitUntilReady("accounts", "banks", "categories", "accountTransactions");
+      // Never the whole collection of entries: creating reads none, editing only the opened one
+      await waitUntilReady("accounts", "banks", "categories");
       if (!active) return;
 
       const repositories = getRepositories();
-      const availableAccounts = repositories.accounts.getCacheWithBank(true).map<SelectListOption>((account) => ({
-        label: account.name,
-        value: account.id,
-        iconUrl: account.bank.logoUrl,
-        backgroundColor: account.color,
-      }));
-
-      const availableCategories = buildHierarchicalCategoryOptions(repositories.categories.getCache());
-
-      setAccounts(availableAccounts);
-      setCategories(availableCategories);
+      setCategories(buildHierarchicalCategoryOptions(repositories.categories.getCache()));
 
       if (!id) {
-        if (availableAccounts[0]) {
-          setValue("account", watch("account") || availableAccounts[0].value);
+        const availableAccounts = buildAccountOptions();
+        setAccounts(availableAccounts);
+        // Set when the form is opened from a timeline filtered by one account
+        const filtered = new URLSearchParams(location.search).get("account");
+        const preferred = availableAccounts.find((account) => account.value === filtered) ?? availableAccounts[0];
+        if (preferred) {
+          setValue("account", watch("account") || preferred.value);
         }
         return;
       }
 
-      const existingRegistry = repositories.accountTransactions.getLocalById(id) ?? null;
-      setRegistry(existingRegistry);
-
-      if (existingRegistry) {
-        reset({
-          account: existingRegistry.accountId,
-          amount: Math.abs(existingRegistry.value),
-          description: existingRegistry.description,
-          date: toDateInputValue(existingRegistry.date),
-          category: existingRegistry.categoryId || "",
-          tags: existingRegistry.tags || [],
-          notes: existingRegistry.observation || "",
-          isPaid: existingRegistry.paid,
-        });
+      const existingRegistry = await repositories.accountTransactions.loadById(id);
+      if (!active) return;
+      if (!existingRegistry || existingRegistry._deletedAt) {
+        setState("missing");
+        return;
       }
+      if (isTransfer(existingRegistry)) {
+        // Only the transfer form changes both sides together.
+        navigate(routes.timelineTransfer(id, location.search), { replace: true });
+        return;
+      }
+
+      setAccounts(buildAccountOptions([existingRegistry.accountId]));
+      setRegistry(existingRegistry);
+      setState(undefined);
+      reset({
+        account: existingRegistry.accountId,
+        amount: Math.abs(existingRegistry.value),
+        description: existingRegistry.description,
+        date: existingRegistry.date ? toDateInputValue(existingRegistry.date) : "",
+        category: existingRegistry.categoryId || "",
+        tags: existingRegistry.tags || [],
+        notes: existingRegistry.observation || "",
+        isPaid: existingRegistry.paid,
+      });
     };
 
-    sync();
+    sync().catch((error) => { if (active) fail(error); });
 
     return () => {
       active = false;
     };
-  }, [id, reset, setValue, watch]);
+  }, [attempt, fail, id, location.search, navigate, reset, setState, setValue, watch]);
 
   const isEdit = !!id;
-  const isIncome = useMemo(() => {
-    if (registry) return registry.value >= 0;
-    return isExplicitIncomeRoute;
-  }, [isExplicitIncomeRoute, registry]);
+  const [chosenIncome, setIsIncome] = useState<boolean | null>(null);
+  const isIncome = chosenIncome ?? (registry ? registry.value >= 0 : isExplicitIncomeRoute);
+
+  const categoryField = useCategoryField({
+    watch,
+    setValue,
+    direction: isIncome ? "income" : "expense",
+    transactionId: registry?.id,
+  });
 
   const navigateBack = () => {
     if (isTimelineDetailPath(location.pathname)) {
@@ -101,6 +117,8 @@ export function useAccountTransactionModel(): AccountTransactionViewModel {
 
     navigate(-1);
   };
+
+  const deletion = useDeleteRecord("accountEntry", registry?.id, navigateBack);
 
   function onNavigate(route: AccountTransactionRoute) {
     switch (true) {
@@ -114,47 +132,54 @@ export function useAccountTransactionModel(): AccountTransactionViewModel {
     }
   }
 
-  async function onSubmit(data: AccountTransactionForm) {
+  const onSubmit = useFormSubmit(async (data: AccountTransactionForm) => {
+    if (isEdit && !registry) return false;
+
     const accountId = data.account;
-    if (!accountId || !data.description.trim()) {
+    const date = resolveEditedDate(data.date, registry?.date);
+    if (!accountId || !data.amount || !data.description.trim() || !date) {
       window.alert(Lang.commons.fillAllFields);
-      return;
+      return false;
     }
 
-    const normalizedValue = Math.abs(data.amount) * (isIncome ? 1 : -1);
-    const nextRegistry = new AccountsRegistry(
-      registry?.id || "",
-      registry?.type ?? RegistryType.ACCOUNT,
+    const changes = {
       accountId,
-      normalizedValue,
-      data.description.trim(),
-      new Date(data.date),
-      data.isPaid || registry?.type === RegistryType.TRANSFER,
-      data.tags || [],
-      data.category || undefined,
-      data.notes || undefined,
-      registry?.relatedInfo
+      value: Math.abs(data.amount) * (isIncome ? 1 : -1),
+      description: data.description.trim(),
+      date,
+      paid: data.isPaid,
+      tags: data.tags || [],
+      categoryId: data.category || undefined,
+      observation: data.notes || undefined,
+    };
+    const created = () => new AccountsRegistry(
+      "", RegistryType.ACCOUNT, changes.accountId, changes.value, changes.description, changes.date,
+      changes.paid, changes.tags, changes.categoryId, changes.observation
     );
 
-    await getRepositories().accountTransactions.set(nextRegistry);
+    await getRepositories().accountTransactions.set(registry ? withChanges(registry, changes) : created());
     if (isTimelineDetailPath(location.pathname)) {
       navigate(buildTimelineReturnPath(location.search));
       return;
     }
 
     navigate("/timeline");
-  }
+  });
 
   return {
     navigate: onNavigate,
     isEdit,
     isIncome,
+    setIsIncome,
     register,
     accounts,
     categories,
+    categorySuggestion: categoryField.categorySuggestion,
+    deletion,
+    opening,
     handleSubmit,
     onSubmit,
-    setValue,
+    setValue: categoryField.setValue,
     watch,
   };
 }

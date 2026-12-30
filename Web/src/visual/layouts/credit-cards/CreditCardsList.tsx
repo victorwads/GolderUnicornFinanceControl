@@ -1,5 +1,10 @@
 import { Button } from "@components/ui/button";
 import { Card } from "@components/ui/card";
+import { Badge } from "@components/ui/badge";
+import { Checkbox } from "@components/ui/checkbox";
+import { Label } from "@components/ui/label";
+import { BalanceValue } from "@components/BalanceValue";
+import { CollectionStatus, describeCollection, MissingCollectionNotice } from "@components/CollectionStatus";
 import { ArrowLeft, Plus, CreditCard, ChevronRight } from "lucide-react";
 import { resolveBankResourceUrl } from "@lib/assetUrls";
 import { cn } from "@lib/utils";
@@ -21,8 +26,13 @@ function getColorProps(color: string) {
 export default function CreditCardsList({
   model: {
     navigate,
+    status,
     creditCards,
     selectedCreditCardId,
+    hasArchived,
+    showArchived,
+    setShowArchived,
+    unarchive,
   },
   embedded = false,
 }: {
@@ -50,7 +60,7 @@ export default function CreditCardsList({
             </Button>
             <div>
               <h1 className="text-2xl font-bold text-foreground">{Lang.creditcards.title}</h1>
-              <p className="text-sm text-muted-foreground">{Lang.creditcards.cardsListCount(creditCards.length)}</p>
+              <p className="text-sm text-muted-foreground">{describeCollection(status, Lang.creditcards.cardsListCount(creditCards.length))}</p>
             </div>
           </div>
           <Button
@@ -63,15 +73,30 @@ export default function CreditCardsList({
       </header>
 
       <div className="p-4 space-y-3 animate-fade-in">
+        <MissingCollectionNotice status={status} />
+        {hasArchived && (
+          <div className="flex items-center gap-2">
+            <Checkbox id="show-archived-cards" checked={showArchived} onCheckedChange={(checked) => setShowArchived(!!checked)} />
+            <Label htmlFor="show-archived-cards">{Lang.accounts.showArchived}</Label>
+          </div>
+        )}
         {creditCards.map((card) => (
           <Card
             key={card.id}
             className={cn(
-              "p-4 flex items-center gap-4 hover:bg-accent/50 transition-colors cursor-pointer border-border/50",
+              // A long balance goes below the name on a narrow screen, instead of cutting it
+              "relative p-4 flex flex-wrap items-center gap-x-4 gap-y-2 hover:bg-accent/50 transition-colors border-border/50",
               selectedCreditCardId === card.id ? "border-primary/50 bg-accent/60 ring-1 ring-primary/20" : ""
             )}
-            onClick={() => navigate(new ToEditCreditCardRoute(card.id.toString()))}
           >
+            {/* Covers the card, so that it opens by click and by keyboard without holding another button */}
+            <button
+              type="button"
+              className="absolute inset-0 cursor-pointer rounded-[inherit] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+              aria-label={card.name}
+              aria-current={selectedCreditCardId === card.id ? "true" : undefined}
+              onClick={() => navigate(new ToEditCreditCardRoute(card.id.toString()))}
+            />
             <div
               className={`h-12 w-12 rounded-lg flex items-center justify-center ${getColorProps(card.color).className}`}
               style={getColorProps(card.color).style}
@@ -90,11 +115,34 @@ export default function CreditCardsList({
                 <CreditCard className="h-6 w-6 text-white" />
               )}
             </div>
-            <div className="flex-1 min-w-0">
+            <div className="flex-1 min-w-[8rem]">
               <p className="text-base font-semibold text-foreground truncate">{card.name}</p>
               <p className="text-sm text-muted-foreground">{card.brand}</p>
+              <div className="mt-1 flex flex-wrap items-center gap-x-1 text-sm text-muted-foreground">
+                {Lang.invoices.cardTotal}:
+                {card.isInvoiceMissing
+                  ? Lang.timeline.notOnDevice
+                  : (
+                    <BalanceValue value={card.invoice} status="current" className="font-medium text-foreground" skeletonClassName="inline-block h-4 w-16" />
+                  )}
+              </div>
+              {card.archived && (
+                <div className="mt-1 flex flex-wrap items-center gap-2">
+                  <Badge variant="secondary">{Lang.cardArchive.badge}</Badge>
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="sm"
+                    className="relative z-10"
+                    aria-label={`${Lang.accountArchive.unarchive}: ${card.name}`}
+                    onClick={() => unarchive(card.id)}
+                  >
+                    {Lang.accountArchive.unarchive}
+                  </Button>
+                </div>
+              )}
             </div>
-            <div className="text-right flex items-center gap-3">
+            <div className="ml-auto text-right flex items-center gap-3">
               <div>
                 <p className="text-sm text-muted-foreground">{Lang.commons.limit}</p>
                 <p className="text-base font-bold text-foreground">
@@ -116,13 +164,23 @@ export interface CreditCard {
   brand: string;
   brandLogoUrl?: string;
   limit: number;
+  /** Total of the invoice of this month. Null until it is known. */
+  invoice: number | null;
+  /** The invoice is not on this device. */
+  isInvoiceMissing?: boolean;
   color: string;
+  archived: boolean;
 }
 
 export interface CreditCardsListViewModel {
   navigate: (route: CreditCardsRoute) => void;
+  status: CollectionStatus;
   creditCards: CreditCard[];
   selectedCreditCardId?: string;
+  hasArchived: boolean;
+  showArchived: boolean;
+  setShowArchived: (show: boolean) => void;
+  unarchive: (cardId: string) => void;
 }
 
 // Navigation Routes

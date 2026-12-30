@@ -79,7 +79,8 @@ describe('NumericEncryptor', () => {
   });
 
   test('make sure that legacy floats on database will never stop working', () => {
-    const floats = [5436.3466, 643634.46, 643634, 6456547, 7457.4567];
+    // Values with more than 3 decimals were truncated when these were stored, and are now rounded
+    const floats = [5436.346, 643634.46, 643634, 6456547, 7457.456];
     const referenceEncryptedValues = [21798105, 2574590561, 2627256, 25878908, 29882545];
 
     for(let i = 0; i < floats.length; i++) {

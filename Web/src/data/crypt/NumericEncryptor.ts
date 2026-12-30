@@ -41,7 +41,7 @@ export default class NumericEncryptor {
   public encrypt(value: number|Date|boolean): number {
     const encodedValue = this.encode(value);
     const encrypted = (encodedValue * this.multiplier) + this.offset;
-    if (encrypted > MAX_SAFE_INTEGER) {
+    if (encrypted > MAX_SAFE_INTEGER || encrypted < -MAX_SAFE_INTEGER) {
       throw new Error(`Encrypted value exceeds safe integer limit: ${encrypted}`);
     }
     return Number(encrypted);
@@ -59,7 +59,8 @@ export default class NumericEncryptor {
       case 'number':
         return Number.isInteger(value)
           ? this.flagNumber(value, MaskDataType.INTEGER)
-          : this.flagNumber(Math.trunc(value * FLOAT_PRECISION), MaskDataType.FLOAT);
+          // Rounds: 2.01 * 1000 is 2009.9999999999998, truncating would store 2.009
+          : this.flagNumber(Math.round(value * FLOAT_PRECISION), MaskDataType.FLOAT);
       case 'object': if (value instanceof Date)
         return this.flagNumber(value.getTime(), MaskDataType.DATE);
     }

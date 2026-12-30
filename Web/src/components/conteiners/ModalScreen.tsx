@@ -19,7 +19,7 @@ export function ModalScreen({ title, header, children }: ModalScreenProps) {
       <div className="modal-screen-header">
         {title && <h1 className="modal-screen-title">{title}</h1>}
         <div className="spacer" />
-        <button onClick={() => navigate(-1)} className="modal-back-button">
+        <button onClick={() => navigate(-1)} className="modal-back-button" aria-label={Lang.groceries.back}>
           <Icon icon={Icons.faClose} />
         </button>
       </div>

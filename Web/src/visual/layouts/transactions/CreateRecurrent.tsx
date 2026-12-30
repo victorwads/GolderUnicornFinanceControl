@@ -6,8 +6,11 @@ import { PriceInput } from "@components/ui/price-input";
 import { SelectList, SelectListOption } from "@components/ui/select-list";
 import { TagsInput } from "@components/ui/tags-input";
 import { DescriptionField } from "@components/ui/description-field";
+import CategoryField, { type CategoryFieldSuggestion } from "@layouts/transactions/CategoryField";
 import { RadioGroup, RadioGroupItem } from "@components/ui/radio-group";
 import { Label } from "@components/ui/label";
+import DeleteRecord, { type DeleteRecordViewModel } from "@layouts/transactions/DeleteRecord";
+import EntryKindChoice from "@layouts/accounts/EntryKindChoice";
 
 export default function CreateRecurrent({
   model: {
@@ -18,12 +21,17 @@ export default function CreateRecurrent({
     setValue,
     watch,
     onSubmit,
+    deletion,
     type,
+    direction,
+    canChooseDirection,
+    setDirection,
     recurrenceDay,
     amount,
     generatePreview,
     accounts,
     categories,
+    categorySuggestion,
     cards,
   }
 }: {
@@ -54,6 +62,15 @@ export default function CreateRecurrent({
           </RadioGroup>
         </DescriptionField>
 
+        {canChooseDirection && (
+          <EntryKindChoice
+            label={Lang.entryKind.label}
+            value={direction}
+            options={[{ value: "expense", label: Lang.registry.expense }, { value: "income", label: Lang.registry.income }]}
+            onChange={setDirection}
+          />
+        )}
+
         <DescriptionField label={type === "account" ? Lang.registry.account : Lang.creditcards.account}>
           <SelectList
             options={type === "account" ? accounts : cards}
@@ -80,18 +97,18 @@ export default function CreateRecurrent({
         </DescriptionField>
 
         <DescriptionField label={Lang.registry.description}>
-          <Input {...register("description")} placeholder={Lang.registry.descriptionExpensePlaceholder} />
-        </DescriptionField>
-
-        <DescriptionField label={Lang.registry.category}>
-          <SelectList
-            options={categories}
-            value={watch("category")}
-            onChange={(value) => setValue("category", value)}
-            placeholder={Lang.timeline.selectCategoriesPlaceholder}
-            allowSelectHeader={true}
+          <Input
+            {...register("description")}
+            placeholder={direction === "income" ? Lang.registry.descriptionIncomePlaceholder : Lang.registry.descriptionExpensePlaceholder}
           />
         </DescriptionField>
+
+        <CategoryField
+          options={categories}
+          value={watch("category")}
+          onChange={(value) => setValue("category", value)}
+          suggestion={categorySuggestion}
+        />
 
         <DescriptionField label={Lang.registry.tags}>
           <TagsInput
@@ -118,6 +135,8 @@ export default function CreateRecurrent({
             </div>
           ))}
         </div>
+      
+        <DeleteRecord model={deletion} />
       </form>
 
       <div className="fixed bottom-0 left-0 right-0 z-30 border-t bg-background/95 backdrop-blur-[2px] supports-[backdrop-filter]:bg-background/80 p-4">
@@ -159,9 +178,17 @@ export interface RecurrentForm {
   notes: string;
 }
 
+export type RecurrentDirection = "expense" | "income";
+
 export interface CreateRecurrentViewModel {
+  direction: RecurrentDirection;
+  /** False when the recurrence can only be an expense, as on a card. */
+  canChooseDirection: boolean;
+  setDirection: (direction: RecurrentDirection) => void;
   navigate: (route: CreateRecurrentRoute) => void;
   isEdit: boolean;
+  /** Absent on a form that creates. */
+  deletion?: DeleteRecordViewModel;
   register: any;
   handleSubmit: (onValid: (data: RecurrentForm) => void) => (e: any) => void;
   setValue: (field: keyof RecurrentForm, value: any) => void;
@@ -173,5 +200,6 @@ export interface CreateRecurrentViewModel {
   generatePreview: () => Date[];
   accounts: SelectListOption[];
   categories: SelectListOption[];
+  categorySuggestion: CategoryFieldSuggestion;
   cards: SelectListOption[];
 }

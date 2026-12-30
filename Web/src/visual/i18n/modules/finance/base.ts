@@ -53,6 +53,17 @@ export default interface FinanceModuleTranslation extends Translation {
       lastWeek: string;
       previousMonth: string;
     };
+    moreActions: string;
+    loadingEntries: string;
+    balanceUnavailable: string;
+    notOnDevice: string;
+    notOnDeviceHint: string;
+    historyOffline: string;
+    historyPartial: string;
+    historyFailed: string;
+    historySearching: (month: string) => string;
+    historySearch: string;
+    historyRetry: string;
     importOfx: string;
     importOfxTitle: string;
     importOfxAccountOption: string;
@@ -65,6 +76,21 @@ export default interface FinanceModuleTranslation extends Translation {
     importOfxImport: string;
     importOfxError: string;
     importOfxSuccess: string;
+    importOfxDone: (saved: number, repeated: number) => string;
+    importOfxPartial: (saved: number, missing: number) => string;
+    importOfxCannotCompare: string;
+    importOfxAlreadyImported: string;
+    importOfxNoneSelected: string;
+    importOfxSignLabel: string;
+    importOfxSignNegative: string;
+    importOfxSignPositive: string;
+    importOfxSignUnknown: string;
+    importOfxSignByType: string;
+    importOfxCredit: string;
+    importOfxPayment: string;
+    importOfxPurchases: string;
+    importOfxRefunds: string;
+    importOfxCreditsNotice: (credits: number, payments: number) => string;
   };
   registry: {
     title: string;
@@ -152,6 +178,67 @@ export default interface FinanceModuleTranslation extends Translation {
     closingDayDescription: string;
     dueDayDescription: string;
   };
+  invoices: {
+    title: string;
+    current: string;
+    total: string;
+    open: string;
+    closed: string;
+    paid: string;
+    closesOn: string;
+    dueOn: string;
+    paidOn: (account: string, date: string, amount: string) => string;
+    suggestClose: string;
+    close: string;
+    changeTotal: string;
+    pay: string;
+    reopen: string;
+    undoPayment: string;
+    closeHint: string;
+    totalLabel: string;
+    registered: (amount: string) => string;
+    missingTitle: string;
+    missingHint: string;
+    excessTitle: string;
+    excessHint: string;
+    payNow: string;
+    payHint: string;
+    accountLabel: string;
+    dateLabel: string;
+    paidTotalHint: string;
+    reopenHint: string;
+    undoHint: string;
+    duplicatesTitle: string;
+    duplicatesHint: string;
+    changeError: string;
+    invalid: string;
+    unpaidTitle: string;
+    unpaidEmpty: string;
+    unpaidHint: string;
+    older: string;
+    overdue: string;
+    cardTotal: string;
+    toClose: string;
+    carriedOverTitle: string;
+    creditTitle: string;
+    carriedOverHint: string;
+    paidPartially: string;
+    amountPaid: string;
+    remaining: (amount: string) => string;
+    paidInExcess: (amount: string) => string;
+    changePayment: string;
+    selectPurchases: string;
+    selectHint: string;
+    selectedCount: (count: number) => string;
+    moveToPrevious: string;
+    moveToNext: string;
+    withFollowing: string;
+    moveError: string;
+    leftBehindTitle: string;
+    leftBehind: (list: string) => string;
+    currentInvoice: string;
+    back: string;
+  };
   categories: {
     title: string;
     addCategory: string;
@@ -189,5 +276,139 @@ export default interface FinanceModuleTranslation extends Translation {
     destinationAccount: string;
     selectSourceAccount: string;
     selectDestinationAccount: string;
+  };
+  categorySuggestion: {
+    autoFilled: string;
+    use: (category: string) => string;
+  };
+  categoryReview: {
+    title: string;
+    openWithCount: (count: number) => string;
+    progress: (current: number, total: number) => string;
+    suggestedHint: string;
+    noSuggestionHint: string;
+    skip: string;
+    undated: string;
+    installments: (count: number) => string;
+    partial: string;
+    loadError: string;
+    saveError: string;
+    tryAgain: string;
+    empty: string;
+    finished: string;
+    summary: (categorized: number, skipped: number) => string;
+    backToTimeline: string;
+  };
+  recordOpening: {
+    offline: string;
+    missing: string;
+    error: string;
+    retry: string;
+    back: string;
+  };
+  accountArchive: {
+    badge: string;
+    unarchive: string;
+    unarchived: string;
+    unarchiveFailed: string;
+  };
+  entryKind: {
+    label: string;
+    purchase: string;
+    refund: string;
+    refundHint: string;
+    purchaseDate: string;
+  };
+  recurrentList: {
+    count: (count: number) => string;
+    incomes: (count: number) => string;
+    expenses: (count: number) => string;
+    noCategory: string;
+  };
+  categoryTree: {
+    hasChildren: string;
+    internal: string;
+    expand: (name: string) => string;
+    collapse: (name: string) => string;
+  };
+  cardDays: {
+    invalid: string;
+    example: (invoice: string, closing: string, due: string) => string;
+  };
+  cardArchive: {
+    badge: string;
+    hint: string;
+  };
+  spending: {
+    title: string;
+    back: string;
+    viewLabel: string;
+    month: string;
+    year: string;
+    total: string;
+    income: string;
+    unpaidExpense: string;
+    unpaidIncome: string;
+    uncategorized: string;
+    deletedCategory: string;
+    direct: (category: string) => string;
+    refunded: string;
+    empty: string;
+    timelineNote: string;
+    yearHint: string;
+    calculateYear: string;
+    incomplete: string;
+    incompleteOffline: string;
+    offline: string;
+    error: string;
+    retry: string;
+    openCategory: (category: string, value: string, share: string) => string;
+  };
+  formSave: {
+    errorTitle: string;
+    errorText: string;
+    rejectedTitle: string;
+    rejectedText: string;
+  };
+  recordDeletion: {
+    actions: Record<"accountEntry" | "cardEntry" | "transfer" | "recurrence" | "account" | "creditCard" | "category", string>;
+    undoHint: string;
+    permanentHint: string;
+    transferHint: string;
+    checking: string;
+    installmentQuestion: (total: number) => string;
+    onlyThis: (number: number, total: number) => string;
+    wholePurchase: (count: number) => string;
+    purchaseUnknown: string;
+    blockedTitle: string;
+    blocked: Record<
+      | "missing" | "unreadable" | "transferSide" | "incompleteTransfer" | "internalCategory" | "subcategories" | "linked"
+      | "incompleteHistory" | "notOnDevice",
+      string
+    >;
+    links: {
+      accountTransactions: (count: number) => string;
+      creditCardsTransactions: (count: number) => string;
+      recurrentTransactions: (count: number) => string;
+      creditCards: (count: number) => string;
+      creditCardsInvoices: (count: number) => string;
+      categories: (count: number) => string;
+    };
+    archive: string;
+    archiveHint: string;
+    archived: string;
+    archiveCard: string;
+    archiveCardHint: string;
+    cardArchived: string;
+    changed: string;
+    confirm: string;
+    close: string;
+    checkFailed: string;
+    deleteFailed: string;
+    undoFailed: string;
+    deleted: string;
+    restored: string;
+    undo: string;
+    pending: string;
   };
 }

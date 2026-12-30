@@ -1,5 +1,6 @@
 import ModelContext from "../metadata/ModelContext";
 import { Transaction, RegistryType } from "./Transaction";
+import { toStoredValue } from "./signedValue";
 import { ModelMetadata } from "../metadata";
 
 export type RecurrentTransactionType = "monthly";
@@ -60,6 +61,10 @@ export class RecurrentTransaction extends Transaction {
       description: "Register recurrent expenses in checking account or credit card. Used for entries that repeat monthly, such as subscriptions, fixed bills, etc.",
       properties: {
         ...Transaction.metadataBase.aiToolCreator.properties,
+        value: {
+          type: "number",
+          description: "Signed amount, for both accounts and credit cards: negative for expenses/purchases and positive for income/refunds. Searches return the value in this same convention. Zero is not accepted.",
+        },
         accountId: {
           type: "string",
           description: "ID of the current account if the recurrent entry will be debit",
@@ -74,8 +79,9 @@ export class RecurrentTransaction extends Transaction {
         },
       },
       required: [ "value", "description", "date", "categoryId", "recurrencyDay" ],
+      clearable: ["observation"],
     },
-    from: (params, repositories, update) => {
+    from: (params, repositories, update, oldData) => {
       if (update) {
         // TODO: fix update logic with metadata update
         
@@ -91,48 +97,51 @@ export class RecurrentTransaction extends Transaction {
         }
       }
 
-      const { assignId, assignString, assignNumber, assignDate, toResult, data } = new ModelContext(
+      const { assignId, assignCategory, assignString, assignNumber, assignDate, toResult, data, errors } = new ModelContext(
         RecurrentTransaction,
-        update
+        update,
+        RecurrentTransaction.metadata2.aiToolCreator.clearable
       );
 
-      assignId("categoryId", repositories.categories, params.categoryId);
+      assignCategory("categoryId", repositories.categories, params.categoryId);
       assignDate("date", params.date);
       assignString("description", params.description);
       assignString("observation", params.observation);
 
       const value = assignNumber("value", params.value);
+      if (value === 0) errors.push("The value must be different from zero.");
+
+      if (update) {
+        if (value !== undefined) {
+          const current = oldData ?? repositories.recurrentTransactions.getLocalById(String((params as { id?: unknown }).id));
+          if (!current) errors.push("The recurrent transaction to update was not found.");
+          else data.value = toStoredValue(value, current.recurrentMetadata?.isCreditCard ?? false);
+        }
+        return toResult();
+      }
+
       const account = assignId(null, repositories.accounts, params.accountId);
       const card = assignId(null, repositories.creditCards, params.cardId);
       const day = assignNumber(null, params.recurrencyDay, 1, 31);
 
-      let metadata: RecurrentTransactionMetadata;
-      if(day && value) {
-        if (card && !account) {
-          metadata = {
-            isCreditCard: true,
-            cardId: card.id,
-            recurrentId: crypto.randomUUID(),
-            recurrentType: "monthly",
-            recurrentDay: day,
-          };
-          data.value = value * -1;
-        } else if (account && !card) {
-          metadata = {
-            isCreditCard: false,
-            accountId: account.id,
-            recurrentId: crypto.randomUUID(),
-            recurrentType: "monthly",
-            recurrentDay: day,
-          };
-        } else {
-          return { success: false, errors: "Only accountId or cardId must be provided." };
-        }
+      if (!params.accountId === !params.cardId) errors.push("Only accountId or cardId must be provided.");
+      if (errors.length > 0 || value === undefined || day === undefined || !(account || card)) {
+        if (errors.length === 0) errors.push("The value and recurrencyDay fields are required.");
+        return toResult();
       }
 
+      const recurrentMetadata: RecurrentTransactionMetadata = {
+        recurrentId: crypto.randomUUID(),
+        recurrentType: "monthly",
+        recurrentDay: day,
+        ...(card ? { isCreditCard: true, cardId: card.id } : { isCreditCard: false, accountId: account!.id }),
+      };
+      data.value = toStoredValue(value, recurrentMetadata.isCreditCard);
+
       return toResult(() => ({
-        recurrentMetadata: metadata,
-      }))
+        type: getRegistryTypeFromRecurrentMetadata(recurrentMetadata),
+        recurrentMetadata,
+      }));
     },
   };
 }

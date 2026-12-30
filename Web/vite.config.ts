@@ -8,11 +8,14 @@ import { alias } from './configs/aliases';
 import { viteStaticCopy } from 'vite-plugin-static-copy';
 import { VitePWA } from 'vite-plugin-pwa';
 import manifest from './assets/manifest.json';
+import { EMBEDDING_FILES_CACHE, EMBEDDING_FILES_COUNT, EMBEDDING_FILES_DIR } from './src/features/semantic-search/models/offlineFiles';
 // import Checker from 'vite-plugin-checker'
 
 const rootDir = dirname(fileURLToPath(import.meta.url));
 const siteResourcesDir = resolve(rootDir, '../Site/resources');
 const assetsDir = resolve(rootDir, './assets');
+/** Only used online, by people with their own key: not worth precaching for everyone. */
+const ANTHROPIC_FILES_DIR = 'assets/anthropic';
 
 function hasGitBinary(): boolean {
   try { execSync('git --version', { stdio: 'ignore' }); return true; } catch { return false; }
@@ -45,7 +48,21 @@ export default defineConfig({
         globPatterns: ['**/*.{js,css,html,ico,png,svg,json,webp,woff,woff2}'],
         cleanupOutdatedCaches: true,
         navigateFallback: 'index.html',
+        // Firebase answers these paths on this same domain, including the sign-in popup.
+        navigateFallbackDenylist: [/^\/__\//, /^\/emulator\//],
         maximumFileSizeToCacheInBytes: 10 * 1024 * 1024, // Example: increase to 10 MiB
+        globIgnores: [`${ANTHROPIC_FILES_DIR}/**`, `${EMBEDDING_FILES_DIR}/**`],
+        // So that the search by meaning still opens offline. The names have hashes, and the
+        // limit of entries removes the files of the previous version.
+        runtimeCaching: [{
+          urlPattern: new RegExp(`/${EMBEDDING_FILES_DIR}/`),
+          handler: 'CacheFirst',
+          options: {
+            cacheName: EMBEDDING_FILES_CACHE,
+            expiration: { maxEntries: EMBEDDING_FILES_COUNT },
+            cacheableResponse: { statuses: [200] },
+          },
+        }],
       },
       devOptions: {
         enabled: true
@@ -58,6 +75,23 @@ export default defineConfig({
       ],
     }),
   ],
+  build: {
+    rollupOptions: {
+      output: {
+        chunkFileNames: ({ moduleIds }) => moduleIds.some((id) => id.includes('/node_modules/@anthropic-ai/'))
+          ? `${ANTHROPIC_FILES_DIR}/[name]-[hash].js`
+          : 'assets/[name]-[hash].js',
+      },
+    },
+  },
+  worker: {
+    rollupOptions: {
+      output: {
+        entryFileNames: `${EMBEDDING_FILES_DIR}/[name]-[hash].js`,
+        assetFileNames: `${EMBEDDING_FILES_DIR}/[name]-[hash][extname]`,
+      },
+    },
+  },
   server: {
     open: false,
     port: 3000,

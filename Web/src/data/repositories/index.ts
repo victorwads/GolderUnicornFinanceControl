@@ -17,16 +17,32 @@ import GroceriesRepository from './GroceriesRepository';
 import ResourcesUseRepository from './ResourcesUseRepository';
 import CreditcardsRepository from "./CreditcardsRepository";
 import RepositoryWithCrypt from "./RepositoryWithCrypt";
+import { checkLocalCache, endSession } from "./userDocument";
 import CryptoPassRepository from "./CryptoPassRepository";
 import AiCallsRepository from "./AiCallsRepository";
 import RecurrentTransactionsRepository from "./RecurrentRegistryRepository";
+import BalanceCacheRepository from "./BalanceCacheRepository";
+import SemanticVectorsRepository from "./SemanticVectorsRepository";
+export type { StoredVector } from './SemanticVectorsRepository';
 export { default as AiCallsRepository } from './AiCallsRepository';
 export { default as CryptoPassRepository } from './CryptoPassRepository';
 export { default as RepositoryWithCrypt } from './RepositoryWithCrypt';
 export { default as BaseRepository } from './BaseRepository';
+export type { WriteState } from './BaseRepository';
+export type { DateRange, LoadResult, WalkOptions, WalkVisitor } from './PeriodRepository';
+export type { FinancialMonthConfig } from './financialMonth';
+export { readLocalFinancialMonth } from './financialMonth';
+export { addWriteRejectionListener } from './writeRejections';
+export type { WriteRejection } from './writeRejections';
 
 export class Repositories {
+  /** Derived data. Private and read by a getter, so that no loop over the collections of data finds it. */
+  readonly #balanceCache: BalanceCacheRepository;
+  readonly #semanticVectors: SemanticVectorsRepository;
+
   constructor(
+    balanceCache: BalanceCacheRepository,
+    semanticVectors: SemanticVectorsRepository,
     public readonly user: UserRepository,
     public readonly banks: BanksRepository,
     public readonly categories: CategoriesRepository,
@@ -40,10 +56,22 @@ export class Repositories {
     public readonly groceries: GroceriesRepository,
     public readonly resourcesUse: ResourcesUseRepository,
     public readonly aiCalls: AiCallsRepository,
-  ) {}
+  ) {
+    this.#balanceCache = balanceCache;
+    this.#semanticVectors = semanticVectors;
+  }
+
+  public get balanceCache(): BalanceCacheRepository {
+    return this.#balanceCache;
+  }
+
+  public get semanticVectors(): SemanticVectorsRepository {
+    return this.#semanticVectors;
+  }
 }
 
-export type RepoName = keyof Repositories;
+/** The collections of data. */
+export type RepoName = Exclude<keyof Repositories, "balanceCache" | "semanticVectors">;
 export type InitedRepositories = {
   [K in RepoName]: Promise<Repositories[K]>
 }
@@ -63,30 +91,37 @@ export const getCurrentRepositoryUserId = (): string | null => {
 export async function resetRepositories(uid: string, secretHash?: Hash | null): Promise<Repositories> {
   if (repositorieInstances?.uid === uid) return repositorieInstances.instances;
 
+  const cacheChecked = checkLocalCache(uid);
+  const encryptor = new Encryptor(CryptoPassRepository.ENCRYPTION_VERSION);
+  const balanceCache = new BalanceCacheRepository(uid, encryptor);
   const instances = new Repositories(
-    new UserRepository(),
+    balanceCache,
+    new SemanticVectorsRepository(uid),
+    new UserRepository(balanceCache),
     new BanksRepository(),
     new CategoriesRepository(),
-    new AccountsRepository(),
-    new AccountsTransactionsRepository(),
+    new AccountsRepository(balanceCache),
+    new AccountsTransactionsRepository(balanceCache),
     new RecurrentTransactionsRepository(),
     new CreditcardsRepository(),
-    new CreditCardsTransactionsRepository(),
-    new CreditCardInvoicesRepository(),
+    new CreditCardsTransactionsRepository(balanceCache),
+    new CreditCardInvoicesRepository(balanceCache),
     new GroceriesProductsRepository(),
     new GroceriesRepository(),
     new ResourcesUseRepository(),
     new AiCallsRepository(),
   )
-
-  const encryptor = new Encryptor(CryptoPassRepository.ENCRYPTION_VERSION);
+  repositorieInstances?.instances.balanceCache.stop();
+  repositorieInstances?.instances.semanticVectors.close();
   repositorieInstances = { uid, instances, encryptor };
 
+  // Documents older than the password use a key made from the uid (version `true`).
+  // It is always loaded, so an interrupted migration can still read them.
+  await encryptor.initWithPass(uid, true);
   if(secretHash)
     await encryptor.initWithHash(secretHash);
-  else
-    await encryptor.initWithPass(uid, true);
 
+  await cacheChecked;
   resetWaiter.done();
 
   const toWait = Object.entries(instances).map(([, repo]) => {
@@ -96,6 +131,7 @@ export async function resetRepositories(uid: string, secretHash?: Hash | null): 
   });
   
   await Promise.all(toWait);
+  balanceCache.start();
 
   return instances;
 }
@@ -107,6 +143,10 @@ export function getEncryptor(): Encryptor {
 
 export function clearRepositories(): void {
   resetWaiter.reset();
+  endSession();
+  repositorieInstances?.instances.balanceCache.stop();
+  repositorieInstances?.instances.semanticVectors.close();
+  Object.values(repositorieInstances?.instances ?? {}).forEach((repo: Repositories[RepoName]) => repo.close());
   repositorieInstances = null;
 }
 
@@ -135,6 +175,13 @@ export async function waitUntilReady(...names: RepoName[]): Promise<void> {
   if (toWait.length === 0) return;
 
   await Promise.all(toWait.map(name => repos[name].waitUntilReady()));
+}
+
+/** As waitUntilReady(), with what is on this device while the server is read. */
+export async function waitUntilLocal(...names: RepoName[]): Promise<void> {
+  await resetWaiter.wait();
+  const repos = getRepositories();
+  await Promise.all(names.map(name => repos[name].waitUntilLocal()));
 }
 
 export function isAllReady(...names: RepoName[]): boolean {

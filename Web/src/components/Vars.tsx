@@ -74,8 +74,9 @@ export function VarsProvider({ children }: { children: ReactNode }) {
   useEffect(() => {
     VarsChannel.publish('change')
     return VarsChannel.subscribe((type, payload) => {
-      if (payload.theme) setThemeState(payload.theme);
-      if (payload.density) setDensityState(payload.density);
+      // A tab announces itself on startup without a payload.
+      if (payload?.theme) setThemeState(payload.theme);
+      if (payload?.density) setDensityState(payload.density);
     })
   }, []);
 

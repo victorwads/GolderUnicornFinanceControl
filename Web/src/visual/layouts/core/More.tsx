@@ -16,7 +16,7 @@ export default function More({ model }: MoreProps) {
   function resolveSectionTitle(section: MoreViewModel["sections"][number]) {
     const routes = section.items.map((item) => item.route);
 
-    if (routes.some((route) => ["/accounts", "/creditcards", "/categories", "/recurrents"].includes(route))) {
+    if (routes.some((route) => ["/accounts", "/creditcards", "/categories", "/recurrents", "/spending"].includes(route))) {
       return LocalLang.financeSection;
     }
 
@@ -41,6 +41,8 @@ export default function More({ model }: MoreProps) {
         return LocalLang.categories;
       case "/recurrents":
         return LocalLang.recurrents;
+      case "/spending":
+        return Lang.spending.title;
       case "/assistant":
         return LocalLang.assistantHistory;
       case "/connected-accounts":

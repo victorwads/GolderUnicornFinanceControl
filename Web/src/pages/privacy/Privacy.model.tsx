@@ -27,7 +27,11 @@ export function usePrivacyModel(): PrivacyViewModel {
   const runImport = async (files: File[]) => {
     setProgressType("import");
     setLastImportResult(null);
-    const result = await importUserData(files, setProgress);
+    const result = await importUserData(files, setProgress, {
+      requestPassword: (fileName, retry) => window.prompt(
+        `${retry ? "Senha incorreta. " : ""}Digite a senha do backup "${fileName}":`,
+      ),
+    });
     setLastImportResult(result);
 
     if (result.failedFiles.length > 0) {

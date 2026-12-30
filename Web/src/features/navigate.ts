@@ -27,6 +27,9 @@ const routes = {
         const queryString = params.toString();
         return `/timeline/import${queryString ? `?${queryString}` : ''}`;
     },
+    timelineUncategorized: (search: string = ""): string => {
+        return `/timeline/uncategorized${search}`;
+    },
     timelineDebit: (id: string, search: string = ""): string => {
         return `/timeline/entry/account/${id}${search}`;
     },

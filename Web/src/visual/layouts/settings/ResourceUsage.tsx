@@ -1,5 +1,6 @@
 import { ArrowLeft } from "lucide-react";
 import { Button } from "@components/ui/button";
+import { formatAiCost } from "@lib/formatAiCost";
 import { Card } from "@components/ui/card";
 import { Progress } from "@components/ui/progress";
 import { Badge } from "@components/ui/badge";
@@ -48,13 +49,13 @@ export default function ResourceUsage({ model }: ResourceUsageProps) {
               <div className="flex items-center justify-between">
                 <h3 className="text-sm font-semibold text-foreground">{LocalLang.monthlyAiUsage}</h3>
                 <span className="text-sm font-medium text-foreground">
-                  {formatCurrencyBRL(monthlyUsage.currentCostBRL)} / {formatCurrencyBRL(monthlyUsage.limitBRL)}
+                  {formatAiCost(monthlyUsage.currentCostBRL)} / {formatAiCost(monthlyUsage.limitBRL)}
                 </span>
               </div>
               <Progress value={monthlyUsage.progressPercent} className="h-2" />
               {monthlyUsage.exceededAmountBRL !== null && (
                 <p className="text-xs font-medium text-destructive">
-                  {LocalLang.exceededBy(formatCurrencyBRL(monthlyUsage.exceededAmountBRL))}
+                  {LocalLang.exceededBy(formatAiCost(monthlyUsage.exceededAmountBRL))}
                 </p>
               )}
             </div>
@@ -123,6 +124,10 @@ export default function ResourceUsage({ model }: ResourceUsageProps) {
                           <p className="text-lg font-bold text-foreground">{formatNumber(model.tokensIn)}</p>
                         </div>
                       )}
+                      <div>
+                        <p className="text-xs text-muted-foreground">{LocalLang.tokensCachedIn}</p>
+                        <p className="text-lg font-bold text-foreground">{formatNumber(model.tokensCachedIn ?? 0)}</p>
+                      </div>
                       {model.tokensOut !== null && (
                         <div>
                           <p className="text-xs text-muted-foreground">{LocalLang.tokensOut}</p>
@@ -145,6 +150,7 @@ export default function ResourceUsage({ model }: ResourceUsageProps) {
                 <div className="space-y-1">
                   <p className="text-xs text-muted-foreground">{LocalLang.totalInputTokens}</p>
                   <p className="text-xl font-bold text-foreground">{formatNumber(summary.tokensIn)}</p>
+                  <p className="text-xs text-muted-foreground">{LocalLang.tokensCachedIn}: {formatNumber(summary.tokensCachedIn ?? 0)}</p>
                 </div>
                 <div className="space-y-1">
                   <p className="text-xs text-muted-foreground">{LocalLang.totalOutputTokens}</p>
@@ -152,7 +158,7 @@ export default function ResourceUsage({ model }: ResourceUsageProps) {
                 </div>
                 <div className="space-y-1">
                   <p className="text-xs text-muted-foreground">{LocalLang.estimatedCost}</p>
-                  <p className="text-xl font-bold text-primary">{formatCurrencyBRL(summary.estimatedCostBRL)}</p>
+                  <p className="text-xl font-bold text-primary">{formatAiCost(summary.estimatedCostBRL)}</p>
                 </div>
               </div>
             </Card>
@@ -180,6 +186,7 @@ export interface AIModel {
   name: string;
   requests: number | null;
   tokensIn: number | null;
+  tokensCachedIn?: number | null;
   tokensOut: number | null;
 }
 
@@ -200,6 +207,7 @@ export interface MonthlyUsageSummary {
 export interface ResourceUsageSummary {
   totalRequests: number;
   tokensIn: number;
+  tokensCachedIn?: number | null;
   tokensOut: number;
   estimatedCostBRL: number;
 }
@@ -214,14 +222,4 @@ export interface ResourceUsageViewModel {
 
 function formatNumber(value: number): string {
   return value.toLocaleString(CurrentLangInfo.short);
-}
-
-function formatCurrencyBRL(value: number): string {
-  if (!Number.isFinite(value)) return "R$\u00a00,00";
-  return value.toLocaleString(CurrentLangInfo.short, {
-    style: "currency",
-    currency: "BRL",
-    minimumFractionDigits: value > 1 ? 2 : 4,
-    maximumFractionDigits: 4,
-  });
 }

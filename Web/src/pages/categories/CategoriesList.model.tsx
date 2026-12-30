@@ -2,8 +2,9 @@ import { useEffect, useState } from "react";
 import { useNavigate, useParams } from "react-router-dom";
 import { type LucideIcon } from "lucide-react";
 
-import getRepositories, { waitUntilReady } from "@repositories";
-import { Category as CategoryModel, RootCategory } from "@models";
+import getRepositories, { waitUntilLocal } from "@repositories";
+import { Category as CategoryModel, INTERNAL_CATEGORY_IDS, RootCategory } from "@models";
+import { useCollectionStatus } from "@pages/core/useCollectionStatus";
 import Icon, { getIconByCaseInsensitiveName } from "@components/Icons";
 import {
   Category,
@@ -35,6 +36,7 @@ function toVisualCategory(category: CategoryModel): Category {
     icon: makeCategoryIcon(iconName),
     color,
     parentId: category.parentId,
+    isInternal: INTERNAL_CATEGORY_IDS.includes(category.id),
   };
 }
 
@@ -58,7 +60,11 @@ function toVisualCategories(): CategoryTreeNode[] {
 export function useCategoriesListModel(): CategoriesListViewModel {
   const router = useNavigate();
   const { id } = useParams<{ id?: string }>();
-  const [categories, setCategories] = useState<CategoryTreeNode[]>([]);
+  /** Null until they are read. */
+  const [stored, setCategories] = useState<CategoryTreeNode[] | null>(null);
+  const categories = stored ?? [];
+  const collection = useCollectionStatus("categories");
+  const status = collection === "known" && !stored ? "loading" : collection;
 
   useEffect(() => {
     let active = true;
@@ -70,7 +76,7 @@ export function useCategoriesListModel(): CategoriesListViewModel {
     };
 
     const load = async () => {
-      await waitUntilReady("categories");
+      await waitUntilLocal("categories");
       if (!active) return;
 
       sync();
@@ -113,6 +119,7 @@ export function useCategoriesListModel(): CategoriesListViewModel {
 
   return {
     navigate,
+    status,
     categories,
     selectedCategoryId: id,
   };

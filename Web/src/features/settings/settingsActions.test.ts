@@ -1,25 +1,13 @@
-import { beforeAll, describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 
-let parseImportPayload: typeof import("./settingsActions").parseImportPayload;
-let isEncryptedImport: typeof import("./settingsActions").isEncryptedImport;
-let isProtectedUserDataRepo: typeof import("./settingsActions").isProtectedUserDataRepo;
+// The functions tested here are pure. Without these mocks the module loads almost the whole app,
+// which takes too long when the machine is busy.
+vi.mock("@configs", () => ({ getCurrentUser: () => null }));
+vi.mock("@repositories", () => ({ default: vi.fn(), RepositoryWithCrypt: class {} }));
+vi.mock("@utils/clearSession", () => ({ clearSession: vi.fn() }));
+vi.mock("@componentsDeprecated/voice/AIMicrophoneOnboarding.model", () => ({ clearAIMicrophoneOnboardingFlags: vi.fn() }));
 
-beforeAll(async () => {
-  Object.defineProperty(globalThis, "localStorage", {
-    configurable: true,
-    value: {
-      getItem: () => null,
-      setItem: () => undefined,
-      removeItem: () => undefined,
-      clear: () => undefined,
-    },
-  });
-
-  const settingsActions = await import("./settingsActions");
-  parseImportPayload = settingsActions.parseImportPayload;
-  isEncryptedImport = settingsActions.isEncryptedImport;
-  isProtectedUserDataRepo = settingsActions.isProtectedUserDataRepo;
-});
+import { isEncryptedImport, isProtectedUserDataRepo, parseImportPayload } from "./settingsActions";
 
 describe("settingsActions import payload", () => {
   const repoNames = ["accounts", "user", "resourcesUse"] as never[];

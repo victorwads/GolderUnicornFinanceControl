@@ -3,7 +3,10 @@ import { useForm } from "react-hook-form";
 import { useNavigate, useParams } from "react-router-dom";
 
 import { SelectListOption } from "@components/ui/select-list";
-import { CreditCard } from "@models";
+import { useDeleteRecord } from "@features/record-deletion";
+import { buildAccountOptions } from "@pages/accounts/accountOptions";
+import { CreditCard, getInvoiceDates, suggestInvoice } from "@models";
+import { useFormSubmit } from "@pages/transactions/useFormSubmit";
 import getRepositories, { waitUntilReady } from "@repositories";
 import {
   CreateCreditCardRoute,
@@ -11,6 +14,7 @@ import {
   CreditCardViewModel,
   ToPreviousRoute,
 } from "@layouts/credit-cards/CreateCreditCard";
+import { isCardDay } from "./cardDays";
 
 function buildBrandOptions(): SelectListOption[] {
   return [
@@ -21,19 +25,6 @@ function buildBrandOptions(): SelectListOption[] {
     { label: "Hipercard", value: "Hipercard", iconUrl: "hipercard.png" },
     { label: "Diners Club", value: "Diners Club", iconUrl: "diners.png" },
   ];
-}
-
-function buildAccountOptions(): SelectListOption[] {
-  return getRepositories()
-    .accounts
-    .getCacheWithBank(false)
-    .map((account) => ({
-      label: account.name,
-      value: account.id,
-      iconUrl: account.bank.logoUrl,
-      backgroundColor: account.color,
-    }))
-    .sort((left, right) => left.label.localeCompare(right.label));
 }
 
 export function useCreateCreditCardModel(): CreditCardViewModel {
@@ -51,6 +42,7 @@ export function useCreateCreditCardModel(): CreditCardViewModel {
       account: "",
       closingDay: 1,
       dueDay: 10,
+      archived: false,
     },
   });
 
@@ -61,9 +53,8 @@ export function useCreateCreditCardModel(): CreditCardViewModel {
       await waitUntilReady("accounts", "banks", "creditCards");
       if (!active) return;
 
-      setAccounts(buildAccountOptions());
-
       const creditCard = id ? getRepositories().creditCards.getLocalById(id) : undefined;
+      setAccounts(buildAccountOptions([creditCard?.accountId]).sort((left, right) => left.label.localeCompare(right.label)));
       if (!creditCard) return;
 
       reset({
@@ -73,6 +64,7 @@ export function useCreateCreditCardModel(): CreditCardViewModel {
         account: creditCard.accountId,
         closingDay: creditCard.closingDay,
         dueDay: creditCard.dueDay,
+        archived: !!creditCard.archived,
       });
     };
 
@@ -83,13 +75,31 @@ export function useCreateCreditCardModel(): CreditCardViewModel {
     };
   }, [id, reset]);
 
-  async function onSubmit(data: CreditCardForm) {
+  const closingDay = watch("closingDay");
+  const dueDay = watch("dueDay");
+  // A card saved before with a wrong day opens as it is, with the problem on the screen
+  const dayErrors = { closingDay: !isCardDay(closingDay), dueDay: !isCardDay(dueDay) };
+  const invoiceExample = (() => {
+    if (dayErrors.closingDay || dayErrors.dueDay) return undefined;
+    const card = { closingDay, dueDay };
+    const invoice = suggestInvoice(card, new Date());
+    return { ...invoice, ...getInvoiceDates(card, invoice) };
+  })();
+
+  const deletion = useDeleteRecord("creditCard", id, () => router("/creditcards"));
+
+  const onSubmit = useFormSubmit(async (data: CreditCardForm) => {
     if (!data.name.trim() || !data.account || !data.brand) {
       window.alert(Lang.commons.fillAllFields);
-      return;
+      return false;
     }
 
+    if (!isCardDay(data.closingDay) || !isCardDay(data.dueDay)) return false;
+
     const current = id ? getRepositories().creditCards.getLocalById(id) : undefined;
+    // Saving over a deleted card would bring it back
+    if (id && (!current || current._deletedAt)) return false;
+
     const nextCard = new CreditCard(
       current?.id || "",
       data.name.trim(),
@@ -98,13 +108,13 @@ export function useCreateCreditCardModel(): CreditCardViewModel {
       data.account,
       data.closingDay,
       data.dueDay,
-      current?.archived ?? false,
+      data.archived ?? current?.archived ?? false,
       current?.importInfo,
     );
 
     await getRepositories().creditCards.set(nextCard);
     router("/creditcards");
-  }
+  });
 
   function navigate(route: CreateCreditCardRoute) {
     switch (true) {
@@ -128,5 +138,8 @@ export function useCreateCreditCardModel(): CreditCardViewModel {
     onSubmit,
     brands,
     accounts,
+    deletion,
+    dayErrors,
+    invoiceExample,
   };
 }

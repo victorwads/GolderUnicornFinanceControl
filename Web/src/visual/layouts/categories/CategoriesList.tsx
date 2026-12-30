@@ -1,12 +1,14 @@
 import { useEffect, useState } from "react";
 import { Button } from "@components/ui/button";
 import { Card } from "@components/ui/card";
+import { CollectionStatus, describeCollection, MissingCollectionNotice } from "@components/CollectionStatus";
 import { ArrowLeft, Plus, PencilLine, ChevronDown, ChevronRight, LucideIcon } from "lucide-react";
 import { cn } from "@lib/utils";
 
 export default function CategoriesList({
   model: {
     navigate,
+    status,
     categories,
     selectedCategoryId,
   },
@@ -52,7 +54,7 @@ export default function CategoriesList({
             </Button>
             <div>
               <h1 className="text-2xl font-bold text-foreground">{Lang.categories.title}</h1>
-              <p className="text-sm text-muted-foreground">{Lang.categories.rootCategoriesCount(categories.length)}</p>
+              <p className="text-sm text-muted-foreground">{describeCollection(status, Lang.categories.rootCategoriesCount(categories.length))}</p>
             </div>
           </div>
           <Button
@@ -65,6 +67,7 @@ export default function CategoriesList({
       </header>
 
       <div className="p-4 space-y-4 animate-fade-in">
+        <MissingCollectionNotice status={status} />
         {categories.map((category) => {
           const RootIcon = category.icon;
           const isRootSelected = selectedCategoryId === category.id;
@@ -78,34 +81,28 @@ export default function CategoriesList({
                 isRootSelected ? "border-primary/50 ring-1 ring-primary/20" : ""
               )}
             >
+              {/* The click on the whole row is a shortcut; the keyboard uses the arrow button */}
               <div
                 className="cursor-pointer border-b border-border/50 p-4"
                 onClick={() => category.children.length > 0 && toggleCategory(category.id)}
-                role={category.children.length > 0 ? "button" : undefined}
-                tabIndex={category.children.length > 0 ? 0 : undefined}
-                onKeyDown={(event) => {
-                  if (category.children.length === 0) return;
-                  if (event.key !== "Enter" && event.key !== " ") return;
-                  event.preventDefault();
-                  toggleCategory(category.id);
-                }}
               >
-                <div className="flex items-start gap-3">
+                {/* The buttons go below the name when both do not fit */}
+                <div className="flex flex-wrap items-start gap-3">
                   <div
                     className="mt-0.5 flex h-12 w-12 shrink-0 items-center justify-center rounded-2xl"
                     style={{ backgroundColor: `${category.color}20` }}
                   >
                     <RootIcon className="h-6 w-6" style={{ color: category.color }} />
                   </div>
-                  <div className="min-w-0 flex-1">
-                    <p className="text-base font-semibold text-foreground">{category.name}</p>
+                  <div className="min-w-[9rem] flex-1">
+                    <p className="break-words text-base font-semibold text-foreground">{category.name}</p>
                     <p className="mt-1 text-sm text-muted-foreground">
                       {category.children.length === 0
                         ? Lang.categories.noSubcategories
                         : Lang.categories.subcategoriesCount(category.children.length)}
                     </p>
                   </div>
-                  <div className="flex shrink-0 items-center gap-2">
+                  <div className="ml-auto flex shrink-0 items-center gap-2">
                     <Button
                       variant={isRootSelected ? "default" : "outline"}
                       size="sm"
@@ -118,25 +115,35 @@ export default function CategoriesList({
                       <PencilLine className="mr-2 h-4 w-4" />
                       {Lang.commons.edit}
                     </Button>
-                    <Button
-                      variant="secondary"
-                      size="sm"
-                      className="shrink-0"
-                      onClick={(event) => {
-                        event.stopPropagation();
-                        navigate(new ToCreateCategoryRoute(category.id));
-                      }}
-                    >
-                      <Plus className="mr-1 h-4 w-4" />
-                      {Lang.commons.add}
-                    </Button>
+                    {!category.isInternal && (
+                      <Button
+                        variant="secondary"
+                        size="sm"
+                        className="shrink-0"
+                        onClick={(event) => {
+                          event.stopPropagation();
+                          navigate(new ToCreateCategoryRoute(category.id));
+                        }}
+                      >
+                        <Plus className="mr-1 h-4 w-4" />
+                        {Lang.commons.add}
+                      </Button>
+                    )}
                     {category.children.length > 0 && (
-                      <span
-                        className="flex h-8 w-8 items-center justify-center text-muted-foreground"
-                        aria-label={isCollapsed ? `${Lang.commons.add} ${Lang.categories.title}` : `${Lang.commons.clear} ${Lang.categories.title}`}
+                      <Button
+                        type="button"
+                        variant="ghost"
+                        size="icon"
+                        className="h-8 w-8 text-muted-foreground"
+                        aria-expanded={!isCollapsed}
+                        aria-label={(isCollapsed ? Lang.categoryTree.expand : Lang.categoryTree.collapse)(category.name)}
+                        onClick={(event) => {
+                          event.stopPropagation();
+                          toggleCategory(category.id);
+                        }}
                       >
                         {isCollapsed ? <ChevronRight className="h-4 w-4" /> : <ChevronDown className="h-4 w-4" />}
-                      </span>
+                      </Button>
                     )}
                   </div>
                 </div>
@@ -190,6 +197,8 @@ export interface Category {
   icon: LucideIcon;
   color: string;
   parentId?: string;
+  /** A category of the app, which takes no subcategories. */
+  isInternal?: boolean;
 }
 
 export interface CategoryTreeNode extends Category {
@@ -198,6 +207,7 @@ export interface CategoryTreeNode extends Category {
 
 export interface CategoriesListViewModel {
   navigate: (route: CategoriesRoute) => void;
+  status: CollectionStatus;
   categories: CategoryTreeNode[];
   selectedCategoryId?: string;
 }

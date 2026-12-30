@@ -72,7 +72,32 @@ const en: SettingsModuleTranslation = {
         name: "Click to start / Click to stop",
         description: "Click once to start and click again to finish",
       },
-    }
+    },
+    semanticSearch: {
+      title: "Search by meaning",
+      description: "The assistant finds similar records even with other words, such as \"electricity bill\" for \"ENEL\". Everything happens on this device: your texts are not sent anywhere.",
+      offer: (megabytes) => `It needs a one-time download of ${megabytes} MB. Prefer Wi-Fi.`,
+      alreadyDownloaded: "The model is already on this device.",
+      terms: "By continuing, you accept the terms of the model:",
+      accept: (megabytes) => `Download ${megabytes} MB and turn on`,
+      turnOn: "Turn on",
+      idle: "On. The model opens when you use the assistant search.",
+      loading: (percent) => `Preparing the model: ${percent}%`,
+      unencrypted: "Experimental feature: the vectors are kept on this device without encryption and reveal the meaning of your entries.",
+      reading: "Reading your records…",
+      indexing: (done, total) => `Preparing your records: ${done} of ${total}`,
+      paused: (done, total) => `Paused at ${done} of ${total} records.`,
+      ready: (total) => `Ready: ${total} records.`,
+      partial: "Part of your history is not on this device and is left out of this search.",
+      failed: "The model could not be opened. Search still works by words.",
+      incompatible: "This device is not compatible with search by meaning. Use a computer with a compatible browser.",
+      gpuLost: "The graphics card stopped responding. Until you open the app again, search uses only words.",
+      retry: "Try again",
+      pause: "Pause",
+      resume: "Continue",
+      remove: "Turn off and delete",
+      removeConfirm: "Delete the model and everything prepared for the search from this device? Your records do not change.",
+    },
   }
 };
 

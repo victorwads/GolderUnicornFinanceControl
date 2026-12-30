@@ -1,7 +1,5 @@
-import { OpenAI } from "openai";
 import {
   ChatCompletionAssistantMessageParam,
-  ChatCompletionFunctionTool,
   ChatCompletionMessage,
   ChatCompletionMessageFunctionToolCall,
   ChatCompletionMessageParam,
@@ -14,7 +12,8 @@ import getRepositories, { Repositories } from "@repositories";
 import { AiCallContext, type AiModel, type AIHistoryMessage, type AIMessageProcessing } from "@models";
 import { addResourceUse } from "@resourceUse";
 
-import { clearOpenRouterSessionCache, createOpenAIClient } from "./createOpenAIClient";
+import { AiProviderError, type AssistantHistoryMessage, type AssistantProvider } from "./models/aiProvider";
+import { getActiveProvider } from "./services/activeProvider";
 import { AssistantTools } from "./tools/AssistantToolsDefinition";
 import type {
   AssistantRunResult,
@@ -26,11 +25,14 @@ import {
   ensureMonthlyLimit,
   MONTHLY_LIMIT_REACHED_MESSAGE,
 } from "./costControl";
-import { Result } from "src/data/models/metadata";
+import type { Result } from "@models";
 import { AppNavigationTool } from "./tools/routesDefinition";
 import AssistantGeneralPrompt from "./AssistantGeneral.prompt";
 import AssistantOnboardingPrompt from "./AssistantOnboarding.prompt";
 import { ToUserTool } from "./tools/AssistantToolsBase";
+import { getAssistantMessages } from "./assistantMessages";
+import { isExplicitAcceptance, needsConfirmation } from "./confirmation";
+import { describeCurrentDateTime } from "./utils/dateHelpers";
 import { createLogger } from "@utils/logger";
 
 const logger = createLogger("assistant");
@@ -54,7 +56,9 @@ export function setAssistantModel(model: AiModel) {
 }
 
 export type ToolEventListener = (event: AssistantToolCallLog, context: AiCallContext) => void;
-export type AskAnditionalInfoCallback = (message: string) => Promise<string>;
+/** "confirm" questions are written by the app, so the UI must show the message itself. */
+export type QuestionKind = "ask" | "confirm";
+export type AskAnditionalInfoCallback = (message: string, kind: QuestionKind) => Promise<string>;
 export type OnboardingModeListener = (isOnboarding: boolean) => void;
 
 type PendingToolCall = {
@@ -62,12 +66,36 @@ type PendingToolCall = {
   name: string;
 };
 
+/** Model calls in a row without hearing from the user. Longer than any legitimate request seen so far. */
+export const MAX_STEPS_WITHOUT_USER = 25;
+/** The same call failing this many times will not start working. */
+const MAX_REPEATED_FAILURES = 3;
+
+type RecordedUsage = { model: string; input?: number; cachedInput?: number | null; output?: number };
+
+type Session = {
+  context: AiCallContext;
+  cancelled: boolean;
+  /** Resolves to null when the user leaves the conversation. */
+  whenCancelled: Promise<null>;
+  cancel: () => void;
+  abort: AbortController;
+  steps: number;
+  failures: Map<string, number>;
+};
+
 export default class AssistantController {
-  private openai: OpenAI | null = null;
  
   private readonly toolRegistry: AssistantTools = new AssistantTools(
     this.repositories,
   );
+
+  /** The conversation on screen. It stays here between messages until it is finished or replaced. */
+  private session: Session | null = null;
+  /** Conversations the user left: they may still save, but no longer change the screen. */
+  private detached = new WeakSet<AiCallContext>();
+  private pendingNotices: string[] = [];
+  private ready: Promise<void>;
 
   constructor(
     public onAskAnditionalInfo?: AskAnditionalInfoCallback,
@@ -77,11 +105,82 @@ export default class AssistantController {
     public onOnboardingModeChanged?: OnboardingModeListener,
     public model: string = getAssistantModel(),
     private readonly repositories: Repositories = getRepositories(),
+    private readonly getProvider: () => AssistantProvider = getActiveProvider,
   ) {
 
-    this.repositories.user.getUserData().then(user => {
-      this.setPrompt(!user.onboardingDone)
-    })
+    this.toolRegistry.onWriteRejected = () => this.reportWriteRejected();
+    this.ready = this.repositories.user.getUserData()
+      .then(user => this.setPrompt(!user.onboardingDone))
+      .catch(error => logger.error("loadUserData:error", { error }));
+  }
+
+  /** Stops the conversation on screen. Actions waiting for a confirmation are not executed. */
+  cancelSession() {
+    const { session } = this;
+    if (!session) return;
+
+    this.session = null;
+    this.detached.add(session.context);
+    session.cancel();
+  }
+
+  startNewConversation() {
+    pendingContext.context = null;
+    this.cancelSession();
+  }
+
+  openConversation(context: AiCallContext) {
+    this.cancelSession();
+    this.detached.delete(context);
+    setPendingAiContext(context);
+  }
+
+  private createSession(context: AiCallContext): Session {
+    let resolveCancelled: (value: null) => void = () => {};
+    const abort = new AbortController();
+    const session: Session = {
+      context,
+      cancelled: false,
+      whenCancelled: new Promise<null>((resolve) => { resolveCancelled = resolve; }),
+      cancel: () => {
+        session.cancelled = true;
+        abort.abort();
+        resolveCancelled(null);
+      },
+      abort,
+      steps: 0,
+      failures: new Map(),
+    };
+    return session;
+  }
+
+  private notifyContext(context: AiCallContext) {
+    if (this.detached?.has(context)) return;
+    this.onContextChanged?.(context);
+  }
+
+  private notifyToolCall(event: AssistantToolCallLog, context: AiCallContext) {
+    if (this.detached?.has(context)) return;
+    this.onToolCalled?.(event, context);
+  }
+
+  /** Shows a message from the app itself. Only valid when no tool call is waiting for its result. */
+  private say(context: AiCallContext, content: string, usage?: RecordedUsage) {
+    context.history.push(this.enrichHistoryMessage({ role: "assistant", content }, usage?.model || context.model || this.model, usage));
+    this.notifyContext(context);
+  }
+
+  private reportWriteRejected() {
+    this.pendingNotices.push(getAssistantMessages().writeRejected);
+    // While running, the loop shows it at a point where the history accepts a message
+    if (this.session && this.session.steps === 0) {
+      this.flushNotices(this.session.context);
+      this.persistAiCall(this.session.context).catch(error => logger.error("persistAiCall:error", { error }));
+    }
+  }
+
+  private flushNotices(context: AiCallContext) {
+    this.pendingNotices.splice(0).forEach((notice) => this.say(context, notice));
   }
 
   private setPrompt(onboarding: boolean) {
@@ -90,17 +189,22 @@ export default class AssistantController {
     this.onOnboardingModeChanged?.(onboarding);
   }
 
-  private buildMessageProcessing(model: string, usage?: { input?: number; output?: number }): AIMessageProcessing {
+  private buildMessageProcessing(model: string, usage?: { input?: number; cachedInput?: number | null; output?: number }): AIMessageProcessing {
     const resolvedModel = (model || this.model) as AiModel;
     const inputTokens = usage?.input ?? 0;
     const outputTokens = usage?.output ?? 0;
     const pricing = AiCallContext.getModelPricing(resolvedModel);
-    const inputPrice = pricing ? (inputTokens * (pricing.input / 1000000)) : 0;
+    const cachedInputTokens = Math.min(inputTokens, Math.max(0, usage?.cachedInput ?? 0));
+    const inputPrice = pricing
+      ? ((inputTokens - cachedInputTokens) * pricing.input +
+        cachedInputTokens * (pricing.cachedInput ?? pricing.input)) / 1000000
+      : 0;
     const outputPrice = pricing ? (outputTokens * (pricing.output / 1000000)) : 0;
 
     return {
       model: resolvedModel,
       inputTokens,
+      cachedInputTokens,
       outputTokens,
       inputPrice,
       outputPrice,
@@ -111,7 +215,7 @@ export default class AssistantController {
   private enrichHistoryMessage<T extends ChatCompletionMessageParam>(
     message: T,
     model: string,
-    usage?: { input?: number; output?: number }
+    usage?: { input?: number; cachedInput?: number | null; output?: number }
   ): AIHistoryMessage {
     return {
       ...message,
@@ -119,18 +223,15 @@ export default class AssistantController {
     };
   }
 
-  private async getOpenAIClient(): Promise<OpenAI> {
-    if (!this.openai) {
-      this.openai = await createOpenAIClient();
-    }
-    return this.openai;
-  }
-
   async run(text: string, userLanguage: string): Promise<AssistantRunResult> {
+    await this.ready;
     const context = this.createRunContext(text, userLanguage);
+    const session = this.createSession(context);
+    this.session = session;
+    this.toolRegistry.useDomains(context.sharedDomains ?? []);
     logger.debug("run:start", { contextId: context.id, text, userLanguage, model: this.model });
 
-    this.onToolCalled?.({
+    this.notifyToolCall({
       id: "user-message",
       name: "user_message",
       arguments: { text },
@@ -147,96 +248,85 @@ export default class AssistantController {
           historyLength: context.history.length,
           currentModel: this.model,
         });
-        const { allowed } = await ensureMonthlyLimit(this.repositories);
-        if (!allowed) {
+        if (session.cancelled) { context.finishReason = "interrupted_by_user"; break; }
+        if (this.pendingNotices.length) {
+          this.flushNotices(context);
+          // Some providers only accept requests that end with a message from the user
+          context.history.push(this.enrichHistoryMessage({ role: "user", content: describeCurrentDateTime() }, this.model));
+        }
+        if (++session.steps > MAX_STEPS_WITHOUT_USER || this.isRepeatingFailure(session)) {
+          context.finishReason = "stopped_without_progress";
+          context.warnings.push("stopped_without_progress");
+          this.say(context, getAssistantMessages().stepLimit);
+          break;
+        }
+        const provider = this.getProvider();
+        if (provider.usesAppBudget && !(await ensureMonthlyLimit(this.repositories)).allowed) {
           limitResult = { success: false, result: MONTHLY_LIMIT_REACHED_MESSAGE };
           context.finishReason = "blocked_by_monthly_limit";
           context.warnings.push(MONTHLY_LIMIT_REACHED_MESSAGE);
+          this.say(context, MONTHLY_LIMIT_REACHED_MESSAGE);
           break;
         }
 
-        const toolSchema = this.toolRegistry.buildToolSchema();
-        const completion = await this.requestCompletion(context.history, toolSchema);
-        const choice = completion.choices[0];
-        logger.debug("run:completion", {
-          contextId: context.id,
-          choiceCount: completion.choices?.length ?? 0,
-          completionModel: completion.model,
+        const toolSchema = this.toolRegistry.buildToolSchema(provider.needsStableTools ? "all" : "in_use");
+        const completion = await provider.complete({
+          messages: context.history,
+          tools: toolSchema,
+          appModel: this.model,
+          signal: session.abort.signal,
         });
+        const { message, outcome } = completion;
+        logger.debug("run:completion", { contextId: context.id, outcome, completionModel: completion.model });
         const usage = this.recordUsage(completion, context);
+        if (session.cancelled) { context.finishReason = "interrupted_by_user"; break; }
         context.model = completion.model || context.model || this.model;
-        context.provider = (completion as any).provider || "OpenRouter";
+        context.provider = completion.servedBy;
 
-        if (!choice) { context.finishReason = "no_choice_returned"; break; }
+        if (!message) { context.finishReason = "no_choice_returned"; break; }
+
+        const content = message.content?.trim() ?? "";
+        const problem = outcome === "refused" ? Lang.assistant.provider.responseRefused
+          : outcome === "truncated" ? Lang.assistant.provider.responseCut
+          : !content && !message.tool_calls?.length ? Lang.assistant.provider.responseEmpty
+          : null;
+        if (problem) {
+          context.finishReason = `response_${outcome}`;
+          context.warnings.push(`response_${outcome}`);
+          this.say(context, [content, problem].filter(Boolean).join("\n\n"), usage);
+          break;
+        }
 
         const toolCalls = this.appendAssistantResponse(
-          choice.message,
+          message,
           context,
           toolSchema.map(t => t.function.name),
-          usage
+          usage,
+          { native: completion.native, alwaysCallsTools: provider.alwaysCallsTools }
         )
           .filter(call => call?.type === "function")
         logger.debug("run:toolCalls", {
           contextId: context.id,
           toolCalls: toolCalls.map(call => call.function.name),
-          hasAssistantContent: Boolean(choice.message?.content),
+          hasAssistantContent: Boolean(content),
         });
 
         if (!toolCalls.length) {context.finishReason = "assistant_no_tool_calls"; break; }
         const onlyStateToUser = toolCalls.every((call) => call.function.name === ToUserTool.STATE);
 
+        // Finishing comes last, whatever the order received, so it can depend on what really happened
+        const finishCalls = toolCalls.filter((call) => isFinishTool(call.function.name));
+        const failed: string[] = [];
         for (const call of toolCalls) {
-          if (call.function.name === ToUserTool.FINISH || call.function.name === ToUserTool.FINISH_ONBOARDING) {
-            const args = call.function.arguments
-              ? JSON.parse(call.function.arguments)
-              : {};
-            const normalizedTitle = typeof args.title === "string" ? args.title.trim() : "";
-            const normalizedSummary = typeof args.summary === "string" ? args.summary.trim() : "";
+          if (isFinishTool(call.function.name)) continue;
+          if (session.cancelled) break;
+          const result = await this.executeToolCall(call, session);
+          if (result && !result.success) failed.push(call.function.name);
+        }
 
-            if (normalizedTitle) {
-              context.title = normalizedTitle;
-            }
-            if (normalizedSummary) {
-              context.summary = normalizedSummary;
-            }
-
-            this.onToolCalled?.({
-              id: call.id,
-              name: call.function.name,
-              arguments: args,
-              result: null,
-              executedAt: Date.now(),
-            }, context);
-
-            const result: Result<string> = {
-              success: true,
-              result: normalizedSummary || (
-                call.function.name === ToUserTool.FINISH_ONBOARDING
-                  ? "Onboarding finished."
-                  : "Conversation finished."
-              ),
-            };
-
-            context.finishReason = "finished_by_assistant";
-            run = false;
-            if (call.function.name === ToUserTool.FINISH_ONBOARDING) {
-              this.toolRegistry.setOnboarding(false);
-              await this.repositories.user.updateUserData({ onboardingDone: true });
-              context.finishReason += "_onboarding";
-            }
-
-            this.onToolCalled?.({
-              id: call.id,
-              name: call.function.name,
-              arguments: args,
-              result,
-              executedAt: Date.now(),
-            }, context);
-
-            this.appendToolResult(call.id, result, context);
-          } else {
-            await this.executeToolCall(call, context);
-          }
+        for (const call of finishCalls) {
+          if (session.cancelled) break;
+          if (await this.finishConversation(call, failed, session)) run = false;
         }
 
         if (run && onlyStateToUser) {
@@ -245,8 +335,18 @@ export default class AssistantController {
         }
       }
     } catch (error) {
-      logger.error("run:error", { contextId: context.id, error });
-      context.warnings.push(`internal_error: ${error}`);
+      if (session.cancelled) {
+        context.finishReason = "interrupted_by_user";
+      } else {
+        logger.error("run:error", { contextId: context.id, error });
+        context.finishReason = "internal_error";
+        context.warnings.push(`internal_error: ${error}`);
+        if (!this.getPendingToolCalls(context).length) {
+          this.say(context, error instanceof AiProviderError
+            ? Lang.assistant.provider.errors[error.kind]
+            : getAssistantMessages().requestFailed);
+        }
+      }
     } finally {
       context.finishedAt = new Date();
       logger.debug("run:finally", {
@@ -255,7 +355,8 @@ export default class AssistantController {
         warnings: context.warnings,
         historyLength: context.history.length,
       });
-      await this.persistAiCall(context);
+      session.steps = 0;
+      await this.persistAiCall(context).catch(error => logger.error("persistAiCall:error", { error }));
     }
 
     return { warnings: context.warnings, limitResult };
@@ -265,8 +366,16 @@ export default class AssistantController {
     const pending = pendingContext.context;
     if (pending) {
       pendingContext.context = null;
+      if (this.session?.context !== pending) this.cancelSession();
+      this.detached.delete(pending);
       return this.initFromPendingContext(pending, text);
     }
+
+    const current = this.session?.context;
+    if (current && !current.finishReason?.startsWith("finished_by_assistant")) {
+      return this.initFromPendingContext(current, text);
+    }
+    this.cancelSession();
 
     const context = new AiCallContext(
       new Date().toISOString().replace("T", " ").substring(0, 19),
@@ -280,12 +389,12 @@ export default class AssistantController {
         ),
         this.enrichHistoryMessage({
           role: "user",
-          content: `User native language: ${userLanguage}\nCurrent DateTime: ${new Date().toISOString()}`,
+          content: `User native language: ${userLanguage}\n${describeCurrentDateTime()}`,
         }, this.model),
         this.enrichHistoryMessage({ role: "user", content: text }, this.model)
       ],
     );
-    this.persistAiCall(context);
+    this.persistAiCall(context).catch(error => logger.error("persistAiCall:error", { error }));
     return context;
   }
 
@@ -293,8 +402,8 @@ export default class AssistantController {
     const pendingToolCalls = this.getPendingToolCalls(context);
     pendingToolCalls.forEach((call) => {
       const result: Result<unknown> = isBlockingAskTool(call.name)
-        ? { success: true, result: text }
-        : { success: false, errors: "Call this tool again." };
+        ? { success: true, result: text, notice: describeCurrentDateTime() }
+        : { success: false, errors: "The conversation was interrupted and this call has no confirmed result. Check the current data before calling it again." };
 
       context.history.push(
         this.enrichHistoryMessage(
@@ -308,13 +417,17 @@ export default class AssistantController {
       );
     });
 
-    if (pendingToolCalls.length === 0) {
+    if (!pendingToolCalls.some((call) => isBlockingAskTool(call.name))) {
+      // The conversation may continue on another day, so relative dates need the current one
       context.history.push(
+        this.enrichHistoryMessage({ role: "user", content: describeCurrentDateTime() }, this.model),
         this.enrichHistoryMessage({ role: "user", content: text }, this.model)
       );
     }
 
-    this.onContextChanged?.(context);
+    context.finishReason = null;
+    context.finishedAt = null;
+    this.notifyContext(context);
     return context;
   }
 
@@ -340,82 +453,55 @@ export default class AssistantController {
     return Array.from(pending.values());
   }
 
-  private async requestCompletion(
-    messages: ChatCompletionMessageParam[],
-    tools: ChatCompletionFunctionTool[]
-  ) {
-    addResourceUse({ ai: { [this.model]: { requests: 1 } } });
-    const openai = await this.getOpenAIClient();
-    try {
-      return await openai.chat.completions.create({
-        model: this.model,
-        messages,
-        tools,
-        tool_choice: "required",
-        parallel_tool_calls: true,
-        ...(this.model.includes("gpt-5")
-          ? { reasoning_effort: "none" }
-          : { temperature: 0.1 }),
-      });
-    } catch (error) {
-      this.handleCompletionError(error);
-      throw error;
-    }
-  }
-
-  private handleCompletionError(error: unknown) {
-    logger.error("requestCompletion:error", { error });
-    this.openai = null;
-    clearOpenRouterSessionCache();
-
-    Object.keys(sessionStorage)
-      .filter((key) => key.startsWith(`${ProjectStorage.PREFIX}crypto.`))
-      .forEach((key) => sessionStorage.removeItem(key));
-  }
-
   private appendAssistantResponse(
-    message: ChatCompletionMessage,
+    message: Pick<ChatCompletionMessage, "content" | "tool_calls">,
     context: AiCallContext,
     toolNames: string[],
-    usage?: { model: string; input?: number; output?: number }
+    usage?: RecordedUsage,
+    { native, alwaysCallsTools = true }: { native?: AssistantHistoryMessage["native"]; alwaysCallsTools?: boolean } = {}
   ): ChatCompletionMessageToolCall[] {
-    const assistantMessage: ChatCompletionAssistantMessageParam & {available_tools: string[]} = {
+    const assistantMessage: ChatCompletionAssistantMessageParam & {available_tools: string[]} & Pick<AssistantHistoryMessage, "native"> = {
       role: "assistant",
       content: message.content,
       available_tools: toolNames,
       tool_calls: message.tool_calls,
+      ...(native ? { native } : {}),
     };
     context.history.push(
       this.enrichHistoryMessage(
         assistantMessage,
         usage?.model || context.model || this.model,
-        { input: usage?.input, output: usage?.output }
+        { input: usage?.input, cachedInput: usage?.cachedInput, output: usage?.output }
       )
     );
-    if (message.content && message.content.trim().length > 0) {
+    if (alwaysCallsTools && message.content && message.content.trim().length > 0) {
       context.warnings.push("model_return_plain_text");
     }
 
-    const { id, history, warnings, sharedDomains, tokens, model } = context;
-    this.repositories.aiCalls.set({ id, history, warnings, sharedDomains, tokens, model }, true);
-    this.onContextChanged?.(context);
+    // The instance itself, so that saving does not read the conversation back
+    Promise.resolve(this.repositories.aiCalls.set(context, true))
+      .catch(error => logger.error("saveHistory:error", { error }));
+    this.notifyContext(context);
     return message.tool_calls || [];
   }
 
   private recordUsage(completion: {
     model?: string;
-    usage?: { prompt_tokens?: number; completion_tokens?: number};
+    usage?: { prompt_tokens?: number; completion_tokens?: number; prompt_tokens_details?: { cached_tokens?: number | null } | null };
   }, context: AiCallContext) {
     const { prompt_tokens: input, completion_tokens: output } =
       completion.usage ?? {};
     if (!input && !output) return;
 
+    const cachedInput = completion.usage?.prompt_tokens_details?.cached_tokens ?? 0;
+    context.tokens.cachedInput = (context.tokens.cachedInput ?? 0) + cachedInput;
     context.tokens.input += input ?? 0;
     context.tokens.output += output ?? 0;
     addResourceUse({
       ai: {
         [completion.model || this.model]: {
           input,
+          cachedInput,
           output,
         },
       },
@@ -424,6 +510,7 @@ export default class AssistantController {
     return {
       model: completion.model || this.model,
       input,
+      cachedInput,
       output,
     };
   }
@@ -435,10 +522,13 @@ export default class AssistantController {
       historyLength: context.history.length,
     });
     await this.repositories.aiCalls.set(context);
-    this.onContextChanged?.(context);
+    this.notifyContext(context);
   }
 
   private appendToolResult(toolCallId: string, result: Result<unknown>, context: AiCallContext) {
+    // A conversation reopened during a slow write already answered this call
+    if (context.history.some((entry) => entry.role === "tool" && entry.tool_call_id === toolCallId)) return;
+
     const toolMessage: ChatCompletionMessageParam = {
       role: "tool",
       tool_call_id: toolCallId,
@@ -446,75 +536,153 @@ export default class AssistantController {
     };
 
     context.history.push(this.enrichHistoryMessage(toolMessage, context.model || this.model));
-    this.onContextChanged?.(context);
+    this.notifyContext(context);
   }
 
+  /** Returns whether the conversation is over. */
+  private async finishConversation(
+    call: ChatCompletionMessageFunctionToolCall,
+    failed: string[],
+    { context }: Session
+  ): Promise<boolean> {
+    const { name } = call.function;
+    const parsed = parseArguments(call.function.arguments);
+    const refusal = failed.length
+      ? `Not finished: ${failed.join(", ")} failed or was not confirmed in this same response. Handle it, or tell the user it was not done, and then finish with a truthful summary.`
+      : parsed.success ? undefined : parsed.errors;
+
+    if (refusal || !parsed.success) {
+      this.appendToolResult(call.id, { success: false, errors: refusal }, context);
+      return false;
+    }
+
+    const args = parsed.result;
+    const title = typeof args.title === "string" ? args.title.trim() : "";
+    const summary = typeof args.summary === "string" ? args.summary.trim() : "";
+    if (title) context.title = title;
+    if (summary) context.summary = summary;
+
+    this.notifyToolCall({ id: call.id, name, arguments: args, result: null, executedAt: Date.now() }, context);
+
+    const isOnboarding = name === ToUserTool.FINISH_ONBOARDING;
+    context.finishReason = "finished_by_assistant";
+    if (isOnboarding) {
+      this.toolRegistry.setOnboarding(false);
+      await this.repositories.user.updateUserData({ onboardingDone: true });
+      context.finishReason += "_onboarding";
+    }
+
+    const result: Result<string> = {
+      success: true,
+      result: summary || (isOnboarding ? "Onboarding finished." : "Conversation finished."),
+    };
+    this.notifyToolCall({ id: call.id, name, arguments: args, result, executedAt: Date.now() }, context);
+    this.appendToolResult(call.id, result, context);
+    return true;
+  }
+
+  /** Returns null when the user left the conversation before the call had a result. */
   private async executeToolCall(
     call: ChatCompletionMessageFunctionToolCall,
-    context: AiCallContext
-  ): Promise<unknown> {
-    const args = call.function.arguments
-      ? JSON.parse(call.function.arguments)
-      : {};
+    session: Session
+  ): Promise<Result<unknown> | null> {
+    const { context } = session;
+    const { name } = call.function;
+    const parsed = parseArguments(call.function.arguments);
+    const args = parsed.success ? parsed.result : {};
+    logger.debug("executeToolCall:start", { contextId: context.id, tool: name, callId: call.id, args });
 
-    const name = call.function.name;
-    const userInfo = this.toolRegistry.getToolUserInfo(name, args);
-
-    this.onToolCalled?.({
+    this.notifyToolCall({
       id: call.id,
       name,
       arguments: args,
       result: null,
-      userInfo,
+      userInfo: this.describeCall(name, args),
       executedAt: Date.now(),
     }, context);
 
-    let result: Result<unknown>;
-    logger.debug("executeToolCall:start", {
-      contextId: context.id,
-      tool: call.function.name,
-      callId: call.id,
-      args,
-    });
-    if (isBlockingAskTool(call.function.name)) {
-      result = await this.onAskAnditionalInfo?.(args.message)
-        .then((response) => ({ success: true, result: response }))
-        ?? { success: false, errors: "No onAskAnditionalInfo handler provided." };
-    } else if (call.function.name === ToUserTool.STATE) {
-      result = { success: true, result: args.message };
-    } else {
-      result = await this.toolRegistry.execute(name, args );
-      context.sharedDomains = Array.from(this.toolRegistry.sharedDomains);
-
-      if(name === AppNavigationTool.NAVIGATE && result.success === true) {
-        const { url } = args as { url: string };
-        this.onNavigate?.(typeof result.result === "string" ? result.result : url);
-      }
+    let result: Result<unknown> | null;
+    try {
+      result = parsed.success ? await this.runTool(name, args, session) : parsed;
+    } catch (error) {
+      // The model can correct the call or explain the problem, so one failure must not end the conversation
+      logger.error("executeToolCall:error", { contextId: context.id, tool: name, error });
+      result = { success: false, errors: `Unexpected error in ${name}: ${error instanceof Error ? error.message : error}` };
     }
+    if (!result) return null;
 
-    let resultInfo = undefined;
-    if(result.success === true) {
-      resultInfo = this.toolRegistry.getToolUserInfo(name, args, result.result);
-    }
+    const signature = `${name}:${call.function.arguments}`;
+    if (result.success) session.failures.delete(signature);
+    else session.failures.set(signature, (session.failures.get(signature) ?? 0) + 1);
 
-    this.onToolCalled?.({
+    this.notifyToolCall({
       id: call.id,
       name,
       arguments: args,
       result,
-      userInfo: resultInfo,
+      userInfo: result.success ? this.describeCall(name, args, result.result) : undefined,
       executedAt: Date.now(),
     }, context);
-
     this.appendToolResult(call.id, result, context);
-    logger.debug("executeToolCall:done", {
-      contextId: context.id,
-      tool: call.function.name,
-      callId: call.id,
-      resultSuccess: result?.success,
-    });
+    logger.debug("executeToolCall:done", { contextId: context.id, tool: name, callId: call.id, resultSuccess: result.success });
 
     return result;
+  }
+
+  private describeCall(name: string, args: Record<string, unknown>, result?: unknown): string | undefined {
+    try {
+      return this.toolRegistry.getToolUserInfo(name, args, result);
+    } catch (error) {
+      logger.error("describeCall:error", { name, error });
+      return undefined;
+    }
+  }
+
+  private async runTool(name: string, args: Record<string, unknown>, session: Session): Promise<Result<unknown> | null> {
+    if (isBlockingAskTool(name)) {
+      const answer = await this.askUser(String(args.message ?? ""), "ask", session);
+      return answer === null ? null : { success: true, result: answer, notice: describeCurrentDateTime() };
+    }
+    if (name === ToUserTool.STATE) return { success: true, result: args.message };
+
+    const plan = await this.toolRegistry.prepare(name, args);
+    if (plan) {
+      if (!plan.success) return plan;
+      const { effect, question, commit } = plan.result;
+      if (needsConfirmation(effect)) {
+        const answer = await this.askUser(question, "confirm", session);
+        if (answer === null) return null;
+        if (!isExplicitAcceptance(answer)) {
+          return { success: false, errors: `Not executed: the user did not confirm and replied "${answer}". Follow this reply. Only call the tool again if the user asks for it.` };
+        }
+      }
+      return session.cancelled ? null : commit(session.abort.signal);
+    }
+
+    const result = await this.toolRegistry.execute(name, args);
+    if (session.cancelled) return result;
+
+    session.context.sharedDomains = Array.from(this.toolRegistry.sharedDomains);
+    if (name === AppNavigationTool.NAVIGATE && result.success) {
+      this.onNavigate?.(typeof result.result === "string" ? result.result : String(args.url));
+    }
+    return result;
+  }
+
+  /** Every question to the user goes through here. Returns null when the user leaves the conversation. */
+  private async askUser(message: string, kind: QuestionKind, session: Session): Promise<string | null> {
+    if (session.cancelled) return null;
+    if (!this.onAskAnditionalInfo) throw new Error("No onAskAnditionalInfo handler provided.");
+
+    const answer = await Promise.race([this.onAskAnditionalInfo(message, kind), session.whenCancelled]);
+    if (session.cancelled) return null;
+    session.steps = 1;
+    session.failures.clear();
+    return answer;
+  }
+
+  private isRepeatingFailure({ failures }: Session): boolean {
+    return Array.from(failures.values()).some((count) => count >= MAX_REPEATED_FAILURES);
   }
 }
 
@@ -524,10 +692,26 @@ const pendingContext: {
   context: null,
 }
 
+export const hasPendingAiContext = () => pendingContext.context !== null;
+
 export const setPendingAiContext = (context: AiCallContext) => {
   pendingContext.context = context;
 }
 
 function isBlockingAskTool(toolName: string) {
   return toolName === ToUserTool.ASK || toolName === ToUserTool.LEGACY_SAY;
+}
+
+function isFinishTool(toolName: string) {
+  return toolName === ToUserTool.FINISH || toolName === ToUserTool.FINISH_ONBOARDING;
+}
+
+function parseArguments(raw?: string): Result<Record<string, unknown>> {
+  try {
+    const args = raw?.trim() ? JSON.parse(raw) : {};
+    if (args && typeof args === "object" && !Array.isArray(args)) return { success: true, result: args };
+  } catch {
+    // Reported below, together with JSON that is not an object
+  }
+  return { success: false, errors: "The arguments are not a valid JSON object. Send the call again." };
 }

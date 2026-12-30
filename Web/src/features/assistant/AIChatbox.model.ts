@@ -19,7 +19,7 @@ export function useAssistantChatboxModel(): AIChatboxViewModel {
 
   const clear = () => {
     setDraft("");
-    clearAutoSend();
+    resetInput();
     stopMic();
   }
 
@@ -42,6 +42,7 @@ export function useAssistantChatboxModel(): AIChatboxViewModel {
   const {
     autoSendProgress, isListening,
     toggleMic, startPressMic, endPressMic, stopMic, clearAutoSend, startMicIfLive,
+    onManualEdit, resetInput,
   } = useAIChatboxMicrophoneModel({
     processing, draft,
     setDraft, onAutoSend: onSend
@@ -68,7 +69,7 @@ export function useAssistantChatboxModel(): AIChatboxViewModel {
     isListening: isListening,
     autoSendProgress,
     loading: processing,
-    onDraftChange: setDraft,
+    onDraftChange: onManualEdit,
     toggleMic,
     onMicrophonePressStart: startPressMic,
     onMicrophonePressEnd: endPressMic,
@@ -84,9 +85,7 @@ export function useAssistantChatboxModel(): AIChatboxViewModel {
       navigate(`/assistant/${conversationId}`);
     },
     onStartNewConversation: () => {
-      clearAutoSend();
-      stopMic();
-      setDraft("");
+      clear();
       startNewConversation();
       startMicIfLive();
     },

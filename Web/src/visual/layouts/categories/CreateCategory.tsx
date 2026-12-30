@@ -8,6 +8,7 @@ import { DescriptionField } from "@components/ui/description-field";
 import Icon, { iconNamesList, getIconByCaseInsensitiveName } from "@components/Icons";
 import { useIsLandscapeLayout } from "@hooks/use-mobile";
 import { cn } from "@lib/utils";
+import DeleteRecord, { type DeleteRecordViewModel } from "@layouts/transactions/DeleteRecord";
 
 export default function CreateCategory({
   model: {
@@ -18,7 +19,10 @@ export default function CreateCategory({
     setValue,
     watch,
     onSubmit,
+    deletion,
     categories,
+    hasChildren,
+    isInternal,
   }
 }: {
   model: CreateCategoryViewModel
@@ -37,6 +41,10 @@ export default function CreateCategory({
       </header>
 
       <form onSubmit={handleSubmit(onSubmit)} className={cn("space-y-6 p-4", isLandscapeLayout ? "mx-auto max-w-3xl pb-28" : "")}>
+        {isInternal && (
+          <p className="rounded-lg border border-border bg-muted/50 p-4 text-sm" role="status">{Lang.categoryTree.internal}</p>
+        )}
+        <fieldset className="space-y-6" disabled={isInternal}>
         <DescriptionField label={Lang.categories.categoryName}>
           <Input {...register("name")} placeholder="Ex: Restaurantes" />
         </DescriptionField>
@@ -60,14 +68,24 @@ export default function CreateCategory({
         </DescriptionField>
 
         <DescriptionField label={Lang.categories.parentCategory}>
-          <SelectList
-            options={categories}
-            value={watch("parentCategory")}
-            onChange={(value) => setValue("parentCategory", value)}
-            placeholder={Lang.categories.noParentCategory}
-            allowSelectHeader={true}
-          />
+          {hasChildren ? (
+            // The list only has two levels: under a parent, its subcategories would disappear
+            <p className="text-sm text-muted-foreground">{Lang.categoryTree.hasChildren}</p>
+          ) : (
+            <SelectList
+              aria-label={Lang.categories.parentCategory}
+              options={categories}
+              value={watch("parentCategory")}
+              onChange={(value) => setValue("parentCategory", value)}
+              placeholder={Lang.categories.noParentCategory}
+              allowSelectHeader={true}
+              clearable
+            />
+          )}
         </DescriptionField>
+        </fieldset>
+
+        <DeleteRecord model={deletion} />
       </form>
 
       <div className={cn(
@@ -85,6 +103,7 @@ export default function CreateCategory({
           </Button>
           <Button 
             type="submit" 
+            disabled={isInternal}
             className="flex-1"
             onClick={handleSubmit(onSubmit)}
           >
@@ -111,10 +130,16 @@ export interface CategoryForm {
 export interface CreateCategoryViewModel {
   navigate: (route: CreateCategoryRoute) => void;
   isEdit: boolean;
+  /** Absent on a form that creates. */
+  deletion?: DeleteRecordViewModel;
   register: any;
   handleSubmit: (onValid: (data: CategoryForm) => void) => (e: any) => void;
   setValue: (field: keyof CategoryForm, value: any) => void;
   watch: (field: keyof CategoryForm) => any;
   onSubmit: (data: CategoryForm) => void;
   categories: SelectListOption[];
+  /** A category with subcategories cannot become one. */
+  hasChildren: boolean;
+  /** A category of the app, which cannot be changed. */
+  isInternal: boolean;
 }

@@ -11,6 +11,7 @@ import {
   SelectTrigger,
   SelectValue,
 } from "@components/ui/select";
+import { formatAiCost } from "@lib/formatAiCost";
 import { cn } from "@lib/utils";
 
 import type { AssistantHistoryConversation } from "@pages/assistant/assistantHistoryAdapter";
@@ -19,6 +20,9 @@ export default function AssistantHistoryList({
   model: {
     navigate,
     conversations,
+    hasMoreConversations,
+    isLoadingMore,
+    onLoadMore,
     selectedConversationId,
     monthlyUsage,
     isDeveloperMode,
@@ -43,7 +47,7 @@ export default function AssistantHistoryList({
           <div className="min-w-0 flex-1">
             <div className="flex flex-wrap items-center gap-2">
               <h1 className="text-2xl font-bold text-foreground">{LocalLang.aiCallsTitle}</h1>
-              <Badge variant="secondary">{conversations.length}</Badge>
+              <Badge variant="secondary">{conversations.length}{hasMoreConversations && "+"}</Badge>
             </div>
             <p className="text-sm text-muted-foreground">{LocalLang.aiCallsSubtitle}</p>
           </div>
@@ -59,7 +63,7 @@ export default function AssistantHistoryList({
                   {LocalLang.monthlyBudgetLabel}
                 </p>
                 <p className="text-lg font-semibold text-foreground">
-                  {formatCurrencyBRL(monthlyUsage.currentCostBRL)} / {formatCurrencyBRL(monthlyUsage.limitBRL)}
+                  {formatAiCost(monthlyUsage.currentCostBRL)} / {formatAiCost(monthlyUsage.limitBRL)}
                 </p>
               </div>
               {isDeveloperMode && (
@@ -89,7 +93,7 @@ export default function AssistantHistoryList({
               <p className="text-sm text-muted-foreground">{LocalLang.monthlyBudgetDescription}</p>
               {monthlyUsage.exceededAmountBRL !== null && (
                 <p className="text-xs font-medium text-destructive">
-                  {LocalLang.monthlyBudgetExceeded(formatCurrencyBRL(monthlyUsage.exceededAmountBRL))}
+                  {LocalLang.monthlyBudgetExceeded(formatAiCost(monthlyUsage.exceededAmountBRL))}
                 </p>
               )}
             </div>
@@ -132,7 +136,7 @@ export default function AssistantHistoryList({
                       <span>•</span>
                       <span>{conversation.relativeTime}</span>
                       <span>•</span>
-                      <span>{LocalLang.costLabel} R$ {conversation.cost.toFixed(4)}</span>
+                      <span>{LocalLang.costLabel} {formatAiCost(conversation.cost)}</span>
                       <span>•</span>
                       <span>{conversation.toolCallsCount} {LocalLang.actionsLabel}</span>
                     </div>
@@ -142,6 +146,11 @@ export default function AssistantHistoryList({
               </Card>
             );
           })}
+          {hasMoreConversations && (
+            <Button variant="outline" className="w-full" disabled={isLoadingMore} onClick={onLoadMore}>
+              {LocalLang.loadMoreLabel}
+            </Button>
+          )}
         </div>
       </div>
     </div>
@@ -151,6 +160,10 @@ export default function AssistantHistoryList({
 export interface AssistantHistoryListViewModel {
   navigate: (route: AssistantHistoryRoute) => void;
   conversations: AssistantHistoryConversation[];
+  /** Older conversations that were not read yet. */
+  hasMoreConversations: boolean;
+  isLoadingMore: boolean;
+  onLoadMore: () => void;
   selectedConversationId?: string;
   monthlyUsage: {
     currentCostBRL: number;
@@ -174,11 +187,3 @@ export class ToConversationRoute extends AssistantHistoryRoute {
   }
 }
 
-function formatCurrencyBRL(value: number) {
-  return value.toLocaleString(CurrentLangInfo.short, {
-    style: "currency",
-    currency: "BRL",
-    minimumFractionDigits: value > 1 ? 2 : 4,
-    maximumFractionDigits: 4,
-  });
-}

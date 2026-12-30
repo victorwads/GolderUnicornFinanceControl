@@ -31,9 +31,11 @@ export function useDeleteAccountModel(): DeleteAccountViewModel {
       setDeleteProgressType("export");
       const exportResult = await exportUserData("json", setDeleteProgress);
 
-      if (exportResult.failedDomains.length > 0) {
+      // Unreadable records are kept encrypted in the ZIP, so they do not block the deletion.
+      const lostDomains = exportResult.failedDomains.filter(({ preserved }) => !preserved);
+      if (lostDomains.length > 0) {
         throw new Error(
-          `Não foi possível gerar um backup completo antes da exclusão: ${exportResult.failedDomains
+          `Não foi possível gerar um backup completo antes da exclusão: ${lostDomains
             .map(({ domain }) => domain)
             .join(", ")}`,
         );

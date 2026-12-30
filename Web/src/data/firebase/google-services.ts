@@ -1,9 +1,12 @@
 import { initializeApp } from "firebase/app";
-import { getAnalytics } from "firebase/analytics";
+import { getAnalytics, isSupported } from "firebase/analytics";
 import { connectAuthEmulator, getAuth, User } from "firebase/auth";
 import { connectFunctionsEmulator, getFunctions } from "firebase/functions";
 import { clearIndexedDbPersistence, getFirestore, terminate } from "firebase/firestore";
-import { CACHE_SIZE_UNLIMITED, initializeFirestore, persistentLocalCache, persistentMultipleTabManager } from 'firebase/firestore';
+import {
+  CACHE_SIZE_UNLIMITED, enablePersistentCacheIndexAutoCreation, getPersistentCacheIndexManager, initializeFirestore, persistentLocalCache,
+  persistentMultipleTabManager,
+} from 'firebase/firestore';
 
 import { ProjectStorage } from '@utils/ProjectStorage';
 
@@ -22,7 +25,10 @@ const firebaseConfig = {
 };
 
 export const app = initializeApp(firebaseConfig);
-export const analytics = getAnalytics(app);
+// Where it is not supported, as in tests, starting it fails later without anyone to handle the error
+isSupported()
+  .then((supported) => { if (supported) getAnalytics(app); })
+  .catch((error) => console.warn("Analytics not started", error));
 export const functions = getFunctions(app);
 export const auth = getAuth();
 
@@ -50,10 +56,15 @@ if (typeof window !== 'undefined' && window.isDevelopment) {
 }
 
 
-initializeFirestore(app, {
+const firestore = initializeFirestore(app, {
   localCache: persistentLocalCache({ cacheSizeBytes: CACHE_SIZE_UNLIMITED, tabManager: persistentMultipleTabManager() }),
   ...firestoreAddConfig,
 });
+
+// Queries on the device otherwise read the whole collection. The SDK fills the indexes by itself,
+// 50 documents a minute while the app is open, and gives no way to do it faster.
+const indexes = getPersistentCacheIndexManager(firestore);
+if (indexes) enablePersistentCacheIndexAutoCreation(indexes);
 
 export async function clearFirestore() {
   const db = getFirestore(app);

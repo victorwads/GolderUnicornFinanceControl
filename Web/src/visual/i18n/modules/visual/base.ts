@@ -66,6 +66,8 @@ export default interface VisualModuleTranslation extends Translation {
       timelineBehavior: string;
       financialMonthStartDay: string;
       financialMonthName: string;
+      financialMonthConfirm: string;
+      financialMonthSaveError: string;
       currentMonthMode: string;
       currentMonthDescription: string;
       nextMonthMode: string;
@@ -140,6 +142,7 @@ export default interface VisualModuleTranslation extends Translation {
         aiModels: string;
         requests: string;
         tokensIn: string;
+        tokensCachedIn: string;
         tokensOut: string;
         totalRequests: string;
         totalInputTokens: string;
@@ -246,14 +249,19 @@ export default interface VisualModuleTranslation extends Translation {
     assistant: {
       aiCallsTitle: string;
       aiCallsSubtitle: string;
-      historyOverviewLabel: string;
-      historyOverviewDescription: string;
       userModeLabel: string;
       userModeShort: string;
       userModeDescription: string;
       developerModeLabel: string;
       developerModeShort: string;
       developerModeDescription: string;
+      loadMoreLabel: string;
+      conversationLoading: string;
+      conversationNotFound: string;
+      conversationNotFoundDescription: string;
+      conversationUnavailable: string;
+      conversationUnavailableDescription: string;
+      backToHistory: string;
       monthlyBudgetLabel: string;
       monthlyBudgetDescription: string;
       monthlyBudgetExceeded: (amount: string) => string;
@@ -264,6 +272,7 @@ export default interface VisualModuleTranslation extends Translation {
       summaryLabel: string;
       finishReasonLabel: string;
       inputTokensLabel: string;
+      cachedInputTokensLabel: string;
       outputTokensLabel: string;
       resumeConversationTitle: string;
       resumeConversationDescription: string;

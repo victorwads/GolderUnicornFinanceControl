@@ -31,6 +31,13 @@ export default interface AuthModuleTranslation extends Translation {
       keyDownloadErrorTitle: string;
       savePassword: string;
     };
+    encryptionProgress: {
+      title: string;
+      keepOpen: string;
+      background: string;
+      preparing: string;
+      records: (label: string, current: number, max: number) => string;
+    };
     encryptionUnlock: {
       title: string;
       description: string;

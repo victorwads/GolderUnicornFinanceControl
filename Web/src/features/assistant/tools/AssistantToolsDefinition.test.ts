@@ -1,26 +1,22 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 
-import { ProjectStorage } from '@utils/ProjectStorage';
+// Real repositories would talk to the production project and keep listeners running after the tests.
+vi.mock('@configs', () => ({ getCurrentUser: () => null }));
+vi.mock('@repositories', () => ({ default: vi.fn() }));
+
 import { CreditCard, Category, Bank, Result } from '@models';
-import getRepositories, { BaseRepository, Repositories, resetRepositories } from '@repositories';
+import type { Repositories } from '@repositories';
 
 import { AssistantTools } from './AssistantToolsDefinition';
+import { createRepositories } from './testRepositories';
 
-Object.defineProperty(window, 'isDevelopment', { value: true, writable: true });
-ProjectStorage.set('disableEncryption', 'true');
-
-BaseRepository.prototype.getAll = async function<T>(): Promise<T[]> {
-  return [];
-}
-
-describe('AssistantTools - Domain and Action Listings', async () => {
-  await resetRepositories('test-user');
-
+describe('AssistantTools - Domain and Action Listings', () => {
   let assistantTools: AssistantTools;
   let repos: Repositories;
 
   beforeEach(() => {
-    repos = getRepositories();
+    // The collection of resource usage is listed as a domain, but has no tools
+    repos = Object.assign(createRepositories().asRepositories, { resourcesUse: {} });
     assistantTools = new AssistantTools(repos);
   });
 
@@ -34,6 +30,7 @@ describe('AssistantTools - Domain and Action Listings', async () => {
           'categories',
           'accounts',
           'accountTransactions',
+          'accountTransfersTransactions',
           'recurrentTransactions',
           'creditCards',
           'creditCardsTransactions',
@@ -296,7 +293,7 @@ describe('AssistantTools - Domain and Action Listings', async () => {
   });
 
   describe('buildToolSchema', () => {
-    const expectedNames = ['list_domains', 'list_domain_actions', 'search_id_in_domain', 'navigate_to_screen', 'search_screens', 'ask_to_user', 'state_to_user', 'finish_conversation'];
+    const expectedNames = ['list_domains', 'list_domain_actions', 'search_id_in_domain', 'download_history', 'navigate_to_screen', 'search_screens', 'ask_to_user', 'state_to_user', 'finish_conversation'];
 
     it('should return correct tool names', () => {
       const actualNames = assistantTools.buildToolSchema().map(t => t.function.name);

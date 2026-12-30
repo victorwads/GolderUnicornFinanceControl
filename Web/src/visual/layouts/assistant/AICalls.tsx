@@ -168,6 +168,7 @@ export default function AICalls({ model }: AICallsProps) {
               <h3 className="font-semibold text-foreground">{selectedConversation.title}</h3>
               <div className="flex items-center gap-4 mt-2 text-xs text-muted-foreground">
                 <span>Tokens: {selectedConversation.tokensIn}↓ {selectedConversation.tokensOut}↑</span>
+                <span>Entrada cacheada (incluída): {selectedConversation.tokensCachedIn ?? 0}</span>
                 <span>Custo: R$ {selectedConversation.cost.toFixed(4)}</span>
                 <span>{selectedConversation.timestamp}</span>
               </div>
@@ -205,6 +206,7 @@ export interface Conversation {
   model: string;
   cost: number;
   tokensIn: number;
+  tokensCachedIn?: number | null;
   tokensOut: number;
   timestamp: string;
   messages: Message[];

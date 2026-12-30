@@ -1,4 +1,10 @@
 {
   "indexes": [],
-  "fieldOverrides": []
+  "fieldOverrides": [
+    {
+      "collectionGroup": "BalanceCache",
+      "fieldPath": "balances",
+      "indexes": []
+    }
+  ]
 }

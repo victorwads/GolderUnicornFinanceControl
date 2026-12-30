@@ -72,7 +72,32 @@ const es: SettingsModuleTranslation = {
         name: "Clic para iniciar / Clic para detener",
         description: "Haz clic una vez para iniciar y nuevamente para finalizar",
       },
-    }
+    },
+    semanticSearch: {
+      title: "Búsqueda por significado",
+      description: "El asistente encuentra registros parecidos aunque uses otras palabras, como \"factura de la luz\" para \"ENEL\". Todo ocurre en este dispositivo: tus textos no se envían.",
+      offer: (megabytes) => `Hay que descargar un modelo de ${megabytes} MB, una sola vez. Mejor con Wi-Fi.`,
+      alreadyDownloaded: "El modelo ya está en este dispositivo.",
+      terms: "Al continuar, aceptas los términos del modelo:",
+      accept: (megabytes) => `Descargar ${megabytes} MB y activar`,
+      turnOn: "Activar",
+      idle: "Activada. El modelo se abre cuando uses la búsqueda del asistente.",
+      loading: (percent) => `Preparando el modelo: ${percent}%`,
+      unencrypted: "Función experimental: los vectores se guardan en este dispositivo sin cifrado y revelan el sentido de tus movimientos.",
+      reading: "Leyendo tus registros…",
+      indexing: (done, total) => `Preparando tus registros: ${done} de ${total}`,
+      paused: (done, total) => `En pausa en ${done} de ${total} registros.`,
+      ready: (total) => `Lista: ${total} registros.`,
+      partial: "Parte del historial no está en este dispositivo y queda fuera de esta búsqueda.",
+      failed: "No se pudo abrir el modelo. La búsqueda sigue funcionando por palabras.",
+      incompatible: "Este dispositivo no es compatible con la búsqueda por significado. Usa un ordenador con un navegador compatible.",
+      gpuLost: "La tarjeta gráfica dejó de responder. Hasta que vuelvas a abrir la app, la búsqueda usa solo las palabras.",
+      retry: "Intentar de nuevo",
+      pause: "Pausar",
+      resume: "Continuar",
+      remove: "Desactivar y borrar",
+      removeConfirm: "¿Borrar de este dispositivo el modelo y todo lo preparado para la búsqueda? Tus registros no cambian.",
+    },
   }
 };
 

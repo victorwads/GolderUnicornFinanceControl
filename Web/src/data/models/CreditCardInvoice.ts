@@ -1,5 +1,19 @@
 import { DocumentModel } from './DocumentModel';
 
+/**
+ * What left the account. Invoices saved before partial payments, which do not have `closed`, always
+ * counted their whole value: their paidValue may come from an import and was never used.
+ */
+export function getInvoicePaidAmount({ value, paidValue, closed }: Pick<CreditCardInvoice, "value" | "paidValue" | "closed">): number {
+  return closed === undefined ? value : paidValue ?? 0;
+}
+
+/** "AAAA-MM" of an invoice. */
+export const getInvoiceMonthKey = ({ year, month }: { year: number; month: number }) => `${year}-${String(month).padStart(2, '0')}`;
+
+/** Document of the cache of balances with the totals of the purchases of a card, by invoice month, in cents. */
+export const CARD_CACHE_PREFIX = 'card_';
+
 export class CreditCardInvoice extends DocumentModel {
   constructor(
     public id: string,
@@ -11,7 +25,9 @@ export class CreditCardInvoice extends DocumentModel {
     public paymentDate?: Date,
     public paymentAccountId?: string,
     public paidValue?: number,
-    public importInfo?: string
+    public importInfo?: string,
+    /** False after the person reopened it. A saved invoice without this field is closed. */
+    public closed?: boolean
   ) {
     super(id);
   }
@@ -22,6 +38,10 @@ export class CreditCardInvoice extends DocumentModel {
 
   public get paid(): boolean {
     return this.paidValue !== undefined && !!this.paymentAccountId && !!this.paymentDate;
+  }
+
+  public get paidAmount(): number {
+    return getInvoicePaidAmount(this);
   }
 
   public static nowName(): string {

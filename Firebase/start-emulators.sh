@@ -12,4 +12,7 @@ yarn build
 
 cd /app
 
-exec firebase emulators:start --import=./Firebase/data --export-on-exit=./Firebase/data
+# Personal data must not go to Firebase/data, which is in Git: see FIREBASE_DATA_DIR in the README
+DATA_DIR="${FIREBASE_DATA_DIR:-./Firebase/data}"
+
+exec firebase emulators:start --import="$DATA_DIR" --export-on-exit="$DATA_DIR"

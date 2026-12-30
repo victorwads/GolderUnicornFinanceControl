@@ -48,14 +48,16 @@ export class AccountsRegistry extends Transaction {
         },
       },
       required: ["accountId", "value", "description", "date"],
+      clearable: ["categoryId", "observation"],
     },
     from: (params, repositories, update) => {
-      const { assignId, assignString, assignNumber, assignDate, assignBoolean, toResult } = new ModelContext(
+      const { assignId, assignCategory, assignString, assignNumber, assignDate, assignBoolean, toResult } = new ModelContext(
         repositories.accountTransactions.modelClass,
-        update
+        update,
+        AccountsRegistry.metadata.aiToolCreator.clearable
       );
       assignId("accountId", repositories.accounts, params.accountId);
-      assignId("categoryId", repositories.categories, params.categoryId);
+      assignCategory("categoryId", repositories.categories, params.categoryId);
       assignDate("date", params.date)
       assignNumber("value", params.value);
       assignString("description", params.description);

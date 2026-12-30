@@ -28,7 +28,7 @@ export class Category extends DocumentModel {
         },
         color: {
           type: "string",
-          description: "Cor associada à categoria, em formato hexadecimal ou nome."
+          description: "Cor associada à categoria, em formato hexadecimal (#RRGGBB)."
         },
         parentId: {
           type: "string",
@@ -36,20 +36,31 @@ export class Category extends DocumentModel {
         },
       },
       required: ["name", "icon", "color"],
+      clearable: ["parentId"],
     },
-    from: (params, repositories, update) => {
-      const { assignId, assignString, assignColor, ensureUnique, toResult, errors } = new ModelContext(
+    from: (params, repositories, update, oldData) => {
+      const { assignCategory, assignString, assignColor, ensureUnique, toResult, errors } = new ModelContext(
         repositories.categories.modelClass,
-        update
+        update,
+        Category.metadata.aiToolCreator.clearable
       );
 
-      ensureUnique(
-        ["parentId", "name"],
-        repositories.categories,
-        [params.parentId, params.name],
-        { ignoreId: update ? params.id : undefined }
-      );
-      assignId("parentId", repositories.categories, params.parentId);
+      if (params.name !== undefined || params.parentId !== undefined) {
+        // An omitted field keeps its stored value, so the comparison must use it
+        ensureUnique(
+          ["parentId", "name"],
+          repositories.categories,
+          [
+            params.parentId === undefined ? oldData?.parentId : params.parentId,
+            params.name ?? oldData?.name,
+          ],
+          { ignoreId: update ? params.id : undefined }
+        );
+      }
+      if (update && params.parentId && String(params.parentId) === String(params.id)) {
+        errors.push("A category cannot be its own parent.");
+      }
+      assignCategory("parentId", repositories.categories, params.parentId);
       assignString("name", params.name);
       assignString("icon", params.icon);
       assignColor("color", params.color);

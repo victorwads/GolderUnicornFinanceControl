@@ -47,6 +47,7 @@ export interface AssistantHistoryConversation {
   model: string;
   cost: number;
   tokensIn: number;
+  tokensCachedIn?: number | null;
   tokensOut: number;
   toolCallsCount: number;
   warningsCount: number;

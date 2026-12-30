@@ -7,5 +7,6 @@ export * from './CreditCardInvoice';
 export * from './DocumentModel';
 export * from './ProductModel';
 export * from './GroceryItemModel';
+export * from './internalCategories';
 export * from './metadata';
 export * from './AiCallContext';

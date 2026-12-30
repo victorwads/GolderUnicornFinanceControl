@@ -40,7 +40,7 @@ interface GroceryListItemProps {
 const GroceryListItem: React.FC<GroceryListItemProps> = ({ item, hideBadges }) => {
   const badge = getExpirationLabel(item);
   const validLabel = !badge ? Lang.groceries.valid : undefined;
-  const isOpened = item.opened ? 'em uso / aberto' : validLabel;
+  const isOpened = item.opened ? Lang.groceries.opened : validLabel;
 
   const isOpenedColor = item.opened ? '#f0ad4e' : '#5cb85c';
 
@@ -60,9 +60,9 @@ return <>
       </div>}
     </div>
     <div className="GroceryItemDetails">
-      {item.quantity || 1} un
+      {item.quantity || 1} {Lang.groceries.unit}
       {item.paidPrice && ` - R$ ${item.paidPrice.toFixed(2)}`}
-      {item.expirationDate && ' - ' + new Date(item.expirationDate).toLocaleDateString()}
+      {item.expirationDate && ' - ' + new Date(item.expirationDate).toLocaleDateString(CurrentLangInfo.short)}
       {item.location && ` - ${item.location}`}
     </div>
   </>

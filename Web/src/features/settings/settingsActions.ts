@@ -3,6 +3,9 @@ import { getCurrentUser } from "@configs";
 import getRepositories, {
   RepoName,
   Repositories,
+  RepositoryWithCrypt,
+  type BaseRepository,
+  type User,
 } from "@repositories";
 import type { DataProgressInfo } from "@components/DataProgress";
 import { ProjectStorage } from "@utils/ProjectStorage";
@@ -12,18 +15,32 @@ import { clearAssistantOnboardingDismissal } from "@features/assistant/utils/onb
 import { dispatchAssistantEvent } from "@features/assistant/utils/assistantEvents";
 
 const RESAVE_CHUNK_SIZE = 100;
-const FIREBASE_BATCH_MAX_WRITES = 500;
+/** ZIP folder with records that the current key cannot decrypt. They are kept, never imported. */
+const UNREADABLE_FOLDER = "unreadable/";
 const PROTECTED_USER_DATA_REPOS: RepoName[] = ["banks", "resourcesUse"];
+/** privateHash is the encryption key itself: neither field may leave or enter the account. */
+const USER_CREDENTIAL_FIELDS = ["privateHash", "fullyMigrated"];
+/** Free text that may look like an ISO date but must stay a string. */
+const TEXT_FIELDS = ["id", "name", "description", "observation", "title", "summary", "content", "processedAt"];
 
 export type ExportFormat = "json" | "csv" | "all";
 export type ProgressUpdater = (progress: DataProgressInfo | null) => void;
 export type ExportFailure = {
   domain: string;
   message: string;
+  /** The records cannot be read, but the ZIP keeps their original encrypted copy. */
+  preserved?: boolean;
 };
 
 type ExportUserDataOptions = {
   password?: string;
+};
+
+export type ImportUserDataOptions = {
+  /** Password tried first on protected ZIP files. */
+  password?: string;
+  /** Asks for a password; `retry` is true after a wrong one. Return null to give up. */
+  requestPassword?: (fileName: string, retry: boolean) => Promise<string | null> | string | null;
 };
 
 export type ExportUserDataResult = {
@@ -78,7 +95,9 @@ export async function exportUserData(
           await repo.waitUntilReady();
         }
 
-        const data = await repo.getAll();
+        const documents = await repo.getAll();
+        const unreadableIds = new Set(documents.filter(isEncryptedRecord).map(({ id }) => id));
+        const data = removeCredentials(key, documents.filter(({ id }) => !unreadableIds.has(id)));
         if (format === "json" || format === "all") {
           await zipWriter.add(
             `${key}.json`,
@@ -103,6 +122,24 @@ export async function exportUserData(
             new TextReader(toCSV(data)),
             password ? { password } : undefined,
           );
+        }
+        if (unreadableIds.size > 0) {
+          if (key === "user") throw new Error("Os dados da conta não puderam ser lidos.");
+          const original = (await repo.getAllRaw()).filter(({ id }) => unreadableIds.has(id));
+          // The others were already deleted: with the wrong key, that mark may be read as not deleted.
+          if (original.length > 0) {
+            const fileName = `${UNREADABLE_FOLDER}${key}.json`;
+            await zipWriter.add(
+              fileName,
+              new TextReader(JSON.stringify({ collection: key, documents: original }, null, 2)),
+              password ? { password } : undefined,
+            );
+            failedDomains.push({
+              domain: key,
+              message: `${original.length} registro(s) não puderam ser lidos. O ZIP guarda a cópia cifrada em "${fileName}".`,
+              preserved: true,
+            });
+          }
         }
         exportedDomains.push(key);
       } catch (error) {
@@ -161,15 +198,17 @@ function buildExportZipFileName(
 
 export async function deleteAllUserData(setProgress?: ProgressUpdater): Promise<void> {
   const repositories = getRepositories();
-  const entries = Object.entries(repositories).filter(
-    ([key]) => !isProtectedUserDataRepo(key as RepoName),
-  ) as [RepoName, Repositories[RepoName]][];
+  // The user document holds the key check, so it goes last: a failure midway keeps the data readable.
+  const entries = (Object.entries(repositories) as [RepoName, Repositories[RepoName]][])
+    .filter(([key]) => !isProtectedUserDataRepo(key))
+    .sort(([left], [right]) => Number(left === "user") - Number(right === "user"));
 
   try {
     const exportResult = await exportUserData("all");
-    if (exportResult.failedDomains.length > 0) {
+    const lostDomains = exportResult.failedDomains.filter(({ preserved }) => !preserved);
+    if (lostDomains.length > 0) {
       throw new Error(
-        `Backup incompleto antes da exclusão: ${exportResult.failedDomains
+        `Backup incompleto antes da exclusão: ${lostDomains
           .map(({ domain }) => domain)
           .join(", ")}`,
       );
@@ -193,6 +232,7 @@ export async function deleteAllUserData(setProgress?: ProgressUpdater): Promise<
 export async function importUserData(
   files: File[],
   setProgress?: ProgressUpdater,
+  options: ImportUserDataOptions = {},
 ): Promise<ImportUserDataResult> {
   const allRepos = getRepositories();
   const repoNames = Object.keys(allRepos) as RepoName[];
@@ -202,64 +242,62 @@ export async function importUserData(
   let totalImportedCount = 0;
 
   try {
-    for (const [index, file] of files.entries()) {
+    const sources: ImportSource[] = [];
+    for (const file of files) {
       try {
-        const text = await file.text();
-        const payload = parseImportPayload(text, file.name, repoNames);
-        if (isEncryptedImport(payload)) {
+        sources.push(...await readImportSources(file, options));
+      } catch (error) {
+        failedFiles.push({ fileName: file.name, message: formatImportError(error) });
+      }
+    }
+
+    for (const [index, { fileName, text }] of sources.entries()) {
+      try {
+        const payload = parseImportPayload(text, fileName, repoNames);
+        // Older backups may mix a few unreadable records with good ones: only those are left out.
+        const documents = payload.documents.filter((document) => !isEncryptedRecord(document));
+        const unreadableCount = payload.documents.length - documents.length;
+        if (unreadableCount > 0 && documents.length === 0) {
           throw new Error("Backups JSON criptografados não são mais suportados. Exporte novamente no formato padrão.");
         }
         if (isProtectedUserDataRepo(payload.collection)) {
           skippedProtectedFiles++;
           continue;
         }
-        const repo = allRepos[payload.collection];
 
-        if (!repo.isReady) {
-          await repo.waitUntilReady();
-        }
-
-        setProgress?.({
+        const count = documents.length;
+        const reportProgress = (current: number) => setProgress?.({
           domain: payload.collection,
           current: index + 1,
-          max: files.length,
-          sub: {
-            current: 0,
-            max: payload.documents.length,
-          },
+          max: sources.length,
+          sub: { current, max: count },
         });
+        reportProgress(0);
 
-        if (payload.documents.length > FIREBASE_BATCH_MAX_WRITES) {
-          throw new Error(
-            `A coleção "${payload.collection}" possui ${payload.documents.length} documentos. ` +
-            `O Firebase permite no máximo ${FIREBASE_BATCH_MAX_WRITES} escritas por batch.`,
-          );
+        if (payload.collection === "user") {
+          await restoreUserPreferences(documents);
+        } else {
+          const repo = allRepos[payload.collection] as unknown as BaseRepository<DocumentModel>;
+          if (!repo.isReady) {
+            await repo.waitUntilReady();
+          }
+          // saveAll keeps these objects in memory, so they need the getters of the real model.
+          await repo.saveAll(documents.map((document) =>
+            Object.assign(new repo.modelClass(), document),
+          ));
         }
 
-        await repo.saveAll(payload.documents as any[]);
-
-        setProgress?.({
-          domain: payload.collection,
-          current: index + 1,
-          max: files.length,
-          sub: {
-            current: payload.documents.length,
-            max: payload.documents.length,
-          },
-        });
-
-        importedFiles.push({
-          domain: payload.collection,
-          fileName: file.name,
-          importedCount: payload.documents.length,
-        });
-        totalImportedCount += payload.documents.length;
+        reportProgress(count);
+        importedFiles.push({ domain: payload.collection, fileName, importedCount: count });
+        totalImportedCount += count;
+        if (unreadableCount > 0) {
+          failedFiles.push({
+            fileName,
+            message: `${unreadableCount} registro(s) cifrados com outra chave não foram restaurados.`,
+          });
+        }
       } catch (error) {
-        const message = error instanceof Error ? error.message : "Unknown import error";
-        failedFiles.push({
-          fileName: file.name,
-          message,
-        });
+        failedFiles.push({ fileName, message: formatImportError(error) });
       }
     }
 
@@ -277,6 +315,84 @@ export async function importUserData(
   } finally {
     setProgress?.(null);
   }
+}
+
+type ImportSource = { fileName: string; text: string };
+
+async function readImportSources(file: File, options: ImportUserDataOptions): Promise<ImportSource[]> {
+  const isZip = /\.zip$/i.test(file.name) || (await file.slice(0, 2).text()) === "PK";
+  if (!isZip) {
+    return [{ fileName: file.name, text: await file.text() }];
+  }
+
+  const zip = await import("@zip.js/zip.js");
+  const reader = new zip.ZipReader(new zip.BlobReader(file));
+  try {
+    const entries = await reader.getEntries().catch(() => {
+      throw new Error("O arquivo não é um ZIP válido ou está corrompido.");
+    });
+    const jsonEntries = entries.filter(({ directory, filename }) =>
+      !directory && /\.json$/i.test(filename) && !/(^|\/)export-report\.json$/i.test(filename)
+      && !filename.startsWith(UNREADABLE_FOLDER),
+    );
+    if (jsonEntries.length === 0) {
+      throw new Error("O ZIP não contém nenhum arquivo JSON de backup. Exportações em CSV não podem ser restauradas.");
+    }
+
+    const readAll = async (password?: string) => {
+      const sources: ImportSource[] = [];
+      for (const entry of jsonEntries) {
+        if (entry.directory) continue;
+        const text = await entry.getData(new zip.TextWriter(), { password, checkSignature: true });
+        sources.push({ fileName: `${file.name}/${entry.filename}`, text });
+      }
+      return sources;
+    };
+
+    // Everything is read before anything is written: a bad password or a damaged entry restores nothing.
+    if (!jsonEntries.some(({ encrypted }) => encrypted)) {
+      return await readAll().catch(() => {
+        throw new Error("O ZIP está corrompido e não pôde ser lido.");
+      });
+    }
+
+    let password = options.password?.trim() || null;
+    let retry = false;
+    while (true) {
+      password ??= (await options.requestPassword?.(file.name, retry))?.trim() || null;
+      if (!password) {
+        throw new Error(retry
+          ? "Senha incorreta para este ZIP."
+          : "Este ZIP é protegido por senha. Informe a senha usada na exportação.");
+      }
+      try {
+        return await readAll(password);
+      } catch (error) {
+        if (!(error instanceof Error) || error.message !== zip.ERR_INVALID_PASSWORD) {
+          throw new Error("O ZIP está corrompido e não pôde ser lido.");
+        }
+        password = null;
+        retry = true;
+      }
+    }
+  } finally {
+    await reader.close();
+  }
+}
+
+/** Restores preferences onto the signed-in user, never the credentials or the original owner id. */
+async function restoreUserPreferences(documents: DocumentModel[]): Promise<void> {
+  const { onboardingDone } = (documents[0] ?? {}) as Partial<User>;
+  if (typeof onboardingDone === "boolean") {
+    await getRepositories().user.updateUserData({ onboardingDone });
+  }
+}
+
+function removeCredentials(repoName: RepoName, documents: DocumentModel[]): DocumentModel[] {
+  if (repoName !== "user") return documents;
+  return documents.map((document) => Object.fromEntries(
+    Object.entries(document).filter(([field]) => !USER_CREDENTIAL_FIELDS.includes(field)),
+  ) as unknown as DocumentModel);
 }
 
 export async function toggleEncryptionAndResave(
@@ -326,6 +442,9 @@ export async function toggleEncryptionAndResave(
     }
 
     return newValue;
+  } catch (error) {
+    ProjectStorage.set("disableEncryption", encryptionDisabled ? "true" : "false");
+    throw error;
   } finally {
     setProgress?.(null);
   }
@@ -421,6 +540,10 @@ function formatExportError(error: unknown): string {
   return "Unknown export error";
 }
 
+function formatImportError(error: unknown): string {
+  return error instanceof Error ? error.message : "Unknown import error";
+}
+
 type ImportPayload = {
   schemaVersion?: number;
   collection: RepoName;
@@ -473,8 +596,8 @@ export function parseImportPayload(rawContent: string, fileName: string, repoNam
   };
 }
 
-function importJsonReviver(_key: string, value: unknown): unknown {
-  if (typeof value === "string" && isIsoDateString(value)) {
+function importJsonReviver(key: string, value: unknown): unknown {
+  if (typeof value === "string" && !TEXT_FIELDS.includes(key) && isIsoDateString(value)) {
     return new Date(value);
   }
   return value;

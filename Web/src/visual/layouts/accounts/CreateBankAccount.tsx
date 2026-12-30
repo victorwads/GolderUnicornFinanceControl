@@ -6,8 +6,10 @@ import { ColorPicker } from "@components/ui/color-picker";
 import { SelectList, SelectListOption } from "@components/ui/select-list";
 import { Checkbox } from "@components/ui/checkbox";
 import { DescriptionField } from "@components/ui/description-field";
+import { Label } from "@components/ui/label";
 import { useIsLandscapeLayout } from "@hooks/use-mobile";
 import { cn } from "@lib/utils";
+import DeleteRecord, { type DeleteRecordViewModel } from "@layouts/transactions/DeleteRecord";
 
 export default function CreateBankAccount({
   model: {
@@ -18,6 +20,7 @@ export default function CreateBankAccount({
     setValue,
     watch,
     onSubmit,
+    deletion,
     banks,
     accountTypes,
   }
@@ -87,6 +90,19 @@ export default function CreateBankAccount({
           </div>
         </DescriptionField>
 
+        {isEdit && (
+          <DescriptionField label={Lang.accountArchive.badge} description={Lang.recordDeletion.archiveHint}>
+            <div className="flex items-center gap-2">
+              <Checkbox
+                id="account-archived"
+                checked={watch("archived")}
+                onCheckedChange={(checked) => setValue("archived", !!checked)}
+              />
+              <Label htmlFor="account-archived" className="text-sm font-normal">{Lang.accountArchive.badge}</Label>
+            </div>
+          </DescriptionField>
+        )}
+
         <div className={cn("flex gap-3 pt-4", isLandscapeLayout ? "sticky bottom-0 border-t bg-background/95 py-4 backdrop-blur-[2px] supports-[backdrop-filter]:bg-background/80" : "")}>
           <Button
             type="button"
@@ -100,6 +116,8 @@ export default function CreateBankAccount({
             {isEdit ? Lang.commons.update : Lang.commons.save}
           </Button>
         </div>
+      
+        <DeleteRecord model={deletion} />
       </form>
     </div>
   );
@@ -117,11 +135,14 @@ export interface BankAccountForm {
   type: string;
   color: string;
   includeInTotal: boolean;
+  archived: boolean;
 }
 
 export interface BankAccountViewModel {
   navigate: (route: CreateBankAccountRoute) => void;
   isEdit: boolean;
+  /** Absent on a form that creates. */
+  deletion?: DeleteRecordViewModel;
   register: any;
   handleSubmit: (onValid: (data: BankAccountForm) => void) => (e: any) => void;
   setValue: (field: keyof BankAccountForm, value: any) => void;

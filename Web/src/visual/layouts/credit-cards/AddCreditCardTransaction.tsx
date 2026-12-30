@@ -4,14 +4,18 @@ import { Button } from "@components/ui/button";
 import { Input } from "@components/ui/input";
 import { Textarea } from "@components/ui/textarea";
 import { PriceInput } from "@components/ui/price-input";
-import { SelectList, SelectListOption } from "@components/ui/select-list";
+import { findOption, SelectList, SelectListOption } from "@components/ui/select-list";
 import { MonthYearPicker } from "@components/ui/month-year-picker";
 import { TagsInput } from "@components/ui/tags-input";
 import { DescriptionField } from "@components/ui/description-field";
+import CategoryField, { type CategoryFieldSuggestion } from "@layouts/transactions/CategoryField";
 import { Switch } from "@components/ui/switch";
 import { Label } from "@components/ui/label";
 import { Card } from "@components/ui/card";
 import { TransactionItem } from "@components/TransactionItem";
+import DeleteRecord, { type DeleteRecordViewModel } from "@layouts/transactions/DeleteRecord";
+import RecordState, { type Opening } from "@layouts/transactions/RecordState";
+import EntryKindChoice from "@layouts/accounts/EntryKindChoice";
 
 interface AddCreditCardTransactionProps {
   model: AddCreditCardTransactionViewModel;
@@ -26,10 +30,16 @@ export default function AddCreditCardTransaction({ model }: AddCreditCardTransac
     setValue,
     watch,
     onSubmit,
+    deletion,
+    opening,
+    kind,
+    canChooseKind,
+    setKind,
     cards,
     categories,
-    installmentValue,
+    categorySuggestion,
     installmentPreviews,
+    invoicePeriod,
   } = model;
 
   const amount = watch("amount");
@@ -45,6 +55,15 @@ export default function AddCreditCardTransaction({ model }: AddCreditCardTransac
       minimumFractionDigits: 2,
     }).format(value);
 
+  const cardName = cards.find((card) => card.value === watch("card"))?.label;
+  const categoryName = findOption(categories, category)?.label;
+  // "1x R$ 33,34 + 2x R$ 33,33" when the amount does not divide evenly
+  const installmentSummary = [...new Set(installmentPreviews.map((preview) => preview.value))]
+    .map((value) => `${installmentPreviews.filter((preview) => preview.value === value).length}x ${formatCurrency(value)}`)
+    .join(" + ");
+
+  if (opening) return <RecordState title={Lang.creditcards.editTransaction} opening={opening} onBack={() => navigate(new ToPreviousRoute())} />;
+
   return (
     <div className="min-h-screen bg-background pb-32">
       <header className="sticky top-0 z-40 border-b bg-background/95 backdrop-blur-[2px] supports-[backdrop-filter]:bg-background/80">
@@ -57,6 +76,16 @@ export default function AddCreditCardTransaction({ model }: AddCreditCardTransac
       </header>
 
       <form onSubmit={handleSubmit(onSubmit)} className="p-4 space-y-6 pb-24">
+        {canChooseKind && (
+          <EntryKindChoice
+            label={Lang.entryKind.label}
+            value={kind}
+            options={[{ value: "purchase", label: Lang.entryKind.purchase }, { value: "refund", label: Lang.entryKind.refund }]}
+            onChange={setKind}
+            hint={kind === "refund" ? Lang.entryKind.refundHint : undefined}
+          />
+        )}
+
         <DescriptionField label={Lang.creditcards.account}>
           <SelectList
             options={cards}
@@ -66,11 +95,24 @@ export default function AddCreditCardTransaction({ model }: AddCreditCardTransac
           />
         </DescriptionField>
 
+        <DescriptionField label={Lang.entryKind.purchaseDate} htmlFor="purchase-date">
+          <Input id="purchase-date" type="date" {...register("date")} />
+        </DescriptionField>
+
         <DescriptionField label={Lang.creditcards.invoiceMonth}>
           <MonthYearPicker
-            value={watch("invoiceMonth")}
+            // Opens on the year of the value, which may change by itself
+            key={invoiceMonth?.slice(0, 4)}
+            value={invoiceMonth}
             onChange={(value) => setValue("invoiceMonth", value)}
           />
+          {invoicePeriod && (
+            <p className="text-sm text-muted-foreground" aria-live="polite">
+              {Lang.invoices.closesOn}: {invoicePeriod.closing.toLocaleDateString(CurrentLangInfo.short)}
+              {" • "}
+              {Lang.invoices.dueOn}: {invoicePeriod.due.toLocaleDateString(CurrentLangInfo.short)}
+            </p>
+          )}
         </DescriptionField>
 
         <DescriptionField label={Lang.registry.value}>
@@ -84,15 +126,12 @@ export default function AddCreditCardTransaction({ model }: AddCreditCardTransac
           <Input {...register("description")} placeholder={Lang.registry.descriptionExpensePlaceholder} />
         </DescriptionField>
 
-        <DescriptionField label={Lang.registry.category}>
-          <SelectList
-            options={categories}
-            value={watch("category")}
-            onChange={(value) => setValue("category", value)}
-            placeholder={Lang.timeline.selectCategoriesPlaceholder}
-            allowSelectHeader={true}
-          />
-        </DescriptionField>
+        <CategoryField
+          options={categories}
+          value={watch("category")}
+          onChange={(value) => setValue("category", value)}
+          suggestion={categorySuggestion}
+        />
 
         <DescriptionField label={Lang.registry.tags}>
           <TagsInput
@@ -110,6 +149,7 @@ export default function AddCreditCardTransaction({ model }: AddCreditCardTransac
           />
         </DescriptionField>
 
+        {kind === "purchase" && (
         <Card className="p-4 border-2 border-primary/20 bg-gradient-card">
           <div className="space-y-4">
             <div className="flex items-center justify-between">
@@ -137,11 +177,9 @@ export default function AddCreditCardTransaction({ model }: AddCreditCardTransac
                     max="24"
                     {...register("installments", { valueAsNumber: true })}
                   />
-                  {installments > 1 && amount > 0 && (
+                  {installmentSummary && (
                     <div className="mt-2 p-3 bg-primary/10 rounded-md border border-primary/20">
-                      <p className="text-sm font-medium">
-                        {installments}x {formatCurrency(installmentValue)}
-                      </p>
+                      <p className="text-sm font-medium">{installmentSummary}</p>
                     </div>
                   )}
                 </DescriptionField>
@@ -161,18 +199,15 @@ export default function AddCreditCardTransaction({ model }: AddCreditCardTransac
                         <TransactionItem
                           key={preview.id}
                           title={description || Lang.creditcards.newPurchase}
-                          category={category || Lang.creditcards.purchasesCategory}
-                          amount={-installmentValue}
+                          category={categoryName || Lang.creditcards.purchasesCategory}
+                          amount={-preview.value}
                           date={preview.date}
                           type="expense"
-                          account={watch("card")}
+                          account={cardName}
                           isPaid={preview.isPaid}
                           transactionType="credit"
                           installmentInfo={`${preview.installmentNumber}/${installments}`}
-                          originalDate={invoiceMonth ? 
-                            `${invoiceMonth.split("-")[1]}/${invoiceMonth.split("-")[0]}` 
-                            : undefined
-                          }
+                          originalDate={preview.purchaseDate?.toLocaleDateString(CurrentLangInfo.short)}
                           compact
                         />
                       ))}
@@ -183,6 +218,9 @@ export default function AddCreditCardTransaction({ model }: AddCreditCardTransac
             )}
           </div>
         </Card>
+        )}
+
+        <DeleteRecord model={deletion} />
       </form>
 
       <div className="fixed bottom-0 left-0 right-0 z-30 border-t bg-background/95 backdrop-blur-[2px] supports-[backdrop-filter]:bg-background/80 p-4">
@@ -223,19 +261,29 @@ export interface CreditCardTransactionForm {
   notes: string;
   isInstallment: boolean;
   installments: number;
+  /** Day of the purchase, as `YYYY-MM-DD`. */
+  date: string;
 }
+
+export type CardEntryKind = "purchase" | "refund";
 
 export interface InstallmentPreview {
   id: number;
   date: string;
   monthYear: string;
   installmentNumber: number;
+  value: number;
+  purchaseDate?: Date;
   isPaid: boolean;
 }
 
 export interface AddCreditCardTransactionViewModel {
   navigate: (route: AddCreditCardTransactionRoute) => void;
   isEdit: boolean;
+  /** Absent on a form that creates. */
+  deletion?: DeleteRecordViewModel;
+  /** Present while the opened record cannot be shown yet, or at all. */
+  opening?: Opening;
   register: UseFormRegister<CreditCardTransactionForm>;
   handleSubmit: UseFormHandleSubmit<CreditCardTransactionForm>;
   setValue: UseFormSetValue<CreditCardTransactionForm>;
@@ -243,6 +291,12 @@ export interface AddCreditCardTransactionViewModel {
   onSubmit: (data: CreditCardTransactionForm) => void;
   cards: SelectListOption[];
   categories: SelectListOption[];
-  installmentValue: number;
+  categorySuggestion: CategoryFieldSuggestion;
+  kind: CardEntryKind;
+  /** False for an installment of a purchase, which is not turned into a refund. */
+  canChooseKind: boolean;
+  setKind: (kind: CardEntryKind) => void;
   installmentPreviews: InstallmentPreview[];
+  /** When the chosen invoice closes and is due; absent while there is no card. */
+  invoicePeriod?: { closing: Date; due: Date };
 }

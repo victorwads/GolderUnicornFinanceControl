@@ -4,8 +4,6 @@ import { useNavigate } from "react-router-dom";
 import { Langs, setLanguage } from "@lang";
 import { Density, useCssVars } from "@componentsDeprecated/Vars";
 import { useDensity } from "@contexts/DensityContext";
-import { getServices } from "@services";
-import { ProjectStorage } from "@utils/ProjectStorage";
 import { getVoices, speak } from "@features/assistant/speechSynthesis";
 import {
   getAssistantMicrophoneMode,
@@ -25,14 +23,15 @@ import {
   ToLanguageRoute,
   SettingsViewModel,
 } from "@layouts/settings/Settings";
+import { useAiProviderModel } from "./AiProvider.model";
+import { useFinancialMonthModel } from "./FinancialMonth.model";
+import { useSemanticSearchModel } from "./SemanticSearch.model";
 
 export function useSettingsModel(): SettingsViewModel {
   const router = useNavigate();
   const { density, setDensity: setCssDensity } = useCssVars();
   const { setDensity: setVisualDensity } = useDensity();
-  const { period } = getServices().timeline;
-  const [monthStartDay, setMonthStartDayState] = useState<number[]>(() => [period.getCutOffDay()]);
-  const [monthNameMode, setMonthNameModeState] = useState<"start" | "next">(() => period.getDisplayType());
+  const financialMonth = useFinancialMonthModel();
   const selectedLanguage = SavedLang || "";
   const [assistantMode, setAssistantModeState] = useState<"live" | "manual">(() => getAssistantMode());
   const [microphoneMode, setMicrophoneModeState] = useState<"hold" | "click">(() => getAssistantMicrophoneMode());
@@ -40,6 +39,9 @@ export function useSettingsModel(): SettingsViewModel {
   const [speechRate, setSpeechRateState] = useState(() => getSpeechRate());
   const [availableVoices, setAvailableVoices] = useState<string[]>([]);
   const [selectedVoice, setSelectedVoiceState] = useState(() => getSelectedVoiceName());
+
+  const aiProvider = useAiProviderModel();
+  const semanticSearch = useSemanticSearchModel();
 
   const currentDensity = Number(density.split("-")[1] || 2);
 
@@ -79,20 +81,7 @@ export function useSettingsModel(): SettingsViewModel {
 
   return {
     navigate,
-    monthStartDay,
-    setMonthStartDay: (value) => {
-      const nextDay = value[0];
-      setMonthStartDayState([nextDay]);
-      period.setConfig({ cutOffDay: nextDay });
-      ProjectStorage.set("financeDay", String(nextDay));
-    },
-    monthNameMode,
-    setMonthNameMode: (value) => {
-      const nextMode = value as "start" | "next";
-      setMonthNameModeState(nextMode);
-      period.setConfig({ displayType: nextMode });
-      ProjectStorage.set("financeMode", nextMode);
-    },
+    ...financialMonth,
     currentLanguageLabel: selectedLanguage
       ? Langs[selectedLanguage]?.name ?? CurrentLangInfo.name
       : Lang.visual.settings.languageScreen.deviceDefault(navigator.language),
@@ -129,6 +118,8 @@ export function useSettingsModel(): SettingsViewModel {
         });
       },
     },
+    aiProvider,
+    semanticSearch,
     assistantBehavior: {
       assistantMode,
       onAssistantModeChange: (mode) => {

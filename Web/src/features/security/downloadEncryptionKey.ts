@@ -49,6 +49,7 @@ export async function downloadEncryptionKeyFile(
   anchor.click();
   document.body.removeChild(anchor);
   URL.revokeObjectURL(url);
+  CryptoPassRepository.confirmBackup(uid);
 
   return fileName;
 }

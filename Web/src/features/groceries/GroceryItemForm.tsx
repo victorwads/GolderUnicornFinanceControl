@@ -10,6 +10,7 @@ import { DatePicker } from '@componentsDeprecated/inputs';
 import PriceField from '@componentsDeprecated/fields/PriceField';
 import { ModalScreen } from '@containers/ModalScreen';
 import BarcodeScanner from './BarcodeScanner';
+import './legacyScreen.css';
 
 const GroceryItemForm = () => {
   const { id } = useParams();
@@ -79,7 +80,7 @@ const GroceryItemForm = () => {
     navigate(-1);
   };
 
-  return <ModalScreen title={id ? Lang.groceries.editItem : Lang.groceries.addItem}>
+  return <div className="legacy-screen"><ModalScreen title={id ? Lang.groceries.editItem : Lang.groceries.addItem}>
     <Field label={Lang.groceries.name} value={name} onChange={setName} />
     <Field label={Lang.groceries.barcode} value={barcode || ''} onChange={setBarcode} />
     <BarcodeScanner onScan={(code) => { setBarcode(code); }} />
@@ -88,11 +89,11 @@ const GroceryItemForm = () => {
     <Field label={Lang.groceries.quantity} value={String(quantity)} onChange={(v) => setQuantity(Number(v))} />
     <PriceField label={Lang.groceries.paidPrice} price={paidPrice} onChange={setPaidPrice} />
     <Field label={Lang.groceries.storageLocation} value={location} onChange={setLocation} />
-    <div>
+    <div className="PantryActions">
       <Button text={Lang.commons.cancel} onClick={() => navigate(-1)} />
       <Button text={Lang.commons.save} onClick={saveItem} />
     </div>
-  </ModalScreen>;
+  </ModalScreen></div>;
 };
 
 export default GroceryItemForm;

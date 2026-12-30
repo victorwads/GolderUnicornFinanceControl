@@ -56,6 +56,8 @@ services:
   firebase:
     build:
       context: ./Firebase
+    environment:
+      FIREBASE_DATA_DIR: ${FIREBASE_DATA_DIR:-./Firebase/data}
     volumes:
       - ./.firebaserc:/app/.firebaserc
       - ./firebase.json:/app/firebase.json

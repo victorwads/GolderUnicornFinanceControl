@@ -72,7 +72,32 @@ const ptBR: SettingsModuleTranslation = {
         name: "Clique para começar / Clique para parar",
         description: "Clique uma vez para iniciar, clique novamente para finalizar",
       },
-    }
+    },
+    semanticSearch: {
+      title: "Busca por significado",
+      description: "O assistente encontra registros parecidos mesmo com outras palavras, como \"conta de luz\" para \"ENEL\". Tudo acontece neste aparelho: seus textos não são enviados.",
+      offer: (megabytes) => `É preciso baixar um modelo de ${megabytes} MB, uma única vez. Prefira usar Wi-Fi.`,
+      alreadyDownloaded: "O modelo já está neste aparelho.",
+      terms: "Ao continuar, você aceita os termos do modelo:",
+      accept: (megabytes) => `Baixar ${megabytes} MB e ligar`,
+      turnOn: "Ligar",
+      idle: "Ligada. O modelo abre quando você usar a busca do assistente.",
+      loading: (percent) => `Preparando o modelo: ${percent}%`,
+      unencrypted: "Recurso experimental: os vetores ficam neste aparelho sem criptografia e indicam o sentido dos seus lançamentos.",
+      reading: "Lendo seus registros…",
+      indexing: (done, total) => `Preparando seus registros: ${done} de ${total}`,
+      paused: (done, total) => `Pausada em ${done} de ${total} registros.`,
+      ready: (total) => `Pronta: ${total} registros.`,
+      partial: "Parte do histórico não está neste aparelho e fica fora desta busca.",
+      failed: "Não foi possível abrir o modelo. A busca continua funcionando pelas palavras.",
+      incompatible: "Este aparelho não é compatível com a busca por significado. Use um computador com navegador compatível.",
+      gpuLost: "A placa gráfica parou de responder. Até você abrir o app de novo, a busca usa só as palavras.",
+      retry: "Tentar de novo",
+      pause: "Pausar",
+      resume: "Continuar",
+      remove: "Desligar e apagar",
+      removeConfirm: "Apagar deste aparelho o modelo e tudo o que foi preparado para a busca? Seus registros não mudam.",
+    },
   }
 };
 
