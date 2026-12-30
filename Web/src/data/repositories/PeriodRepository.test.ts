@@ -364,7 +364,9 @@ it("goes on answering after another device deleted everything while this one was
   fake.remoteSet(path("_wiped"), await current.encrypt({ _deletedAt: new Date(), _updatedAt: Timestamp.now() }));
   fake.push();
   await flush();
-  await expect(repo.loadPeriod(month("2026-07"))).resolves.toMatchObject({ complete: true });
+  await repo.loadPeriod(month("2026-07"));
+  // What was read again has to be noted as read, or totals and balances stay unavailable
+  await expect(repo.loadPeriod(month("2026-07"), { localOnly: true })).resolves.toMatchObject({ complete: true });
 });
 
 it("reads the months again after another device deleted everything", async () => {
