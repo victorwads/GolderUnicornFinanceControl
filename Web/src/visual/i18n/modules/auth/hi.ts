@@ -31,6 +31,13 @@ const hi: AuthModuleTranslation = {
       keyDownloadErrorTitle: "Failed to download key",
       savePassword: "Save password"
     },
+    encryptionProgress: {
+      title: "आपका डेटा सुरक्षित किया जा रहा है",
+      keepOpen: "पूरा होने तक यह स्क्रीन खुली रखें।",
+      background: "आप ऐप का उपयोग जारी रख सकते हैं।",
+      preparing: "आपका डेटा तैयार किया जा रहा है",
+      records: (label, current, max) => `${label}: ${max} में से ${current}`,
+    },
     encryptionUnlock: {
       title: "Unlock encryption",
       description: "Enter your password to access your local data.",

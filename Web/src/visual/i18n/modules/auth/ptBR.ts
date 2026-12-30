@@ -31,6 +31,13 @@ const ptBR: AuthModuleTranslation = {
       keyDownloadErrorTitle: "Falha ao baixar a chave",
       savePassword: "Salvar senha"
     },
+    encryptionProgress: {
+      title: "Protegendo seus dados",
+      keepOpen: "Mantenha esta tela aberta até terminar.",
+      background: "Você pode continuar usando o app.",
+      preparing: "Preparando seus dados",
+      records: (label, current, max) => `${label}: ${current} de ${max}`,
+    },
     encryptionUnlock: {
       title: "Desbloquear criptografia",
       description: "Digite sua senha para acessar seus dados locais.",

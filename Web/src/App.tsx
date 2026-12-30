@@ -15,12 +15,18 @@ import { clearSemanticSearch } from '@features/semantic-search/services/semantic
 import EncryptionSetupPage from '@pages/auth/EncryptionSetup.page';
 import EncryptionUnlockPage from '@pages/auth/EncryptionUnlock.page';
 import { Progress } from './data/crypt/progress';
-import { FloatingProgress } from '@componentsDeprecated/progress/FloatingProgress';
+import { EncryptionProgress, EncryptionProgressInfo } from '@components/EncryptionProgress';
 import AppLoading from '@layouts/core/AppLoading';
 
 let startedUserId: string | null = null;
 let callBack: (needPass: boolean, dbUser: User | null) => void = () => {};
 let progressCallback: (progress: Progress | null) => void = () => {};
+
+function toProgressInfo({ filename, ...progress }: Progress): EncryptionProgressInfo {
+  const names: Record<string, string> = Lang.visual.assistant.adapter.domains;
+  const name = names[filename];
+  return { ...progress, label: name ? name[0].toUpperCase() + name.slice(1) : Lang.auth.encryptionProgress.preparing };
+}
 
 async function initUser(currentUser: FirebaseUser) {
   const { uid } = currentUser;
@@ -118,8 +124,10 @@ function App() {
     setNeedPass(false);
   };
 
+  const isEntering = Boolean(firebaseUser && dbUser && (needPass || needBackup));
+
   return <>
-    <FloatingProgress progress={progress} />
+    <EncryptionProgress progress={progress && toProgressInfo(progress)} blocking={isEntering} />
     {firebaseUser && dbUser && (needPass || needBackup)
       ? (
         needPass && dbUser.privateHash
