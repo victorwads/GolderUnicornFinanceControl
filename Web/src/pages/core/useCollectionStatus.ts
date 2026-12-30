@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react";
 
 import { INTERNAL_CATEGORY_IDS } from "@models";
-import getRepositories, { waitUntilReady } from "@repositories";
+import getRepositories, { waitUntilLocal } from "@repositories";
 import type { CollectionStatus } from "@components/CollectionStatus";
 import { retryWhileMissing } from "./retryWhileMissing";
 
@@ -29,7 +29,7 @@ export function useCollectionStatus(name: CollectionName): CollectionStatus {
     const check = async () => {
       let known = false;
       try {
-        await waitUntilReady(name);
+        await waitUntilLocal(name);
         if (!active) return;
         // While it listens, the repository also learns that the server confirmed the list
         stop ??= getRepositories()[name].addUpdatedEventListenner(check);

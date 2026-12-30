@@ -26,27 +26,44 @@ export function store(value: any): any {
 function compare(actual: any, expected: any): number | null {
   const a = actual instanceof Timestamp ? "timestamp" : typeof actual;
   const b = expected instanceof Timestamp ? "timestamp" : typeof expected;
+  // Until the server answers, its time is later than any other
+  if (sentinelOf(actual) === "serverTimestamp") return b === "timestamp" ? 1 : null;
   if (a !== b) return null;
-  if (a === "timestamp") return actual.toMillis() - expected.toMillis();
+  if (a === "timestamp") return (actual > expected ? 1 : actual < expected ? -1 : 0);
   return actual < expected ? -1 : actual > expected ? 1 : 0;
 }
 
 /** increment() and deleteField(), as the SDK creates them. */
 const sentinelOf = (value: any): string | undefined => value?._methodName;
 
-/** Merge of setDoc(): maps field by field, everything else replaced. */
-export function mergeData(base: Data | undefined, data: Data): Data {
+/** Merge of setDoc(): maps field by field, everything else replaced. Only the server gives a `time`. */
+export function mergeData(base: Data | undefined, data: Data, time?: Timestamp): Data {
   const result: Data = { ...base };
   for (const [key, value] of Object.entries(data)) {
     if (sentinelOf(value) === "deleteField") delete result[key];
+    else if (time && sentinelOf(value) === "serverTimestamp") result[key] = time;
     else if (sentinelOf(value) === "increment") result[key] = (typeof result[key] === "number" ? result[key] : 0) + value._operand;
-    else if (value && value.constructor === Object) result[key] = mergeData(result[key]?.constructor === Object ? result[key] : {}, value);
+    else if (value && value.constructor === Object) result[key] = mergeData(result[key]?.constructor === Object ? result[key] : {}, value, time);
     else result[key] = value;
   }
   return result;
 }
 
+/** What data() gives: null while the server did not tell its time. */
+const read = (data: Data): Data => Object.fromEntries(Object.entries(store(data)).map(([key, value]) => (
+  [key, sentinelOf(value) === "serverTimestamp" ? null : value]
+)));
+
 export class FakeFirestore {
+  /** The clock of the server, which has more digits than a Date. */
+  serverTime = () => Date.now();
+  /** In microseconds, by server: the devices that share it never see its time go back. */
+  private static last = new WeakMap<Map<string, Data>, number>();
+  protected now(): Timestamp {
+    const time = Math.max(this.serverTime() * 1000, (FakeFirestore.last.get(this.server) ?? 0) + 1);
+    FakeFirestore.last.set(this.server, time);
+    return new Timestamp(Math.floor(time / 1e6), (time % 1e6) * 1000);
+  }
   server = new Map<string, Data>();
   local = new Map<string, Data>();
   online = true;
@@ -61,8 +78,9 @@ export class FakeFirestore {
   wholeReads: string[] = [];
   /** Number of operations of each committed batch. */
   batches: number[] = [];
-  private pending: { ops: [string, Data | null][]; undo: Map<string, Data | undefined>; resolve: () => void; reject: (e: Error) => void }[] = [];
+  private pending: { ops: [string, Data | null, boolean][]; undo: Map<string, Data | undefined>; resolve: () => void; reject: (e: Error) => void }[] = [];
   protected listeners = new Set<{ ref: Ref; next: (snap: any) => void; known: Map<string, Data> }>();
+  private told = new WeakSet<object>();
   private nextId = 0;
 
   /** A change made by another device. */
@@ -76,10 +94,16 @@ export class FakeFirestore {
     queue.forEach((write) => this.deliver(write));
   }
 
+  /** The app was closed. */
+  stopListeners() { this.listeners.clear(); }
+
   /** Sends to the listeners what changed on the server. */
   push() {
     for (const listener of this.listeners) {
-      for (const [path, data] of this.select(this.server, listener.ref)) if (this.local.get(path) !== data) this.listenerReads++;
+      // Everything is sent for a query that starts, even what the device already has
+      const isNew = !this.told.has(listener);
+      this.told.add(listener);
+      for (const [path, data] of this.select(this.server, listener.ref)) if (isNew || this.local.get(path) !== data) this.listenerReads++;
       this.pull(listener.ref);
       const now = new Map(this.select(this.local, listener.ref));
       const changes: any[] = [];
@@ -104,7 +128,7 @@ export class FakeFirestore {
     return {
       id: idOf(path), ref: { kind: "doc", id: idOf(path), path },
       exists: () => data !== undefined,
-      data: () => data && store(data),
+      data: () => data && read(data),
       metadata: { fromCache, hasPendingWrites: this.isPending(path) },
     };
   }
@@ -149,26 +173,28 @@ export class FakeFirestore {
       write.reject(this.writeError);
       return;
     }
-    write.ops.forEach(([path]) => {
-      const data = this.local.get(path);
-      if (data) this.server.set(path, data);
+    // A merge only takes the fields it has, over what the server has by then
+    const time = this.now();
+    write.ops.forEach(([path, data, merge]) => {
+      if (data) this.server.set(path, mergeData(merge ? this.server.get(path) : undefined, data, time));
       else this.server.delete(path);
+      const local = this.local.get(path);
+      if (local && !this.isPending(path)) this.local.set(path, mergeData({}, local, time));
     });
     write.resolve();
   }
 
   protected write(ops: [string, Data | null, boolean][]): Promise<void> {
     const undo = new Map<string, Data | undefined>();
-    const applied: [string, Data | null][] = ops.map(([path, data, merge]) => {
+    const sent = ops.map(([path, data, merge]): [string, Data | null, boolean] => [path, data && store(data), merge]);
+    sent.forEach(([path, data, merge]) => {
       if (!undo.has(path)) undo.set(path, this.local.get(path));
       const base = merge ? this.local.get(path) ?? this.server.get(path) ?? {} : {};
-      const next = data && mergeData(base, store(data));
-      if (next) this.local.set(path, next);
+      if (data) this.local.set(path, mergeData(base, data));
       else this.local.delete(path);
-      return [path, next];
     });
     return new Promise((resolve, reject) => {
-      const write = { ops: applied, undo, resolve, reject };
+      const write = { ops: sent, undo, resolve, reject };
       if (this.online) this.deliver(write);
       else this.pending.push(write);
     });
@@ -254,6 +280,7 @@ export class FakeFirestore {
     runTransaction: async (_db: unknown, update: (transaction: any) => Promise<any>): Promise<any> => {
       if (!this.online) throw new Error("unavailable");
       const writes: [string, Data][] = [];
+      const time = this.now();
       const read = new Map<string, Data | undefined>();
       const result = await update({
         get: async (ref: DocRef) => {
@@ -262,7 +289,7 @@ export class FakeFirestore {
         },
         set: (ref: DocRef, data: Data, options: { merge?: boolean } = {}) => {
           const written = writes.filter(([path]) => path === ref.path).pop()?.[1] ?? this.server.get(ref.path);
-          writes.push([ref.path, options.merge ? mergeData(written, store(data)) : store(data)]);
+          writes.push([ref.path, mergeData(options.merge ? written : undefined, store(data), time)]);
         },
       });
       // As the server does: starts again when something it read changed meanwhile

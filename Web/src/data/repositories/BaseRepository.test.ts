@@ -127,6 +127,48 @@ describe("sync cursor", () => {
     expect(ids(await (await open()).getAll())).toContain("late");
   });
 
+  it("reads everything when the browser erased the documents, even if a recent change arrives", async () => {
+    vi.useFakeTimers({ toFake: ["Date"], now: new Date("2026-07-20T12:00:00") });
+    for (const id of ["a", "b"]) fake.remoteSet(path(id), { _updatedAt: new Date("2026-07-01") });
+    await (await open()).getAll();
+    fake.local.clear();
+    fake.remoteSet(path("recent"), { _updatedAt: new Date("2026-07-20T11:00:00") });
+    expect(ids(await (await open()).getAll())).toEqual(["a", "b", "recent"]);
+  });
+
+  it("forgets what another device deleted, when it deletes everything", async () => {
+    vi.useFakeTimers({ toFake: ["Date"], now: new Date("2026-07-20T12:00:00") });
+    const day = (count: number) => vi.setSystemTime(new Date("2026-07-20T12:00:00").getTime() + count * DAY);
+    const other = new FakeFirestore();
+    const storage = new Map<string, string>();
+    /** The other device has its own cache and its own record, over the same server. */
+    const swap = () => {
+      const here = new Map(Object.entries({ ...localStorage }));
+      localStorage.clear();
+      storage.forEach((value, key) => localStorage.setItem(key, value));
+      storage.clear();
+      here.forEach((value, key) => storage.set(key, value as string));
+      [fake.local, other.local] = [other.local, fake.local];
+    };
+    await (await open()).saveAll([new Item("a", 1), new Item("b", 2)]);
+    day(1);
+    expect(ids(await (await open()).getAll())).toEqual(["a", "b"]);
+    swap();
+    day(2);
+    const deleting = await open();
+    await deleting.deleteAll();
+    await deleting.saveAll([new Item("c", 3)]);
+    swap();
+    for (const count of [3, 4]) {
+      day(count);
+      fake.serverReads = [];
+      const repo = await open();
+      expect(ids(await repo.getAll())).toEqual(["c"]);
+      // The first finds the mark and reads what there is. After that, nothing new
+      expect(fake.serverReads).toEqual(count === 3 ? [2, 2] : [0]);
+    }
+  });
+
   it("does a full sync when the disk cache was dropped but the cursor was not", async () => {
     fake.remoteSet(path("old"), { _updatedAt: new Date(Date.now() - 90 * DAY) });
     await (await open()).getAll();
@@ -139,28 +181,6 @@ describe("sync cursor", () => {
     setOnline(false);
     await (await open()).getAll();
     expect(Object.keys(localStorage)).toEqual([]);
-  });
-
-  it("detects by count what the cursor cannot see, and tells the listeners", async () => {
-    const old = new Date(Date.now() - 90 * DAY);
-    fake.remoteSet(path("kept"), { _updatedAt: old });
-    fake.remoteSet(path("hard-deleted"), { _updatedAt: old });
-    await (await open()).getAll();
-    fake.remoteDelete(path("hard-deleted"));
-
-    const repo = await open();
-    const listener = vi.fn();
-    repo.addUpdatedEventListenner(listener);
-    await repo.getAll();
-    await flush();
-    expect(ids(repo.getCache())).toEqual(["kept"]);
-    expect(listener).toHaveBeenCalled();
-
-    fake.remoteSet(path("without-date"), { value: 1 });
-    const next = await open();
-    await next.getAll();
-    await flush();
-    expect(ids(next.getCache())).toEqual(["kept", "without-date"]);
   });
 
   it("publishes what a later sync brings", async () => {
@@ -185,6 +205,42 @@ describe("sync cursor", () => {
 
     expect(ids(await (await openSecret()).getAll())).toEqual(["date", "number", "timestamp"]);
     expect(fake.serverReads).toHaveLength(2);
+  });
+});
+
+describe("showing what is on the device first", () => {
+  it("does not wait for the server, and tells the listeners when it answers", async () => {
+    fake.remoteSet(path("a"), { value: 1, _updatedAt: new Date() });
+    await (await open()).getAll();
+    fake.remoteSet(path("b"), { value: 2, _updatedAt: new Date() });
+    let answer = () => {};
+    const getDocs = fake.api.getDocs;
+    fake.api.getDocs = async (ref) => { await new Promise<void>((resolve) => { answer = resolve; }); return getDocs(ref); };
+
+    const repo = await open();
+    const listener = vi.fn();
+    repo.addUpdatedEventListenner(listener);
+    await repo.waitUntilLocal();
+    expect(ids(repo.getCache())).toEqual(["a"]);
+    expect(repo.isReady).toBe(false);
+    await flush();
+    listener.mockClear();
+    answer();
+    await repo.waitUntilReady();
+    await flush();
+    expect(ids(repo.getCache())).toEqual(["a", "b"]);
+    expect(listener).toHaveBeenCalled();
+  });
+
+  it("waits for the server when there is nothing here, or the browser erased it", async () => {
+    fake.remoteSet(path("a"), { value: 1, _updatedAt: new Date() });
+    const first = await open();
+    await first.waitUntilLocal();
+    expect(ids(first.getCache())).toEqual(["a"]);
+    fake.local.clear();
+    const second = await open();
+    await second.waitUntilLocal();
+    expect(ids(second.getCache())).toEqual(["a"]);
   });
 });
 
@@ -319,9 +375,10 @@ describe("writes", () => {
     await repo.saveAll(Array.from({ length: 1001 }, (_, i) => new Item(`i${i}`, i)));
     expect(fake.batches).toEqual([400, 400, 201]);
     await repo.deleteAll();
-    expect(fake.batches.slice(3)).toEqual([400, 400, 201]);
-    expect(fake.server.size).toBe(0);
-    expect(repo.getCache(true)).toEqual([]);
+    // One more in each: what tells it to the other devices
+    expect(fake.batches.slice(3)).toEqual([401, 401, 202]);
+    expect([...fake.server.keys()]).toEqual([path("_wiped")]);
+    expect(repo.getCache()).toEqual([]);
   });
 
   it("creates ids and keeps related models in the same batch", async () => {

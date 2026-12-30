@@ -8,7 +8,8 @@ type InvoiceMonthResult<Model> = { complete: boolean; items: Model[] };
 
 /** A collection that can read the documents of one invoice month, of every card. */
 interface InvoiceMonthRepository<Model> {
-  loadInvoiceMonth(year: number, month: number): Promise<InvoiceMonthResult<Model>>;
+  /** `localOnly`: only what is on this device, without waiting for the server. */
+  loadInvoiceMonth(year: number, month: number, options?: { localOnly?: boolean }): Promise<InvoiceMonthResult<Model>>;
   addUpdatedEventListenner(listener: () => void): () => void;
 }
 
@@ -39,12 +40,12 @@ export class InvoiceService {
     private entries: CardEntryRepository
   ) {}
 
-  async loadMonth(month: InvoiceMonth): Promise<MonthInvoices> {
+  async loadMonth(month: InvoiceMonth, options?: { localOnly?: boolean }): Promise<MonthInvoices> {
     const previous = getPreviousMonth(month);
     const [previousInvoices, invoices, entries] = await Promise.all([
-      this.invoices.loadInvoiceMonth(previous.year, previous.month),
-      this.invoices.loadInvoiceMonth(month.year, month.month),
-      this.entries.loadInvoiceMonth(month.year, month.month),
+      this.invoices.loadInvoiceMonth(previous.year, previous.month, options),
+      this.invoices.loadInvoiceMonth(month.year, month.month, options),
+      this.entries.loadInvoiceMonth(month.year, month.month, options),
     ]);
     return {
       complete: previousInvoices.complete && invoices.complete && entries.complete,
@@ -57,20 +58,32 @@ export class InvoiceService {
     return this.watch(() => this.loadMonth(month), onChange, onError);
   }
 
-  private watch<Result>(load: () => Promise<Result>, onChange: (result: Result) => void, onError: (error: unknown) => void): () => void {
+  /** @param loadLocal what is on this device, shown until the first answer of the server. */
+  private watch<Result>(
+    load: () => Promise<Result>, onChange: (result: Result) => void, onError: (error: unknown) => void,
+    loadLocal?: () => Promise<Result | undefined>
+  ): () => void {
     let active = true;
+    let isAnswered = false;
     let request = 0;
     let timer: ReturnType<typeof setTimeout> | undefined;
     const reload = async () => {
       const current = ++request;
+      const isCurrent = () => active && current === request;
       try {
+        const local = isAnswered ? undefined : await loadLocal?.();
+        if (local && isCurrent()) onChange(local);
         const result = await load();
-        if (active && current === request) onChange(result);
+        if (!isCurrent()) return;
+        isAnswered = true;
+        onChange(result);
       } catch (error) {
-        if (active && current === request) onError(error);
+        if (isCurrent()) onError(error);
       }
     };
     const schedule = () => {
+      // What was asked before this change must not be shown after it
+      request++;
       clearTimeout(timer);
       timer = setTimeout(reload, UPDATE_DELAY_MS);
     };
@@ -83,20 +96,31 @@ export class InvoiceService {
     };
   }
 
-  /** The current invoice of each card, by card id. Only cards with different closing days need more than one month. */
+  /**
+   * The current invoice of each card, by card id: first the ones on this device, and again when the server
+   * answers. Only cards with different closing days need more than one month.
+   */
   watchCurrent(
     getCards: () => CreditCard[], onChange: (invoices: Map<string, InvoiceSummary>) => void, onError: (error: unknown) => void
   ): () => void {
-    return this.watch(async () => {
-      const cards = getCards().map((card) => ({ id: card.id, month: getCurrentInvoiceMonth(card) }));
-      const months = new Map(cards.map(({ month }) => [`${month.year}-${month.month}`, this.loadMonth(month)]));
-      const summaries = await Promise.all(cards.map(async ({ id, month }) => {
-        const { complete, get } = await months.get(`${month.year}-${month.month}`)!;
-        return complete ? get(id) : undefined;
+    const load = async (localOnly: boolean) => {
+      const months = new Map<string, Promise<MonthInvoices>>();
+      const summaries = await Promise.all(getCards().map(async (card) => {
+        const month = getCurrentInvoiceMonth(card);
+        const key = `${month.year}-${month.month}`;
+        if (!months.has(key)) months.set(key, this.loadMonth(month, { localOnly }));
+        const { complete, get } = await months.get(key)!;
+        return complete ? get(card.id) : undefined;
       }));
       // Without all of a month the total would be wrong
       return new Map(summaries.filter((summary) => summary !== undefined).map((summary) => [summary.cardId, summary]));
-    }, onChange, onError);
+    };
+    return this.watch(() => load(false), onChange, onError, async () => {
+      const count = getCards().length;
+      const local = await load(true);
+      // What is missing here may still come from the server
+      return local.size === count ? local : undefined;
+    });
   }
 
   /** Closed invoices still to be paid. They do not depend on the entries, which are not read. */

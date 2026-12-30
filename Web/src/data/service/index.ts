@@ -1,7 +1,7 @@
 import { getCurrentUser } from "@configs";
-import getRepositories, { getBalanceSnapshots, readLocalFinancialMonth, Repositories } from "@repositories";
+import getRepositories, { getBalanceCache, readLocalFinancialMonth, Repositories } from "@repositories";
 
-import { BalanceService, BalanceSnapshotStore } from "./BalanceService";
+import { BalanceService, BalanceCache } from "./BalanceService";
 import { InvoiceService } from "./InvoiceService";
 import TimelineService from "./TimelineService";
 import FinancialMonthPeriod from "../utils/FinancialMonthPeriod";
@@ -24,7 +24,7 @@ export type ServicesInstance = {
 let servicesInstances: ServicesInstance | null = null;
 
 export function resetServices(
-  uid: string, repositories: Repositories, snapshots: BalanceSnapshotStore = getBalanceSnapshots()
+  uid: string, repositories: Repositories, snapshots: BalanceCache = getBalanceCache()
 ): Services {
   if (servicesInstances?.uid === uid) return servicesInstances.instances;
   clearServices();
@@ -36,8 +36,8 @@ export function resetServices(
   // The balances wait for the financial month of the person, and follow it when it changes
   const userPeriod = user.getFinancialMonth()
     .catch((error) => console.warn("Could not read the financial month", error));
-  const syncPeriod = async () => {
-    await userPeriod;
+  const syncPeriod = async (localOnly?: boolean) => {
+    if (!localOnly) await userPeriod;
     const { day: cutOffDay, mode: displayType } = readLocalFinancialMonth();
     period.setConfig({ cutOffDay, displayType });
   };

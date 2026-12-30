@@ -9,7 +9,7 @@ import TimelineService from '../../data/service/TimelineService';
 import { useTimelineModel } from './Timeline.model';
 
 const { repositories, services } = vi.hoisted(() => ({ repositories: {} as any, services: {} as any }));
-vi.mock('@repositories', () => ({ default: () => repositories, waitUntilReady: async () => undefined }));
+vi.mock('@repositories', () => ({ default: () => repositories, waitUntilReady: async () => undefined, waitUntilLocal: async () => undefined }));
 vi.mock('@services', () => ({ getServices: () => services, sumBalances: () => 0, getBalanceStatus: () => 'current' }));
 
 process.env.TZ = 'America/Sao_Paulo';
@@ -41,7 +41,7 @@ describe('timeline model in America/Sao_Paulo', () => {
     repositories.creditCards = { getLocalById: () => undefined, addUpdatedEventListenner: listen };
     repositories.creditCardsInvoices = Object.assign(new FakePeriodRepository([], () => undefined), { addUpdatedEventListenner: listen });
     services.timeline = new TimelineService(repositories, new FinancialMonthPeriod(1));
-    services.balance = { watch: () => () => undefined };
+    services.balance = { watch: () => () => undefined, prepareLocal: () => undefined };
     Object.defineProperty(navigator, 'onLine', { value: true, configurable: true });
   });
   async function open(path: string) {

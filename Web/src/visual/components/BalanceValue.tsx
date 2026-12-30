@@ -1,8 +1,8 @@
 import { Skeleton } from "@components/ui/skeleton";
 import { cn } from "@lib/utils";
 
-/** Outdated: the last value known, before changes this device cannot sum. Unavailable: none is known. */
-export type BalanceStatus = "loading" | "current" | "outdated" | "unavailable";
+/** Unavailable: part of the entries is not on this device. */
+export type BalanceStatus = "loading" | "current" | "unavailable";
 
 interface BalanceValueProps {
   value: number | null | undefined;
@@ -12,7 +12,7 @@ interface BalanceValueProps {
   noteClassName?: string;
 }
 
-/** The only way to show an account balance: a value that is not current always says so. */
+/** The only way to show an account balance: one that is not known says so. */
 export function BalanceValue({ value, status, className, skeletonClassName, noteClassName }: BalanceValueProps) {
   const note = cn("block text-xs font-normal text-muted-foreground", noteClassName);
   if (status === "unavailable") return <span role="status" className={note}>{Lang.timeline.balanceUnavailable}</span>;
@@ -20,7 +20,6 @@ export function BalanceValue({ value, status, className, skeletonClassName, note
   return (
     <span className={cn("block", className)}>
       {value.toLocaleString(CurrentLangInfo.short, { style: "currency", currency: "BRL", minimumFractionDigits: 2 })}
-      {status === "outdated" && <span role="status" className={note}>{Lang.timeline.balanceOutdated}</span>}
     </span>
   );
 }

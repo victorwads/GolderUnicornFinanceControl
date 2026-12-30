@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { AccountsRegistry, RegistryType } from '@models';
 import { clearServices, getServices, resetServices } from '.';
-import { FakePeriodRepository, FakeSnapshotStore } from './testing/fakePeriodData';
+import { FakePeriodRepository, FakeBalanceCache } from './testing/fakePeriodData';
 
 const entry = (value: number, date: Date) => new AccountsRegistry('t', RegistryType.ACCOUNT, 'a', value, '', date, true);
 
@@ -18,7 +18,7 @@ describe('resetServices', () => {
       accountTransactions: new FakePeriodRepository([entry(10, new Date(2026, 0, 5)), entry(5, new Date(2026, 0, 15))], ({ date }) => date),
       creditCardsInvoices: new FakePeriodRepository([], () => undefined),
       user,
-    } as any, new FakeSnapshotStore(getPeriod()));
+    } as any, new FakeBalanceCache(getPeriod()));
     expect(getServices().balance).toBe(balance);
 
     // January 9th is still in the month that ends on the 9th

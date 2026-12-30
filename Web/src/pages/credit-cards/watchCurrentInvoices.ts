@@ -8,8 +8,12 @@ import { getServices, type InvoiceSummary } from "@services";
  */
 export function watchCurrentInvoices(onChange: (invoices: Map<string, InvoiceSummary | null>) => void): () => void {
   const { creditCards } = getRepositories();
+  /** What decides which invoice is the current one of each card. */
+  const describeCards = () => JSON.stringify(creditCards.getCache().map(({ id, closingDay, dueDay }) => [id, closingDay, dueDay]));
+  let cards = "";
   let stop = () => {};
   const start = () => {
+    cards = describeCards();
     stop();
     stop = getServices().invoices.watchCurrent(() => creditCards.getCache(), (found) => {
       const invoices = new Map(creditCards.getCache().map(({ id }) => [id, found.get(id) ?? null]));
@@ -23,7 +27,7 @@ export function watchCurrentInvoices(onChange: (invoices: Map<string, InvoiceSum
   const retry = retryWhileMissing(start);
 
   start();
-  const stopCards = creditCards.addUpdatedEventListenner(start);
+  const stopCards = creditCards.addUpdatedEventListenner(() => { if (describeCards() !== cards) start(); });
   return () => {
     retry.stop();
     stop();

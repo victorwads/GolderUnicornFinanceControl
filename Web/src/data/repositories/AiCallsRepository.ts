@@ -5,6 +5,7 @@ import { Collections } from "../firebase/Collections";
 import {
   arrayUnion, getDocs, limit, orderBy, query, startAfter, where,
   type DocumentData, type Query, type QueryDocumentSnapshot,
+  Timestamp,
 } from "firebase/firestore";
 import { addResourceUse } from "./ResourcesUseRepositoryShared";
 
@@ -63,7 +64,7 @@ export default class AiCallsRepository extends BaseRepository<AiCallContext> {
   }
 
   protected override createListenerQuery() {
-    return this.createUpdatedSinceQuery(new Date(this.openedAt - CLOCK_OVERLAP_MS));
+    return this.createUpdatedSinceQuery(Timestamp.fromMillis(this.openedAt - CLOCK_OVERLAP_MS));
   }
 
   /**
@@ -130,10 +131,10 @@ export default class AiCallsRepository extends BaseRepository<AiCallContext> {
     return model._deletedAt ? undefined : model;
   }
 
-  public override set(model: AiCallContext | DocumentData, merge = false, update = true) {
+  public override set(model: AiCallContext | DocumentData, merge = false) {
     // The instance stays in memory: it counts in this month even when it started before
     if (model instanceof AiCallContext) model._updatedAt = new Date();
-    return super.set(model, merge, update);
+    return super.set(model, merge);
   }
 
   public override async deleteAll(): Promise<void> {

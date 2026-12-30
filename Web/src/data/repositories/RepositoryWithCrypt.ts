@@ -1,6 +1,6 @@
 import {
   deleteField, doc, DocumentData, DocumentReference, FieldValue, getDoc, getDocFromCache,
-  or, query, Query, runTransaction, Timestamp, where,
+  limit, or, orderBy, query, Query, runTransaction, serverTimestamp, Timestamp, where,
 } from "firebase/firestore";
 
 import { DocumentModel } from "@models";
@@ -45,17 +45,28 @@ export default abstract class RepositoryWithCrypt<Model extends DocumentModel> e
   }
 
   /**
-   * `_updatedAt` exists in two forms: set() stores a Timestamp, while saveAll() and
-   * delete() store the encrypted number. Firestore ranges only match values of the same
-   * type, so both are needed. Date encryption is deterministic and keeps the order.
+   * `_updatedAt` is the time of the server. Older documents may have the encrypted time of the
+   * device that wrote them, and Firestore ranges only match values of the same type.
    */
-  protected override async createUpdatedSinceQuery(since: Date): Promise<Query<any, DocumentData>> {
+  protected override async createUpdatedSinceQuery(since: Timestamp): Promise<Query<any, DocumentData>> {
+    return query(this.ref, or(where("_updatedAt", ">", since), where("_updatedAt", ">", await this.encryptDate(since))));
+  }
+
+  /** Only under the current key: a number under another one may be any date. */
+  private async encryptDate(time: Timestamp): Promise<number> {
     if (!this.encryptor) throw new Error('Encryptor not initialized');
-    const { _updatedAt } = await this.encryptor.encrypt<{ _updatedAt: any }>({ _updatedAt: since });
-    return query(this.ref, or(
-      where("_updatedAt", ">", since),
-      where("_updatedAt", ">", _updatedAt),
-    ));
+    return (await this.encryptor.encrypt<{ date: any }>({ date: time.toDate() })).date;
+  }
+
+  protected override async createNewestQueries(limitDate: Timestamp): Promise<Query<any, DocumentData>[]> {
+    const number = await this.encryptDate(limitDate);
+    return [...await super.createNewestQueries(limitDate), query(this.ref, where("_updatedAt", "<=", number), orderBy("_updatedAt", "desc"), limit(1))];
+  }
+
+  protected override async readUpdatedAt(data: DocumentData): Promise<Timestamp | null> {
+    if (typeof data._updatedAt !== "number" || !this.encryptor) return super.readUpdatedAt(data);
+    const date: unknown = (await this.encryptor.decrypt({ date: data._updatedAt, encrypted: data.encrypted })).date;
+    return date instanceof Date && !Number.isNaN(date.getTime()) ? Timestamp.fromDate(date) : null;
   }
 
   protected override async fromFirestore(id: string, data: DocumentData): Promise<Model> {
@@ -112,7 +123,7 @@ export default abstract class RepositoryWithCrypt<Model extends DocumentModel> e
           const upgraded = await this.toCurrentFormat(data);
           if (!upgraded) continue;
           // The date is what makes the other devices read it again
-          transaction.set(snap.ref, { ...upgraded, _updatedAt: new Date() });
+          transaction.set(snap.ref, { ...upgraded, _updatedAt: serverTimestamp() });
           count++;
         }
         return count;
@@ -123,12 +134,12 @@ export default abstract class RepositoryWithCrypt<Model extends DocumentModel> e
   }
 
   /** The screens may build a new model for an existing id, without the mark of what was not decrypted. */
-  public override async set(model: Model | DocumentData, merge: boolean = false, update?: boolean): Promise<DocumentReference<Model>> {
+  public override async set(model: Model | DocumentData, merge: boolean = false): Promise<DocumentReference<Model>> {
     const stored = !merge && model.id ? this.getStored(model.id) ?? (await this.readStored(model.id))?.model : undefined;
     if ((stored as { encrypted?: unknown } | undefined)?.encrypted) {
       throw new Error(`${this.entityName} ${model.id} could not be decrypted and was not changed`);
     }
-    return super.set(model, merge, update);
+    return super.set(model, merge);
   }
 
   /** Runs after each read, on what was queued by fromFirestore(). */
@@ -176,7 +187,7 @@ export default abstract class RepositoryWithCrypt<Model extends DocumentModel> e
   protected override async prepareWrites(id: string, model: Model | DocumentData, merge: boolean): Promise<DocumentWrite[]> {
     const writes = await super.prepareWrites(id, model, merge);
     if (!merge) return writes;
-    if (!this.encryptionDisabled()) refuseValueTransforms(writes[0].data, this.entityName);
+    if (!this.encryptionDisabled()) refuseValueTransforms({ ...writes[0].data, _updatedAt: null }, this.entityName);
 
     const { data, known } = await this.readRaw(id);
     if (!known) throw new Error(`${this.entityName} ${id} is not on this device: connect to the internet to change it`);

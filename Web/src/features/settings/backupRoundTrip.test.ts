@@ -248,7 +248,8 @@ describe("backup ZIP", () => {
     const json = JSON.stringify({ collection: "accountTransactions", date: new Date(), documents });
     const result = await importUserData([new File([json], "accountTransactions.json")]);
     expect(result).toMatchObject({ failedFiles: [], totalImportedCount: 1203 });
-    const stored = () => [...fake.docs.keys()].filter((path) => path.startsWith("Users/origem/AccountsRegistries/")).length;
+    // Deleting everything leaves a mark, which tells the other devices
+    const stored = () => [...fake.docs.keys()].filter((path) => path.startsWith("Users/origem/AccountsRegistries/") && !path.endsWith("/_wiped")).length;
     expect(stored()).toBe(1203);
     expect(Math.max(...fake.commits)).toBeLessThanOrEqual(500);
 
@@ -352,7 +353,7 @@ describe("alternar criptografia", () => {
     expect(kept).toEqual({ id: "ilegivel", ...original });
 
     await deleteAllUserData();
-    expect([...fake.docs.keys()].filter((key) => key.startsWith(path.slice(0, path.lastIndexOf("/"))))).toEqual([]);
+    expect([...fake.docs.keys()].filter((key) => key.startsWith(path.slice(0, path.lastIndexOf("/"))) && !key.endsWith("/_wiped"))).toEqual([]);
 
     await login("ana");
     const restored = await importUserData([file]);

@@ -56,7 +56,6 @@ const ptBR: FinanceModuleTranslation = {
     moreActions: "Mais ações",
     loadingEntries: "Carregando lançamentos",
     balanceUnavailable: "Saldo indisponível sem internet",
-    balanceOutdated: "Desatualizado: conecte-se para atualizar",
     notOnDevice: "Ainda não está neste aparelho",
     notOnDeviceHint: "Estes dados ainda não estão neste aparelho. Eles aparecem quando a internet voltar.",
     historyOffline: "Sem internet: há lançamentos que não estão neste aparelho.",

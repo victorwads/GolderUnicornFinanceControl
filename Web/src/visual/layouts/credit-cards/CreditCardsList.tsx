@@ -3,7 +3,7 @@ import { Card } from "@components/ui/card";
 import { Badge } from "@components/ui/badge";
 import { Checkbox } from "@components/ui/checkbox";
 import { Label } from "@components/ui/label";
-import { Skeleton } from "@components/ui/skeleton";
+import { BalanceValue } from "@components/BalanceValue";
 import { CollectionStatus, describeCollection, MissingCollectionNotice } from "@components/CollectionStatus";
 import { ArrowLeft, Plus, CreditCard, ChevronRight } from "lucide-react";
 import { resolveBankResourceUrl } from "@lib/assetUrls";
@@ -122,9 +122,9 @@ export default function CreditCardsList({
                 {Lang.invoices.cardTotal}:
                 {card.isInvoiceMissing
                   ? Lang.timeline.notOnDevice
-                  : card.invoice === null
-                  ? <Skeleton className="inline-block h-4 w-16" />
-                  : <span className="font-medium text-foreground">{formatCurrency(card.invoice)}</span>}
+                  : (
+                    <BalanceValue value={card.invoice} status="current" className="font-medium text-foreground" skeletonClassName="inline-block h-4 w-16" />
+                  )}
               </div>
               {card.archived && (
                 <div className="mt-1 flex flex-wrap items-center gap-2">

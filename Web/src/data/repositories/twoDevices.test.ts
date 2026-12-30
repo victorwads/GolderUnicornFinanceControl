@@ -19,7 +19,7 @@ import Encryptor from "../crypt/Encryptor";
 import { BalanceService } from "../service/BalanceService";
 import FinancialMonthPeriod from "../utils/FinancialMonthPeriod";
 import AccountTransactionsRepository from "./AccountTransactionsRepository";
-import BalanceSnapshotsRepository from "./BalanceSnapshotsRepository";
+import BalanceCacheRepository from "./BalanceCacheRepository";
 import CreditCardInvoicesRepository from "./CreditCardsInvoicesRepository";
 import { deviceTimeZone, writeLocalFinancialMonth } from "./financialMonth";
 
@@ -35,10 +35,35 @@ const idle = (ms = 6) => new Promise((resolve) => setTimeout(resolve, ms));
 
 let encryptor: Encryptor;
 let inUse: Phone;
+/**
+ * There is one localStorage for both phones, the one of the phone in use. So what a phone still does on
+ * its own has to end before the other one is used.
+ */
+const repositories = new Set<any>();
+const working = new Set<Promise<unknown>>();
+async function quiet() {
+  await idle();
+  for (const repository of repositories) await repository.decoding;
+  while (working.size > 0) await Promise.all(working);
+}
+function track(repository: any) {
+  repositories.add(repository);
+  const advance = repository.advanceCursor.bind(repository);
+  repository.advanceCursor = (docs: unknown) => {
+    const done = advance(docs).finally(() => working.delete(done));
+    working.add(done);
+    return done;
+  };
+}
 /** Saved balances the app itself found to be wrong: reading the history again hides the mistake. */
 let corrected = 0;
 
-const advance = (ms: number) => vi.setSystemTime(Date.now() + ms);
+/** The real time. Each phone shows its own. */
+let now = START;
+const advance = (ms: number) => {
+  now += ms;
+  vi.setSystemTime(now + (inUse?.clock ?? 0));
+};
 const newEntry = (accountId: string, value: number, date: Date) =>
   new AccountsRegistry("", RegistryType.ACCOUNT, accountId, value, "entry", date, true);
 
@@ -46,32 +71,38 @@ const newEntry = (accountId: string, value: number, date: Date) =>
 class Phone {
   readonly store: FakeDevice;
   entries!: AccountTransactionsRepository;
-  balances?: BalanceSnapshotsRepository;
+  balances?: BalanceCacheRepository;
   service!: BalanceService;
+  /** How much its clock is ahead, or behind when negative. */
+  clock = 0;
 
   /** @param listens whether some screen follows the entries: the Home does not. */
   constructor(name: string, private server: Map<string, any>, private listens: boolean) {
     this.store = new FakeDevice(name, server);
+    this.store.serverTime = () => now;
   }
 
   use(): this {
     inUse = this;
+    advance(0);
     holder.fake = this.store;
     Object.defineProperty(navigator, "onLine", { value: this.store.online, configurable: true });
     return this;
   }
 
   async open(): Promise<this> {
+    await quiet();
     this.use();
     this.balances?.stop();
     this.store.close();
     writeLocalFinancialMonth({ day: 1, mode: "start", timeZone: deviceTimeZone() });
     const entries = new AccountTransactionsRepository();
     const invoices = new CreditCardInvoicesRepository();
-    const balances = new BalanceSnapshotsRepository("u", encryptor);
+    const balances = new BalanceCacheRepository("u", encryptor);
     for (const repository of [entries, invoices]) {
+      track(repository);
       repository.config(encryptor);
-      repository.setBalanceSnapshots(balances);
+      repository.setBalanceCache(balances);
       await repository.reset("u");
       if (this.listens) repository.addUpdatedEventListenner(() => {});
     }
@@ -82,13 +113,16 @@ class Phone {
   }
 
   async sync(): Promise<this> {
+    await quiet();
     await this.use().store.sync();
+    await quiet();
     return this;
   }
 
-  /** With a connection, a listener is told about a change right away. */
+  /** With a connection, a listener is told about a change right away: the one of the balances is always on. */
   async hear(): Promise<this> {
-    return this.listens && this.store.online ? this.sync() : this.use();
+    await quiet();
+    return this.store.online ? this.sync() : this.use();
   }
 
   disconnect(isNoticed: boolean) {
@@ -97,6 +131,7 @@ class Phone {
   }
 
   async connect() {
+    await quiet();
     this.store.online = true;
     this.use().store.connect();
     await idle();
@@ -104,7 +139,7 @@ class Phone {
 
   /** Cents by account, and saves what was missing. */
   async read(month = new Date().getMonth()) {
-    this.use();
+    await this.hear();
     const { accounts: found, complete } = await this.service.load(ACCOUNTS, new Date(2026, month, 15));
     await idle();
     await this.sync();
@@ -152,7 +187,10 @@ beforeEach(async () => {
     setItem: (key: string, value: string) => { inUse.store.storage.set(key, String(value)); },
     removeItem: (key: string) => { inUse.store.storage.delete(key); },
   });
-  vi.useFakeTimers({ toFake: ["Date"], now: START });
+  now = START;
+  repositories.clear();
+  working.clear();
+  vi.useFakeTimers({ toFake: ["Date"], now });
   encryptor = new Encryptor(1);
   await encryptor.initWithPass("password");
   vi.spyOn(console, "warn").mockImplementation((message) => { if (String(message).startsWith("Saved balances differed")) corrected++; });
@@ -166,31 +204,29 @@ afterEach(() => {
 });
 
 describe("balances with two devices", () => {
-  it.each([
-    [true, true], [true, false], [false, true], [false, false],
-  ])("an offline edit over an entry the other one moved (listens: %s, noticed: %s)", async (listens, isNoticed) => {
-    const [a, b] = await openPhones([listens, listens]);
-    const entry = newEntry("a", 100, new Date(2026, 2, 10, 12));
-    await a.use().entries.saveAll([entry]);
-    const { id } = entry;
+  // The time of a change is the one of the server, whatever the clock of the device
+  it.each([[-45 * 60_000, "behind"], [2 * 60 * 60_000, "ahead"]])("a change right after an import, by a phone whose clock is %i ms off (%s)", async (clock) => {
+    const [a, b] = await openPhones([true, true]);
+    const imported = Array.from({ length: 80 }, (_, i) => newEntry("a", 1 + i, new Date(2026, 5, 10, 12)));
+    await a.use().entries.saveAll(imported);
+    const { id } = imported[40];
     await a.sync();
     await b.sync();
-    // Opened again, so that it is not an entry created in this session
-    await a.open();
-    a.disconnect(isNoticed);
+    b.clock = clock;
+    for (let i = 0; i < 2; i++) { advance(5_000); await a.open(); }
 
-    advance(60_000);
-    await b.use().entries.set({ id, date: new Date(2026, 0, 10, 12) }, true);
+    advance(5_000);
+    const entry = (await b.use().entries.loadById(id))!;
+    await b.entries.saveAll([Object.assign(entry, { date: new Date(2026, 3, 10, 12) })]);
     await b.sync();
-    await b.read();
-
-    a.use();
-    const mine = await a.entries.loadById(id);
-    await a.entries.set(Object.assign(Object.create(Object.getPrototypeOf(mine)), mine, { value: 150 }));
-    await expectSameBalances([a, b], "after reconnecting");
+    await b.read(4);
+    advance(5_000);
+    await (await a.hear()).entries.loadById(id);
+    await a.entries.set({ id, value: 200 }, true);
+    await expectSameBalances([a, b], "after both changes");
   }, 20_000);
 
-  it.each([302, 303, 305, 308])("a random sequence of changes (%i)", async (seed) => {
+  it.each(Array.from({ length: 30 }, (_, i) => 300 + i))("a random sequence of changes (%i)", async (seed) => {
     let state = seed * 7919 + 13;
     const next = () => (state = (state * 16807) % 2147483647) / 2147483647;
     const pick = <T,>(list: readonly T[]) => list[Math.floor(next() * list.length)];
@@ -203,35 +239,39 @@ describe("balances with two devices", () => {
 
     const steps = {
       create: async (phone: Phone) => { await phone.entries.saveAll([newEntry(pick(ACCOUNTS), newValue(), randomDate())]); },
-      move: async (phone: Phone) => { await phone.entries.set({ id: pickId(phone), date: randomDate(), accountId: pick(ACCOUNTS) }, true); },
+      move: async (phone: Phone) => { 
+        const id = pickId(phone);
+        // As a form does, whatever this device knew about it
+        await phone.entries.loadById(id);
+        await phone.entries.set({ id, ...pick([{ date: randomDate(), accountId: pick(ACCOUNTS) }, { value: newValue() }, { paid: false }]) }, true);
+      },
+      remove: async (phone: Phone) => { await phone.entries.delete(pickId(phone)); },
       read: async (phone: Phone) => { await phone.read(); },
       restart: async (phone: Phone) => { await phone.open(); },
+      /** Many at once, followed by reloads. */
+      import: async (phone: Phone) => {
+        if (phone.store.local.size > 250) return;
+        const date = randomDate();
+        await phone.entries.saveAll(Array.from({ length: 60 }, () => newEntry(pick(ACCOUNTS), newValue(), date)));
+        for (let i = 0; i < 2; i++) { advance(10_000); await phone.open(); }
+      },
       days: async () => { advance(DAY * (1 + Math.floor(next() * 12))); },
-      /** One changes what the other has just moved, and whose balances are already saved. */
-      race: async (phone: Phone) => {
+      /** Works without a connection while the other one goes on. */
+      offline: async (phone: Phone) => {
         const other = phones[1 - phones.indexOf(phone)];
-        const id = pickId(phone);
-        await phone.sync();
-        await other.sync();
-        // As a form does. What is not on the device cannot be changed offline
-        await phone.use().entries.loadById(id);
-        const how = pick(["online", "offline", "not noticed"]);
-        if (how !== "online") phone.disconnect(how === "offline");
-        advance(60_000);
-        await other.use().entries.set({ id, date: randomDate(), accountId: pick(ACCOUNTS) }, true);
-        await other.sync();
-        await other.read();
-        advance(60_000);
-        await phone.hear();
-        if (next() < 0.2) await phone.entries.delete(id);
-        else await phone.entries.set({ id, ...pick([{ value: newValue() }, { date: randomDate() }, { paid: false }]) }, true);
-        await idle();
-        if (how !== "online") await phone.connect();
-        await phone.sync();
-        await other.sync();
+        phone.disconnect(next() < 0.5);
+        await steps.create(phone);
+        advance(DAY);
+        await steps.create(await other.hear());
+        if (next() < 0.5) await steps.import(other.use());
+        await other.read(pick([1, 3, 4, 5]));
+        await quiet();
+        await steps.create(phone.use());
+        await phone.connect();
       },
     };
-    const names = ["create", "race", "race", "race", "move", "read", "restart", "days"] as const;
+    phones[1].clock = pick([0, -20 * 60_000, -45 * 60_000, 2 * 60 * 60_000]);
+    const names = ["create", "offline", "offline", "move", "move", "remove", "read", "restart", "import", "days"] as const;
     const log: string[] = [];
     for (let step = 1; step <= 20; step++) {
       advance(60_000);

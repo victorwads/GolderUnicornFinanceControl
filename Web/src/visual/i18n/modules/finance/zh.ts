@@ -56,7 +56,6 @@ const zh: FinanceModuleTranslation = {
     moreActions: "更多操作",
     loadingEntries: "正在加载交易",
     balanceUnavailable: "离线时无法显示余额",
-    balanceOutdated: "非最新：请联网更新",
     notOnDevice: "尚未在此设备上",
     notOnDeviceHint: "这些数据尚未在此设备上。恢复联网后会显示。",
     historyOffline: "当前离线：部分交易不在此设备上。",

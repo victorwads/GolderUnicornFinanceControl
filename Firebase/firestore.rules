@@ -33,7 +33,7 @@ service cloud.firestore {
           'GroceriesItems',
           'GroceriesProducts',
           'RecurrentRegistries',
-          'BalanceSnapshots'
+          'BalanceCache'
           ];
       }
 

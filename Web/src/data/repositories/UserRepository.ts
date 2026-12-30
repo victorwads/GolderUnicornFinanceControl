@@ -1,14 +1,15 @@
-import { deleteField, doc, getDoc, runTransaction, updateDoc } from 'firebase/firestore';
+import { deleteField, doc, type DocumentData, type DocumentReference, runTransaction, updateDoc } from 'firebase/firestore';
 
 import { DocumentModel } from '@models';
 
 import { ProjectStorage } from '@utils/ProjectStorage';
 import { Collections } from "../firebase/Collections";
-import type BalanceSnapshotsRepository from './BalanceSnapshotsRepository';
+import type BalanceCacheRepository from './BalanceCacheRepository';
 import {
   deviceTimeZone, FinancialMonthConfig, isValidFinancialMonth, readLocalFinancialMonth, writeLocalFinancialMonth,
 } from './financialMonth';
 import RepositoryWithCrypt from './RepositoryWithCrypt';
+import { forgetUserDocument, readUserDocument } from './userDocument';
 
 const CONFIRM_TIMEOUT_MS = 10_000;
 
@@ -35,9 +36,9 @@ export default class UserRepository extends RepositoryWithCrypt<User> {
     );
   }
 
-  private balances?: BalanceSnapshotsRepository;
+  private balances?: BalanceCacheRepository;
 
-  public setBalanceSnapshots(balances: BalanceSnapshotsRepository): void {
+  public setBalanceCache(balances: BalanceCacheRepository): void {
     this.balances = balances;
   }
 
@@ -85,7 +86,7 @@ export default class UserRepository extends RepositoryWithCrypt<User> {
   private async clearBalances(): Promise<void> {
     if (navigator.onLine === false) return;
     try {
-      await this.balances?.clear();
+      await this.balances?.deleteAll();
       ProjectStorage.remove(this.clearPendingKey);
     } catch (error) {
       console.error("Could not erase the monthly balances", error);
@@ -96,7 +97,7 @@ export default class UserRepository extends RepositoryWithCrypt<User> {
   private async saveFinancialMonth(config: FinancialMonthConfig, onlyIfMissing = false): Promise<FinancialMonthConfig> {
     const id = this.safeUserId;
     const ref = doc(this.ref, id);
-    const saving = runTransaction(this.db, async (transaction) => {
+    const saving = this.write(() => runTransaction(this.db, async (transaction) => {
       const snap = await transaction.get(ref);
       if (onlyIfMissing && snap.exists()) {
         const user = await this.fromFirestore(id, snap.data());
@@ -107,7 +108,7 @@ export default class UserRepository extends RepositoryWithCrypt<User> {
       const writes = await this.prepareWrites(id, { financeDay: day, financeMode: mode, financeTimeZone: timeZone }, true);
       writes.forEach(({ data, merge }) => transaction.set(ref, data, { merge }));
       return config;
-    });
+    }));
     const timeout = new Promise<never>((_, reject) => {
       setTimeout(() => reject(new Error("The server did not confirm the financial month")), CONFIRM_TIMEOUT_MS);
     });
@@ -122,21 +123,35 @@ export default class UserRepository extends RepositoryWithCrypt<User> {
 
   public async updateUserData(data: { [key in keyof User]?: typeof User.prototype[key] }): Promise<void> {
     data.id = this.userId;
-    await this.set(data as any, true, false);
+    await this.set(data as any, true);
   }
 
   public async clearOnboardingFlag(): Promise<void> {
-    await updateDoc(doc(this.ref, this.safeUserId), {
+    await this.write(() => updateDoc(doc(this.ref, this.safeUserId), {
       onboardingDone: deleteField(),
-    });
+    }));
+  }
+
+  public override set(model: User | DocumentData, merge?: boolean): Promise<DocumentReference<User>> {
+    return this.write(() => super.set(model, merge));
+  }
+
+  /** The shared read is forgotten again at the end: one made meanwhile may be of before the change. */
+  private async write<T>(change: () => Promise<T>): Promise<T> {
+    forgetUserDocument();
+    try {
+      return await change();
+    } finally {
+      forgetUserDocument();
+    }
   }
 
   public async getUserData(): Promise<User> {
-    const user = await getDoc(doc(this.ref, this.safeUserId));
-    return await this.fromFirestore(user.id, user.data());
+    const user = await readUserDocument(this.safeUserId);
+    return await this.fromFirestore(user.id, user.data() as DocumentData);
   }
 
   public override async deleteAll(): Promise<void> {
-    await this.delete(this.safeUserId, false);
+    await this.write(() => this.delete(this.safeUserId, false));
   }
 }

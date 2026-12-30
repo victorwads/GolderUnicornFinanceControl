@@ -198,6 +198,31 @@ describe("encryption key download", () => {
     expect(sessionStorage.getItem(`guapp_crypto.secretHash.${UID}`)).toBeNull();
   });
 
+  it("reads the person once to open with a saved key, and again before writing with a typed one", async () => {
+    const { default: Encryptor } = await import("./data/crypt/Encryptor");
+    const encryptor = new Encryptor(1);
+    await encryptor.initWithPass(PASSWORD);
+    const { hex } = await Encryptor.createHash(PASSWORD);
+    holder.fake.remoteSet(`Users/${UID}`, await encryptor.encrypt({ privateHash: hex, fullyMigrated: true }));
+    const getDoc = vi.spyOn(holder.fake.api, "getDoc");
+    const reads = () => getDoc.mock.calls.filter(([ref]: any) => ref.path === `Users/${UID}`).length;
+
+    // The password was asked: what was read at the start may be old when the person types it
+    await load();
+    await screen.findByText("unlock");
+    expect(reads()).toBe(1);
+    await unlock(PASSWORD);
+    await screen.findByText("home");
+    expect(reads()).toBe(2);
+
+    newTab();
+    localStorage.setItem(`guapp_crypto.token.${UID}`, btoa(hex));
+    getDoc.mockClear();
+    await load();
+    await screen.findByText("home");
+    expect(reads()).toBe(1);
+  });
+
   it("discards a saved key that is not the one of the account", async () => {
     const { default: Encryptor } = await import("./data/crypt/Encryptor");
     const encryptor = new Encryptor(1);

@@ -118,17 +118,17 @@ const privateRouterRoutes = [
       { path: 'settings/developer', element: <DeveloperPage /> },
       {
         path: 'accounts',
+        // The lists show what is on the device at once; the forms wait for the server
         element: withRepos(
           <MasterDetailShell
             basePath="/accounts"
             listPane={<AccountsListPage embedded />}
-          />,
-          'accounts', 'banks'
+          />
         ),
         children: [
           { index: true, element: <AccountsListPage /> },
-          { path: 'create', element: <CreateBankAccountPage /> },
-          { path: ':id', element: <CreateBankAccountPage /> },
+          { path: 'create', element: withRepos(<CreateBankAccountPage />, 'accounts', 'banks') },
+          { path: ':id', element: withRepos(<CreateBankAccountPage />, 'accounts', 'banks') },
         ],
       },
       {
@@ -137,14 +137,13 @@ const privateRouterRoutes = [
           <MasterDetailShell
             basePath="/creditcards"
             listPane={<CreditCardsListPage embedded />}
-          />,
-          'creditCards', 'banks', 'accounts'
+          />
         ),
         children: [
           { index: true, element: <CreditCardsListPage /> },
-          { path: 'create', element: <CreateCreditCardPage /> },
-          { path: 'unpaid', element: <UnpaidInvoicesPage /> },
-          { path: ':id', element: <CreateCreditCardPage /> },
+          { path: 'create', element: withRepos(<CreateCreditCardPage />, 'creditCards', 'banks', 'accounts') },
+          { path: 'unpaid', element: withRepos(<UnpaidInvoicesPage />, 'creditCards') },
+          { path: ':id', element: withRepos(<CreateCreditCardPage />, 'creditCards', 'banks', 'accounts') },
         ],
       },
       {
@@ -166,13 +165,12 @@ const privateRouterRoutes = [
           <MasterDetailShell
             basePath="/categories"
             listPane={<CategoriesListPage embedded />}
-          />,
-          'categories'
+          />
         ),
         children: [
           { index: true, element: <CategoriesListPage /> },
-          { path: 'create', element: <CreateCategoryPage /> },
-          { path: ':id', element: <CreateCategoryPage /> },
+          { path: 'create', element: withRepos(<CreateCategoryPage />, 'categories') },
+          { path: ':id', element: withRepos(<CreateCategoryPage />, 'categories') },
         ],
       },
       { path: '/groceries/create', element: <GroceryItemForm /> },

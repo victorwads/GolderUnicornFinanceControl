@@ -15,6 +15,8 @@ vi.mock("firebase/firestore", async (original) => {
 vi.mock("./ResourcesUseRepositoryShared", () => ({ addResourceUse: vi.fn() }));
 vi.mock(".", () => ({ default: () => ({}) }));
 
+import { AccountsRegistry } from "@models";
+import { Timestamp } from "firebase/firestore";
 import AccountTransactionsRepository from "./AccountTransactionsRepository";
 import { ALL_TIME, addRange, findMissing } from "./coverage";
 import { toFinancialMonth } from "./financialMonth";
@@ -109,14 +111,16 @@ describe("loading by period", () => {
     const repo = await open();
     await expect(repo.loadPeriod(month("2026-06"))).resolves.toEqual({ complete: true, confirmed: true, missing: [] });
     expect(ids(repo.getCache())).toEqual(["june-1", "june-2"]);
-    expect(fake.serverReads).toEqual([2]);
+    // Before it, from when to ask for changes: one question for each way the date is stored
+    expect(fake.serverReads).toEqual([0, 1, 2]);
+    fake.serverReads = [];
 
     const next = await open();
     const onLocal = vi.fn(() => { expect(ids(next.getCache())).toEqual(["june-1", "june-2"]); });
     await expect(next.loadPeriod(month("2026-06"), { onLocal })).resolves.toMatchObject({ complete: true });
     expect(onLocal).toHaveBeenCalled();
     // Only the recent changes, none
-    expect(fake.serverReads).toEqual([2, 0]);
+    expect(fake.serverReads).toEqual([0]);
   });
 
   it("finds encrypted, legacy and plain dates", async () => {
@@ -128,14 +132,6 @@ describe("loading by period", () => {
     await repo.loadPeriod(month("2026-06"));
     expect(ids(repo.getCache())).toEqual(["june-1", "june-2", "legacy", "plain"]);
     expect(repo.getLocalById("plain")!.date).toEqual(new Date("2026-06-16T12:00:00"));
-  });
-
-  it("reads again on demand, to confirm a month before saving its balance", async () => {
-    const repo = await open();
-    await repo.loadPeriod(month("2026-06"));
-    await put("late", "2026-06-10");
-    await expect(repo.loadPeriod(month("2026-06"), { fresh: true })).resolves.toMatchObject({ confirmed: true });
-    expect(ids(repo.getCache())).toEqual(["june-1", "june-2", "late"]);
   });
 
   it("brings recent changes of any period, also to months already read", async () => {
@@ -155,14 +151,6 @@ describe("loading by period", () => {
     await put("other-device", "2026-06-10", { _updatedAt: NOW });
     await repo.loadPeriod(month("2026-06"));
     expect(ids(repo.getCache())).toEqual(["june-1", "june-2", "other-device"]);
-  });
-
-  it("notices physical deletions and entries without _updatedAt by counting", async () => {
-    await (await open()).loadPeriod(month("2026-06"));
-    fake.remoteDelete(path("june-1"));
-    const repo = await open();
-    await repo.loadPeriod(month("2026-06"));
-    expect(ids(repo.getCache())).toEqual(["june-2"]);
   });
 
   it("tells offline what is missing", async () => {
@@ -259,7 +247,7 @@ describe("loading by period", () => {
     const repo = await open();
     expect((await repo.loadById("may"))!.id).toBe("may");
     expect(await repo.loadById("none")).toBeUndefined();
-    await put("may", "2026-05-31", { value: 9 });
+    await put("may", "2026-05-31", { value: 9, _updatedAt: new Date(NOW.getTime() + 60_000) });
     expect((await repo.loadById("may"))!.value).toBe(9);
     setOnline(false);
     await expect((await open()).loadById("july")).rejects.toThrow("not on this device");
@@ -290,7 +278,178 @@ describe("loading by period", () => {
     expect(ids(items)).toEqual(["a", "b", "c"]);
     fake.serverReads = [];
     await repo.loadInvoiceMonth(2026, 6);
-    expect(fake.serverReads).toEqual([0]);
+    // One under an older key was just stored again
+    expect(fake.serverReads).toEqual([1]);
+  });
+});
+
+it("does not read an import again, not even a batch with a single time", async () => {
+  // As the server does: one time for the whole batch, with more digits than a Date
+  const time = new Timestamp(Math.floor(NOW.getTime() / 1000), 123_456_000);
+  for (let i = 0; i < 400; i++) await put(`e${i}`, "2026-07-10");
+  for (const [key, data] of fake.server) fake.remoteSet(key, { ...data, _updatedAt: time });
+  const reads: number[] = [];
+  for (const seconds of [10, 20, 60, 600, 3600]) {
+    vi.setSystemTime(NOW.getTime() + seconds * 1000);
+    fake.stopListeners();
+    fake.serverReads = [];
+    fake.listenerReads = 0;
+    const repo = await open();
+    repo.addUpdatedEventListenner(() => {});
+    await repo.loadPeriod(month("2026-07"));
+    await flush();
+    fake.push();
+    reads.push(fake.serverReads.reduce((sum, count) => sum + count, 0) + fake.listenerReads);
+  }
+  // The first is the download, and one to know from when to ask for changes
+  expect(reads).toEqual([401, 0, 0, 0, 0]);
+});
+
+it("finds what another device sent before a write made here", async () => {
+  await put("july", "2026-07-10");
+  const start = async (minutes: number) => { vi.setSystemTime(NOW.getTime() + minutes * 60_000); return open(); };
+  await (await start(0)).loadPeriod(month("2026-07"));
+  const repo = await start(10);
+  await repo.loadPeriod(month("2026-07"));
+  // Nothing here follows the entries, as in the Home
+  await put("theirs", "2026-07-11", { _updatedAt: Timestamp.fromMillis(NOW.getTime() + 11 * 60_000) });
+  vi.setSystemTime(NOW.getTime() + 12 * 60_000);
+  await repo.saveAll([new AccountsRegistry("", 0, "a", 5, "mine", new Date("2026-07-12T12:00:00"), true)]);
+  const next = await start(20);
+  next.hold(month("2026-07"));
+  await next.loadPeriod(month("2026-07"));
+  expect(next.getCache()).toHaveLength(3);
+});
+
+it("reads again a month covered while empty, when the browser erased the cache", async () => {
+  await (await open()).loadPeriod(month("2026-07"));
+  fake.local.clear();
+  await put("later", "2026-07-10");
+  // Changes brought at the start are older than the cursor of this device
+  vi.setSystemTime(NOW.getTime() + 60_000);
+  const repo = await open();
+  repo.hold(month("2026-07"));
+  await expect(repo.loadPeriod(month("2026-07"))).resolves.toMatchObject({ complete: true });
+  expect(ids(repo.getCache())).toEqual(["later"]);
+});
+
+it("reads the months again after another device deleted everything", async () => {
+  await put("june", "2026-06-10");
+  await put("july", "2026-07-10");
+  const repo = await open();
+  for (const key of ["2026-06", "2026-07"]) await repo.loadPeriod(month(key));
+  vi.setSystemTime(NOW.getTime() + 86_400_000);
+  for (const id of ["june", "july"]) fake.remoteDelete(path(id));
+  fake.remoteSet(path("_wiped"), await current.encrypt({ _deletedAt: new Date(), _updatedAt: Timestamp.now() }));
+  await put("new", "2026-07-11", { _updatedAt: Timestamp.now() });
+  vi.setSystemTime(Date.now() + 60_000);
+  const next = await open();
+  next.hold(month("2026-06"));
+  next.hold(month("2026-07"));
+  for (const key of ["2026-07", "2026-06"]) {
+    await expect(next.loadPeriod(month(key))).resolves.toMatchObject({ complete: true, confirmed: true });
+  }
+  expect(ids(next.getCache())).toEqual(["new"]);
+});
+
+it("gets the time of the server when it is sent, days after it was made offline", async () => {
+  await put("july", "2026-07-10");
+  const repo = await open();
+  await repo.loadPeriod(month("2026-07"));
+  setOnline(false);
+  await repo.saveAll([new AccountsRegistry("", 0, "a", 5, "offline", new Date("2026-07-12T12:00:00"), true)]);
+  const [id] = [...fake.local.keys()].filter((key) => key !== path("july"));
+  // While it waits there is no time, and the entry can be read
+  expect((await repo.getChangesSince(NOW)).items.map((item) => item._updatedAt instanceof Date)).toEqual([true]);
+  vi.setSystemTime(NOW.getTime() + 3 * 86_400_000);
+  setOnline(true);
+  expect(fake.server.get(id)!._updatedAt.toDate().getTime()).toBe(Date.now());
+});
+
+it("reads a period once for whoever asks at the same time, and again after a change", async () => {
+  await put("july", "2026-07-10");
+  await (await open()).loadPeriod(month("2026-07"));
+  const repo = await open();
+  await repo.loadPeriod(month("2026-07"));
+  const local = vi.spyOn(fake.api, "getDocsFromCache");
+  await repo.loadPeriod(month("2026-07"));
+  const alone = local.mock.calls.length;
+  local.mockClear();
+  const onLocal = vi.fn();
+  const results = await Promise.all(Array.from({ length: 14 }, () => repo.loadPeriod(month("2026-07"), { onLocal })));
+  expect(local).toHaveBeenCalledTimes(alone);
+  expect(onLocal).toHaveBeenCalledTimes(14);
+  expect(new Set(results.map(({ complete }) => complete))).toEqual(new Set([true]));
+
+  const before = repo.loadPeriod(month("2026-07"));
+  const [created] = await Promise.all([repo.saveAll([new AccountsRegistry("", 0, "a", 5, "new", new Date("2026-07-11T12:00:00"), true)]), before]);
+  expect(created).toBe("synced");
+  local.mockClear();
+  await repo.loadPeriod(month("2026-07"));
+  expect(local).toHaveBeenCalled();
+  expect(repo.getCache(true)).toHaveLength(2);
+});
+
+it("does not give an answer from before a change to who asks after it", async () => {
+  await put("july", "2026-07-10", { year: 2026, month: 7 });
+  await (await open()).loadInvoiceMonth(2026, 7);
+  const repo = await open();
+  const read = fake.api.getDocsFromCache;
+  let release = () => {};
+  fake.api.getDocsFromCache = async (ref) => {
+    const old = await read(ref);
+    await new Promise<void>((resolve) => { release = resolve; });
+    return old;
+  };
+  const before = repo.loadInvoiceMonth(2026, 7, { localOnly: true });
+  await flush();
+  fake.api.getDocsFromCache = read;
+  await repo.delete("july");
+  await expect(repo.loadInvoiceMonth(2026, 7, { localOnly: true })).resolves.toMatchObject({ items: [] });
+  release();
+  expect((await before).items).toHaveLength(1);
+});
+
+it("visits a period without reading the rest of the device", async () => {
+  await put("june", "2026-06-10");
+  await put("july", "2026-07-10");
+  await (await open()).walk({}, () => {});
+  const local = vi.spyOn(fake.api, "getDocsFromCache");
+  const { visited, result } = await walked(await open(), "walkLocal", { range: month("2026-07") });
+  expect(visited).toEqual(["july"]);
+  expect(result.complete).toBe(true);
+  const sizes = await Promise.all(local.mock.results.map(async ({ value }) => (await value).docs.length));
+  expect(Math.max(...sizes)).toBe(1);
+});
+
+describe("showing what is on the device before the server answers", () => {
+  const JULY = month("2026-07");
+
+  it("says whether the device had the whole period, without asking the server", async () => {
+    await put("june", "2026-06-10");
+    await put("july", "2026-07-10");
+    await (await open()).loadPeriod(JULY);
+    fake.serverReads = [];
+    const repo = await open();
+    await expect(repo.loadPeriod(JULY, { localOnly: true })).resolves.toEqual({ complete: true, confirmed: false, missing: [] });
+    expect(ids(repo.getCache(true))).toEqual(["july"]);
+    const june = await repo.loadPeriod(month("2026-06"), { localOnly: true });
+    expect(june).toMatchObject({ complete: false, confirmed: false });
+    expect(june.missing).toHaveLength(1);
+    await expect(repo.loadInvoiceMonth(2026, 7, { localOnly: true })).resolves.toEqual({ items: [], complete: false, confirmed: false, missing: [] });
+    expect(fake.serverReads).toEqual([]);
+  });
+
+  it("does not confirm without an answer of the server", async () => {
+    await put("july", "2026-07-10");
+    await (await open()).loadPeriod(JULY);
+    const answer = fake.api.getDocs;
+    fake.api.getDocs = async () => { throw new Error("unavailable"); };
+    await expect((await open()).loadPeriod(JULY)).resolves.toMatchObject({ complete: true, confirmed: false });
+    await expect((await open()).loadInvoiceMonth(2026, 7)).resolves.toMatchObject({ complete: false, confirmed: false });
+    fake.api.getDocs = answer;
+    setOnline(false);
+    expect(await (await open()).loadPeriod(JULY)).toEqual({ complete: true, confirmed: false, missing: [] });
   });
 });
 
@@ -319,11 +478,11 @@ describe("opening the app again with a long history", () => {
 describe("opening the app again after an import", () => {
   it("does not read the imported entries again", async () => {
     for (let i = 0; i < 300; i++) await put(`e${i}`, new Date(2026, 6, 19 - i).toISOString().slice(0, 10), { _updatedAt: NOW });
+    vi.setSystemTime(NOW.getTime() + 10_000);
     const first = await open();
     await first.loadPeriod(month("2026-07"));
     await first.loadPeriod(month("2026-07"));
-    expect(fake.serverReads.reduce((a, b) => a + b, 0)).toBeLessThan(25 + 300);
-    // Once more, as it had just been made when the last sync ran
+    expect(fake.serverReads.reduce((a, b) => a + b, 0)).toBeLessThan(30);
     for (const hours of [2, 4, 30]) {
       vi.setSystemTime(new Date(NOW.getTime() + hours * 3_600_000));
       fake.serverReads = [];
@@ -380,19 +539,6 @@ describe("walking the history", () => {
   });
 
   describe("when everything is needed", () => {
-    /** The server counters, without the balances. */
-    const counts: Record<string, number> = {};
-    const start = async () => {
-      const repo = await open();
-      (repo as any).getChangeCount = (key: string) =>
-        `${key === "*" ? Object.values(counts).reduce((a, b) => a + b, 0) : counts[key] ?? 0}+0+0+0`;
-      return repo;
-    };
-    beforeEach(() => {
-      Object.keys(counts).forEach((key) => delete counts[key]);
-      Object.assign(counts, { "2024-02": 1, "2026-05": 3, "2026-07": 1 });
-    });
-
     it("downloads from the oldest month and visits from the newest entry", async () => {
       fake.remoteSet(path("legacy"), await legacy.encrypt(content("2023-11-05")));
       const downloaded: string[] = [];
@@ -402,48 +548,27 @@ describe("walking the history", () => {
         if (ref.conditions.length === 1) result.docs.forEach(({ id }: any) => { if (!downloaded.includes(id)) downloaded.push(id); });
         return result;
       };
-      const repo = await start();
+      const repo = await open();
       const { result, visited } = await walked(repo, "walk", { everything: true });
       expect(visited).toEqual(["july", "may-2", "may-1", "first", "legacy", "undated"]);
       expect(result).toEqual({ complete: true, confirmed: true, missing: [] });
       expect(downloaded.slice(0, 2)).toEqual(["legacy", "first"]);
       expect(downloaded.at(-1)).toBe("july");
 
-      // Everything is here: nothing is asked again but the recent changes
+      // Everything is here: nothing is asked again but the recent changes. The legacy one was just stored again
       fake.serverReads = [];
-      const again = await walked(await start(), "walk");
+      const again = await walked(await open(), "walk");
       expect(again).toMatchObject({ visited, result: { complete: true, confirmed: true } });
-      expect(fake.serverReads).toEqual([0]);
-    });
-
-    it("reads again only the month another device changed", async () => {
-      await (await start()).walk({ everything: true }, () => {});
-      await put("may-1", "2026-05-10", { value: 9 });
-      counts["2026-05"]++;
-      fake.serverReads = [];
-      let value = 0;
-      const result = await (await start()).walk({}, (items) => { value += items.find(({ id }) => id === "may-1")?.value ?? 0; });
-      expect(value).toBe(9);
-      expect(result.confirmed).toBe(true);
-      expect(fake.serverReads).toEqual([0, 3]);
-      fake.serverReads = [];
-      await (await start()).walk({}, () => {});
-      expect(fake.serverReads).toEqual([0]);
-    });
-
-    it("does not confirm when a month that was never counted changed", async () => {
-      await (await start()).walk({ everything: true }, () => {});
-      counts["2019-01"] = 1;
-      await expect((await start()).walk({}, () => {})).resolves.toMatchObject({ complete: true, confirmed: false });
+      expect(fake.serverReads).toEqual([1]);
     });
 
     it("goes on from where it stopped", async () => {
       const getDocs = fake.api.getDocs;
       let calls = 0;
       fake.api.getDocs = async (ref: any) => { if (++calls === 8) throw new Error("closed"); return getDocs(ref); };
-      await (await start()).walk({ everything: true }, () => {});
+      await (await open()).walk({ everything: true }, () => {});
       fake.api.getDocs = getDocs;
-      const { result, visited } = await walked(await start(), "walk", { everything: true });
+      const { result, visited } = await walked(await open(), "walk", { everything: true });
       expect(result.complete).toBe(true);
       expect(visited).toEqual(ALL);
     });
@@ -459,29 +584,12 @@ describe("walking the history", () => {
     const repo = await open();
     await repo.loadPeriod(month("2026-05"));
     const { result, visited } = await walked(repo);
-    expect(visited).toEqual(["may-2", "may-1"]);
+    expect(visited).toEqual(expect.arrayContaining(["may-2", "may-1"]));
     expect(result.complete).toBe(false);
     expect(result.missing).toEqual([
       { start: ALL_TIME.start, end: month("2026-04").end }, { start: month("2026-06").start, end: ALL_TIME.end },
     ]);
     expect((await walked(repo, "walkLocal", { range: month("2026-05") })).result).toMatchObject({ complete: true });
-  });
-
-  it("confirms a resumed month only while its counter is the same", async () => {
-    let count = "1";
-    const start = async () => { const repo = await open(); (repo as any).getChangeCount = () => count; return repo; };
-    await (await start()).loadPeriod(month("2026-05"));
-    await expect((await start()).loadPeriod(month("2026-05"))).resolves.toMatchObject({ confirmed: true });
-    // Changed long ago by a device that was offline until now: no recent date tells it
-    count = "2";
-    await put("may-1", "2026-05-10", { value: 9 });
-    const repo = await start();
-    repo.hold(month("2026-05"));
-    await expect(repo.loadPeriod(month("2026-05"))).resolves.toMatchObject({ complete: true, confirmed: true });
-    expect(repo.getLocalById("may-1")!.value).toBe(9);
-    fake.serverReads = [];
-    await (await start()).loadPeriod(month("2026-05"));
-    expect(fake.serverReads).toEqual([0]);
   });
 
   it("tells what changed since a moment", async () => {

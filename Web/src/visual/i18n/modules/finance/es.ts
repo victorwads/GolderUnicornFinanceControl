@@ -56,7 +56,6 @@ const es: FinanceModuleTranslation = {
     moreActions: "Más acciones",
     loadingEntries: "Cargando movimientos",
     balanceUnavailable: "Saldo no disponible sin internet",
-    balanceOutdated: "Desactualizado: conéctate para actualizar",
     notOnDevice: "Aún no está en este dispositivo",
     notOnDeviceHint: "Estos datos aún no están en este dispositivo. Aparecen cuando vuelva internet.",
     historyOffline: "Sin internet: hay movimientos que no están en este dispositivo.",

@@ -18,6 +18,9 @@ class FakeRepository {
   stored = new Map<string, any>();
   isComplete = true;
   refusePart = 0;
+  /** What tells the real repository that an entry is new. */
+  made = new Set<string>();
+  newId = () => { const id = `new-${this.made.size}`; this.made.add(id); return id; };
   getCache = () => { throw new Error("The history is not in memory"); };
   getLocalById = (id: string) => this.stored.get(id);
   walk = vi.fn(async ({ range }: any, visit: (items: any[]) => void) => {
@@ -225,6 +228,14 @@ describe("credits in the file of a card", () => {
       }
     },
   );
+
+  it("saves the entries with ids of the repository, which keeps the balances of before them", async () => {
+    const { result, unmount } = await open(purchases(3), "/timeline/import?account=acc");
+    await importNow(result);
+    expect([...accounts.stored.keys()]).toEqual([...accounts.made]);
+    expect(accounts.made.size).toBe(3);
+    unmount();
+  });
 
   it("keeps the signs of a bank account", async () => {
     const { result, unmount } = await open(lines, "/timeline/import?account=acc");

@@ -13,7 +13,8 @@ export const WithRepo: React.FC<WithRepoProps> = ({ names, children, onReady }) 
   const list = names.join(',');
 
   useEffect(() => {
-    if (!loading || names.length === 0) {
+    // Without names it only waits for the repositories to exist
+    if (!loading) {
       onReady?.();
       return;
     };

@@ -2,12 +2,7 @@
   "indexes": [],
   "fieldOverrides": [
     {
-      "collectionGroup": "BalanceSnapshots",
-      "fieldPath": "changes",
-      "indexes": []
-    },
-    {
-      "collectionGroup": "BalanceSnapshots",
+      "collectionGroup": "BalanceCache",
       "fieldPath": "balances",
       "indexes": []
     }

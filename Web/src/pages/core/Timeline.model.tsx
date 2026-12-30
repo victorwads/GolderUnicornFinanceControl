@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useLocation, useNavigate, useSearchParams } from "react-router-dom";
 
-import getRepositories, { waitUntilReady } from "@repositories";
+import getRepositories, { waitUntilLocal } from "@repositories";
 import { getBalanceStatus, getServices, sumBalances, TimelineFilterParams } from "@services";
 import {
   AccountsRegistry,
@@ -272,7 +272,7 @@ export function useTimelineModel(): TimelineViewModel {
     if (!isFilterModalOpen) return;
     const controller = new AbortController();
     const tags = new Set<string>();
-    waitUntilReady("accounts")
+    waitUntilLocal("accounts")
       .then(() => getRepositories().accountTransactions.walkLocal({ signal: controller.signal }, (entries) => {
         entries.forEach((entry) => entry.tags?.forEach((tag) => tags.add(tag)));
       }))
@@ -390,7 +390,7 @@ export function useTimelineModel(): TimelineViewModel {
       let isComplete = false;
       setIsLoading(true);
       try {
-        await waitUntilReady("accounts", "banks", "categories", "creditCards");
+        await waitUntilLocal("accounts", "banks", "categories", "creditCards");
         if (signal.aborted) return;
         syncReferenceData();
         isComplete = await (fitsInMemory ? showPeriod() : showFound());
@@ -444,7 +444,7 @@ export function useTimelineModel(): TimelineViewModel {
     // The one on the screen is of another period or accounts
     setBalanceStatus("loading");
 
-    waitUntilReady("accounts").then(() => {
+    waitUntilLocal("accounts").then(() => {
       if (!active) return;
       const { balance } = getServices();
       stop = balance.watch(
@@ -638,7 +638,8 @@ export function useTimelineModel(): TimelineViewModel {
     isSearchOpen,
     toggleSearch: () => setIsSearchOpen((value) => !value),
     timelineData,
-    summary: totals && { ...totals, balance },
+    summary: totals,
+    balance,
     // Of a period with entries missing the sums are wrong, and zero most of all. A search shows what it found
     areTotalsMissing: history.status === "offline" || history.status === "failed"
       || (history.status === "partial" && !!totals && totals.income === 0 && totals.expense === 0),

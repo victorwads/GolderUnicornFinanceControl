@@ -9,7 +9,7 @@ import { useCreateCreditCardModel } from "./CreateCreditCard.model";
 import { useCreditCardsListModel } from "./CreditCardsList.model";
 
 const { store } = vi.hoisted(() => ({ store: {} as any }));
-vi.mock("@repositories", () => ({ default: () => store, waitUntilReady: async () => undefined }));
+vi.mock("@repositories", () => ({ default: () => store, waitUntilReady: async () => undefined, waitUntilLocal: async () => undefined }));
 vi.mock("@services", () => ({ getServices: () => ({ invoices: { watchCurrent: () => () => undefined } }) }));
 
 const active = new CreditCard("ok", "Cartão", 100, "Visa", "acc", 10, 20);

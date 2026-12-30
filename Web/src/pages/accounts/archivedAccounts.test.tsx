@@ -8,8 +8,8 @@ import { buildAccountOptions } from "./accountOptions";
 import { useAccountsListModel } from "./AccountsList.model";
 
 const { store } = vi.hoisted(() => ({ store: {} as any }));
-vi.mock("@repositories", () => ({ default: () => store, waitUntilReady: async () => undefined }));
-vi.mock("@services", () => ({ getServices: () => ({ balance: { watch: () => () => undefined } }) }));
+vi.mock("@repositories", () => ({ default: () => store, waitUntilReady: async () => undefined, waitUntilLocal: async () => undefined }));
+vi.mock("@services", () => ({ getServices: () => ({ balance: { watch: () => () => undefined, prepareLocal: () => undefined } }) }));
 
 const account = (id: string, archived: boolean) => ({ id, name: id, archived, bank: {} });
 beforeEach(() => {

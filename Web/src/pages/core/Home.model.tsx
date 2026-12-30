@@ -1,7 +1,7 @@
 import { useState, useEffect } from "react";
 import { useNavigate } from "react-router-dom";
 import { CreditCard, Account, HomeViewModel } from "@layouts/core/Home";
-import getRepositories, { CreditCardWithInfos, waitUntilReady } from "@repositories";
+import getRepositories, { CreditCardWithInfos, waitUntilLocal } from "@repositories";
 import { WithInfoAccount } from "@models";
 import { getCurrentUser } from "@configs";
 import { getBalanceStatus, getServices, sumBalances } from "@services";
@@ -13,36 +13,48 @@ import routes from "@features/navigate";
 
 export function useHomeModel(): HomeViewModel {
   const navigate = useNavigate();
-  const [accounts, setAccounts] = useState<Account[]>([])
-  const [creditCards, setCreditCards] = useState<(CreditCard & { archived: boolean })[]>([])
+  /** Null until they are read: an empty list means that there is none. */
+  const [storedAccounts, setAccounts] = useState<Account[] | null>(null)
+  const [storedCards, setCreditCards] = useState<(CreditCard & { archived: boolean })[] | null>(null)
   const [accountBalances, setAccountBalances] = useState<Record<string, number | undefined>>({});
   /** Null for the ones that are not on this device. */
   const [cardInvoices, setCardInvoices] = useState<Record<string, { name: string; value: number } | null>>({});
   const [totalBalance, setTotalBalance] = useState<number | null>(null);
   const [balanceStatus, setBalanceStatus] = useState<BalanceStatus>("loading");
-  const accountsStatus = useCollectionStatus("accounts");
-  const cardsStatus = useCollectionStatus("creditCards");
+  const accountsCollection = useCollectionStatus("accounts");
+  const cardsCollection = useCollectionStatus("creditCards");
+  const accounts = storedAccounts ?? [];
+  const creditCards = storedCards ?? [];
+  const accountsStatus = accountsCollection === "known" && !storedAccounts ? "loading" : accountsCollection;
+  const cardsStatus = cardsCollection === "known" && !storedCards ? "loading" : cardsCollection;
 
   useEffect(() => {
     let active = true;
     let dispose: Array<() => void> = [];
 
+    // The accounts and their balances do not wait for the names of the banks
+    let areBanksKnown = false;
     const syncAccounts = () => {
       setAccounts(getRepositories().accounts.getCacheWithBank().map((account: WithInfoAccount) => ({
         id: account.id || '',
         name: account.name,
-        bank: account.bank.name,
+        bank: areBanksKnown ? account.bank.name : "",
         color: account.color || "bg-gray-500",
       })));
     };
 
-    waitUntilReady('banks', 'accounts').then(() => {
+    waitUntilLocal('accounts').then(() => {
       if (!active) return;
       const { accounts: repo } = getRepositories();
       syncAccounts();
+      waitUntilLocal('banks').then(() => {
+        if (!active) return;
+        areBanksKnown = true;
+        syncAccounts();
+      }).catch((error) => console.error("Could not read the banks", error));
       dispose = [
         repo.addUpdatedEventListenner(syncAccounts),
-        // Reads only the saved balances and the current month
+        // Reads only the saved balances, when there are
         getServices().balance.watch(() => repo.getCache().map(({ id }) => id), undefined, (result) => {
           const { accounts: balances } = result;
           setBalanceStatus(getBalanceStatus(result));
@@ -72,7 +84,7 @@ export function useHomeModel(): HomeViewModel {
         archived: !!creditCard.archived,
       })));
     };
-    waitUntilReady('creditCards').then(() => {
+    waitUntilLocal('creditCards').then(() => {
       if (!active) return;
       syncCards();
       dispose = [

@@ -7,6 +7,7 @@ import {
   clearRepositories, CryptoPassRepository, getCurrentRepositoryUserId, resetRepositories,
   User
 } from '@repositories';
+import { readUserDocument } from './data/repositories/userDocument';
 import { clearServices, resetServices } from '@services';
 import { getCurrentUser, saveUser } from '@configs';
 
@@ -38,11 +39,13 @@ async function initUser(currentUser: FirebaseUser) {
   const passRepository = new CryptoPassRepository(uid, progress => progressCallback(progress));
   // The account may be closed or changed while this waits for the network
   const isCurrent = () => startedUserId === uid;
+  // Read while the saved key is recovered. Whoever uses it handles the failure
+  readUserDocument(uid).catch(() => undefined);
   let savedHash = await passRepository.getHash();
   let needsMigration = false;
   if (savedHash) {
     try {
-      const { status, fullyMigrated } = await passRepository.checkHash(savedHash);
+      const { status, fullyMigrated } = await passRepository.checkHash(savedHash, true);
       if (!isCurrent()) return;
       if (status === 'valid') {
         passRepository.rememberHash(savedHash);

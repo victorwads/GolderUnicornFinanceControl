@@ -6,11 +6,11 @@ import {
 import type { DocumentModel } from "@models";
 import { ProjectStorage } from "@utils/ProjectStorage";
 import type Encryptor from "../crypt/Encryptor";
-import { addRange, ALL_TIME, contains, CoveredRange, DateRange, EVERY_MONTH, findMissing, FIRST_DATE, LAST_DATE } from "./coverage";
-import { readLocalFinancialMonth, toFinancialMonth } from "./financialMonth";
+import { addRange, ALL_TIME, contains, CoveredRange, DateRange, findMissing, FIRST_DATE, LAST_DATE } from "./coverage";
+import { readLocalFinancialMonth } from "./financialMonth";
 import { addResourceUse } from "./ResourcesUseRepositoryShared";
 import RepositoryWithCrypt from "./RepositoryWithCrypt";
-import { readSyncState, SHORT_OVERLAP_MS, SyncState, syncStateKey } from "./syncState";
+import { getCursorLimit } from "./syncState";
 
 export type { DateRange } from "./coverage";
 
@@ -47,15 +47,12 @@ interface Coverage {
   undated: boolean;
   /** Invoice months, as "AAAA-MM", read by their own fields. */
   invoices: string[];
-  /** Change count of a financial month when it was read, see getChangeCount(). */
-  counts: Record<string, string>;
   /** A document that must be in the cache: without it the browser dropped the data. */
   probe?: string;
 }
 
-const EMPTY: Coverage = { ranges: [], undated: false, invoices: [], counts: {} };
+const EMPTY: Coverage = { ranges: [], undated: false, invoices: [] };
 const WALK_CHUNK = 500;
-const MAX_COUNTED_MONTHS = 240;
 
 const isOffline = () => navigator.onLine === false;
 
@@ -72,15 +69,15 @@ export default abstract class PeriodRepository<Model extends DocumentModel> exte
 
   private keepsAll = false;
   private held = new Set<DateRange>();
-  private counted = new Set<string>();
+  /** Being read now: parts of a screen ask for the same period at the same time. */
+  private reading = new Map<string, Promise<unknown>>();
   private probed: Promise<void> | null = null;
+  private starting: Promise<boolean> | null = null;
   private recentSync: Promise<boolean> | null = null;
   private hasSynced = false;
   /** Whether the last answer had any document. */
   private hasRecent = false;
   private queryEncryptor?: Encryptor;
-  /** Set by the balances: the change count of a month, null when it is not known now. */
-  protected getChangeCount: (month: string) => string | null = () => null;
 
   public override config(encryptor: Encryptor): void {
     super.config(encryptor);
@@ -91,8 +88,9 @@ export default abstract class PeriodRepository<Model extends DocumentModel> exte
     await super.reset(userId);
     this.keepsAll = false;
     this.held.clear();
-    this.counted.clear();
+    this.reading.clear();
     this.probed = null;
+    this.starting = null;
     this.recentSync = null;
     this.hasSynced = false;
   }
@@ -108,17 +106,28 @@ export default abstract class PeriodRepository<Model extends DocumentModel> exte
    * Puts in getCache() the entries of a period: first what is on the device, then what was
    * never read from the server. Without a hold() on the period they may leave the memory.
    * @param options.onLocal called when the ones of the device are in memory.
-   * @param options.fresh reads from the server even what the device already has.
+   * @param options.localOnly does not use the server: `complete` tells whether the device had it all.
    */
   public async loadPeriod(
-    range: DateRange, { onLocal, fresh = false }: { onLocal?: () => void; fresh?: boolean } = {}
+    range: DateRange, { onLocal, localOnly = false }: { onLocal?: () => void; localOnly?: boolean } = {}
   ): Promise<LoadResult> {
     await this.checkProbe();
-    const localAt = ++this.clock;
-    await this.keep(await this.readLocalRange(range), range, localAt);
+    const key = `${range.start.getTime()} ${range.end.getTime()}`;
+    await this.share(`local ${key}`, async () => {
+      const at = ++this.clock;
+      await this.keep(await this.readLocalRange(range), range, at);
+    });
     onLocal?.();
+    if (localOnly) {
+      const missing = this.hasAll() ? [] : findMissing(this.readCoverage().ranges, range);
+      return { complete: missing.length === 0, confirmed: false, missing };
+    }
 
-    const { result, changed } = await this.download(range, fresh);
+    return this.share(key, () => this.updatePeriod(range));
+  }
+
+  private async updatePeriod(range: DateRange): Promise<LoadResult> {
+    const { result, changed } = await this.download(range);
     if (changed) {
       const at = ++this.clock;
       const docs = await this.readLocalRange(range);
@@ -129,6 +138,44 @@ export default abstract class PeriodRepository<Model extends DocumentModel> exte
       }
     }
     return result;
+  }
+
+  /** The same answer for whoever asks before it arrives, unless something changed in between. */
+  private share<T>(key: string, read: () => Promise<T>): Promise<T> {
+    const current = this.reading.get(key) as Promise<T> | undefined;
+    if (current) return current;
+    const promise = read().finally(() => { if (this.reading.get(key) === promise) this.reading.delete(key); });
+    this.reading.set(key, promise);
+    return promise;
+  }
+
+  /** Whoever asks from now on needs what changed meanwhile. */
+  protected forgetReading(): void {
+    this.reading.clear();
+    this.recentSync = null;
+    this.leaveSync();
+  }
+
+  protected override forgetSync(): void {
+    super.forgetSync();
+    ProjectStorage.remove(this.coverageKey);
+  }
+
+  /** The periods are read again when they are asked. */
+  protected override async syncAfterWipe() {
+    if (this.keepsAll) return super.syncAfterWipe();
+    await this.ensureCursor();
+    return null;
+  }
+
+  protected override callEventListenners(): void {
+    this.reading.clear();
+    super.callEventListenners();
+  }
+
+  protected override track<T>(related: Set<string>, write: () => Promise<T>): Promise<T> {
+    this.reading.clear();
+    return super.track(related, write);
   }
 
   /** Keeps a period in memory until the returned function is called. */
@@ -148,7 +195,13 @@ export default abstract class PeriodRepository<Model extends DocumentModel> exte
    * Use the returned items: no hold() covers them, since an open invoice has no payment date,
    * so they may leave the memory at any moment.
    */
-  public async loadInvoiceMonth(year: number, month: number): Promise<LoadResult & { items: Model[] }> {
+  public loadInvoiceMonth(
+    year: number, month: number, { localOnly = false }: { localOnly?: boolean } = {}
+  ): Promise<LoadResult & { items: Model[] }> {
+    return this.share(`invoice ${year}-${month} ${localOnly}`, () => this.readInvoiceMonth(year, month, localOnly));
+  }
+
+  private async readInvoiceMonth(year: number, month: number, localOnly: boolean): Promise<LoadResult & { items: Model[] }> {
     await this.checkProbe();
     const key = `${year}-${String(month).padStart(2, "0")}`;
     const source = this.createInvoiceMonthQuery(year, month);
@@ -164,36 +217,36 @@ export default abstract class PeriodRepository<Model extends DocumentModel> exte
       return { local, items };
     };
 
-    let isCovered = this.hasAll() || this.readCoverage().invoices.includes(key);
-    const { local, items } = await read();
-    if (isOffline()) return { items, complete: isCovered, confirmed: false, missing: [] };
+    const isCovered = () => this.hasAll() || this.readCoverage().invoices.includes(key);
+    if (localOnly || isOffline()) return { items: (await read()).items, complete: isCovered(), confirmed: false, missing: [] };
 
     const isRecent = await this.syncRecent();
-    if (isCovered && !await this.matchesServerCount(`invoice ${key}`, source, local)) isCovered = false;
-    const snap = isCovered ? null : await this.fetch(source).catch(this.toNull);
-    // Again: the recent changes may include entries of this month
-    const updated = await read();
-    if (isCovered) return { items: updated.items, complete: true, confirmed: isRecent && !hasPending(updated.local), missing: [] };
-    if (!snap || snap.metadata.fromCache) return { items: updated.items, complete: false, confirmed: false, missing: [] };
-
-    const coverage = this.readCoverage();
-    this.writeCoverage({ ...coverage, invoices: [...new Set([...coverage.invoices, key])], probe: coverage.probe ?? snap.docs[0]?.id });
-    return { items: updated.items, complete: true, confirmed: !hasPending(snap), missing: [] };
+    if (!isCovered()) {
+      const snap = await this.fetch(source).catch(this.toNull);
+      if (snap && !snap.metadata.fromCache) {
+        const coverage = this.readCoverage();
+        this.writeCoverage({ ...coverage, invoices: [...coverage.invoices, key], probe: coverage.probe ?? snap.docs[0]?.id });
+      }
+    }
+    const { local, items } = await read();
+    const complete = isCovered();
+    return { items, complete, confirmed: complete && isRecent && !hasPending(local), missing: [] };
   }
 
   /**
-   * An entry of any period, in the version the server has now: an edit over an old one would
-   * undo the change of another device. Offline, the one of this device.
+   * An entry of any period: the one of this device, after what changed recently, so an edit does
+   * not start from an old month or account. Only one that was never here is asked by id.
    * @throws when it is not on this device and there is no connection: it may exist.
    */
   public async loadById(id: string): Promise<Model | undefined> {
-    const stored = this.getStored(id);
-    if (stored && this.isConfirmed()) return stored;
-
+    if (!isOffline()) await this.syncRecent();
     const at = ++this.clock;
-    let model = isOffline() ? null : await this.readFromServer(id);
-    if (model === null) model = (await this.readStored(id))?.model ?? null;
-    if (model === null) throw new Error(`${this.entityName} ${id} is not on this device`);
+    let model = (await this.readStored(id))?.model;
+    if (!model) {
+      const found = isOffline() ? null : await this.readFromServer(id);
+      if (found === null) throw new Error(`${this.entityName} ${id} is not on this device`);
+      model = found;
+    }
     if (model) this.applyToCache(model, at);
     else this.removeFromCache(id, at);
     return this.getStored(id);
@@ -215,12 +268,12 @@ export default abstract class PeriodRepository<Model extends DocumentModel> exte
     if (this.isCovered(range)) return this.walkCovered(range, isRecent, signal, visit);
 
     let confirmed = true;
-    let months = 1;
+    let oldest: { date?: Date } | null | undefined;
     let end = range.end;
     let start = maxDate(range.start, startOfMonth(minDate(new Date(), end)));
     while (true) {
       const chunk = { start, end };
-      const { result } = await this.download(chunk, false, isRecent);
+      const { result } = await this.download(chunk, isRecent);
       confirmed &&= result.confirmed;
       if (!result.complete) return { complete: false, confirmed: false, missing: [{ start: range.start, end }] };
 
@@ -230,14 +283,16 @@ export default abstract class PeriodRepository<Model extends DocumentModel> exte
       if (start <= range.start) break;
 
       // Months without entries may be a gap or the beginning
-      if (docs.length === 0 && !await this.hasOlder(range.start, start)) {
-        this.cover({ start: range.start, end: start });
-        break;
+      if (docs.length === 0) {
+        oldest ??= await this.findOldest(range).then((date) => ({ date }), this.toNull);
+        if (!oldest) return { complete: false, confirmed: false, missing: findMissing(this.readCoverage().ranges, range) };
+        if (!oldest.date || oldest.date >= start) {
+          this.cover({ start: range.start, end: start });
+          break;
+        }
       }
-      // Crosses a gap in a few steps instead of asking month by month
-      months = docs.length === 0 ? months * 2 : 1;
       end = new Date(start.getTime() - 1);
-      start = maxDate(range.start, startOfMonth(end, months));
+      start = maxDate(range.start, startOfMonth(end));
     }
 
     if (range.start > FIRST_DATE) return { complete: true, confirmed, missing: [] };
@@ -254,33 +309,8 @@ export default abstract class PeriodRepository<Model extends DocumentModel> exte
 
   /** One read of the device is much faster than one for each month. */
   private async walkCovered(range: DateRange, isRecent: boolean, signal: AbortSignal | undefined, visit: WalkVisitor<Model>): Promise<LoadResult> {
-    const isCurrent = await this.refreshOutdated();
-    const result = await this.walkLocal({ range, signal }, visit);
-    return { ...result, confirmed: result.complete && isRecent && isCurrent && await this.countPendingWrites() === 0 };
-  }
-
-  /**
-   * Reads again the months another device changed since they were read.
-   * @returns whether the counters prove that everything here is what the server has.
-   */
-  private async refreshOutdated(): Promise<boolean> {
-    const total = this.getChangeCount(EVERY_MONTH);
-    if (total === null) return false;
-    const { counts } = this.readCoverage();
-    if (counts[EVERY_MONTH] === total) return true;
-
-    const months = Object.keys(counts).filter((month) => month !== EVERY_MONTH);
-    const current = new Map(months.map((month) => [month, this.getChangeCount(month)]));
-    // A month that was never counted may have changed without anything here telling it
-    const known = [...current.values()].reduce((sum, count) => sum + Number(count?.split("+")[0]), 0);
-    if (known !== Number(total.split("+")[0])) return false;
-    for (const [month, count] of current) {
-      if (count === counts[month]) continue;
-      const { result } = await this.download(getMonthRange(month), true, true);
-      if (!result.confirmed) return false;
-    }
-    this.setCount(EVERY_MONTH, total);
-    return true;
+    const { isPending, ...result } = await this.walkStored({ range, signal }, visit);
+    return { ...result, confirmed: result.complete && isRecent && !isPending };
   }
 
   /**
@@ -290,8 +320,6 @@ export default abstract class PeriodRepository<Model extends DocumentModel> exte
    */
   private async downloadHistory(range: DateRange, signal?: AbortSignal): Promise<void> {
     if (this.isCovered(range)) return;
-    // Read before the entries, as in download()
-    const total = this.getChangeCount(EVERY_MONTH);
     const oldest = await this.findOldest(range).catch(this.toNull);
     if (oldest === null) return;
 
@@ -302,13 +330,12 @@ export default abstract class PeriodRepository<Model extends DocumentModel> exte
       const isFuture = start > now;
       const end = isFuture ? range.end : minDate(range.end, endOfMonth(start));
       if (findMissing(this.readCoverage().ranges, { start, end }).length > 0) {
-        const { result } = await this.download({ start, end }, false, true);
+        const { result } = await this.download({ start, end }, true);
         if (!result.complete) return;
       }
       start = new Date(end.getTime() + 1);
     }
-    if (signal?.aborted || range.start > FIRST_DATE || await this.downloadUndated() === null) return;
-    if (total !== null) this.setCount(EVERY_MONTH, total);
+    if (!signal?.aborted && range.start <= FIRST_DATE) await this.downloadUndated();
   }
 
   /** Undefined without entries. Each form of storing a date has its own order. */
@@ -323,14 +350,23 @@ export default abstract class PeriodRepository<Model extends DocumentModel> exte
   }
 
   /** As walk(), with only what is on the device. `missing` tells the periods never downloaded. */
-  public async walkLocal({ range = ALL_TIME, signal }: WalkOptions, visit: WalkVisitor<Model>): Promise<LoadResult> {
+  public async walkLocal(options: WalkOptions, visit: WalkVisitor<Model>): Promise<LoadResult> {
+    const { isPending: _, ...result } = await this.walkStored(options, visit);
+    return result;
+  }
+
+  private async walkStored(
+    { range = ALL_TIME, signal }: WalkOptions, visit: WalkVisitor<Model>
+  ): Promise<LoadResult & { isPending: boolean }> {
     await this.checkProbe();
-    const { docs } = await getDocsFromCache(this.ref);
+    const isWhole = range.start <= FIRST_DATE;
+    // The undated ones can only be found by reading everything
+    const snap = await getDocsFromCache(isWhole ? this.ref : this.createRangeQuery(range));
+    const { docs } = snap;
     addResourceUse({ db: { local: { queryReads: 1, docReads: docs.length } } });
 
     // Only the dates, to decrypt a part at a time in order
     const dated = await Promise.all(docs.map(async (document) => ({ document, date: await this.readDate(document.data()) })));
-    const isWhole = range.start <= FIRST_DATE;
     const chosen = dated
       .filter(({ date }) => date ? contains(range, date) : isWhole)
       .sort((a, b) => (b.date?.getTime() ?? -Infinity) - (a.date?.getTime() ?? -Infinity) || 0)
@@ -338,19 +374,20 @@ export default abstract class PeriodRepository<Model extends DocumentModel> exte
 
     const { ranges, undated } = this.readCoverage();
     const missing = this.hasAll() ? [] : findMissing(ranges, range);
-    const stopped = { complete: false, confirmed: false, missing };
+    const isPending = hasPending(snap);
+    const stopped = { complete: false, confirmed: false, missing, isPending };
     for (let start = 0; start < chosen.length; start += WALK_CHUNK) {
       if (signal?.aborted) return stopped;
       const models = (await this.decode(chosen.slice(start, start + WALK_CHUNK))).filter((model) => !model._deletedAt);
       if (models.length > 0 && await visit(models) === false) return stopped;
     }
-    return { complete: missing.length === 0 && (!isWhole || undated || this.hasAll()), confirmed: false, missing };
+    return { complete: missing.length === 0 && (!isWhole || undated || this.hasAll()), confirmed: false, missing, isPending };
   }
 
   /** What changed since a moment, on this device. Physical deletions leave no trace. */
   public async getChangesSince(date: Date): Promise<{ items: Model[]; deletedIds: string[] }> {
     if (!isOffline()) await this.syncRecent();
-    const { docs } = await getDocsFromCache(await this.createUpdatedSinceQuery(date));
+    const { docs } = await getDocsFromCache(await this.createUpdatedSinceQuery(Timestamp.fromDate(date)));
     addResourceUse({ db: { local: { queryReads: 1, docReads: docs.length } } });
     const models = await this.decode(docs);
     return {
@@ -368,22 +405,11 @@ export default abstract class PeriodRepository<Model extends DocumentModel> exte
   }
 
   protected override hasAllLocally(): boolean {
-    return this.readState() !== null && this.hasAll();
+    return this.readCursor() !== null && this.hasAll();
   }
 
   protected override onFullSync(): void {
-    const { counts } = this.readCoverage();
-    this.writeCoverage({ ...EMPTY, ranges: addRange([], ALL_TIME), undated: true, counts });
-  }
-
-  /** What was read stays valid: it is not read again after some time, as the small collections are. */
-  protected override readState(now: number = Date.now()): SyncState | null {
-    return readSyncState(syncStateKey(this.collectionName), now, Infinity);
-  }
-
-  /** Each period was complete when it was read. Before that, there are the changes of the others too. */
-  protected override getOldestChange({ startedAt = 0 }: SyncState): number {
-    return this.hasAll() ? 0 : startedAt - SHORT_OVERLAP_MS;
+    this.writeCoverage({ ...EMPTY, ranges: addRange([], ALL_TIME), undated: true });
   }
 
   protected override shouldKeep(model: Model): boolean {
@@ -396,26 +422,40 @@ export default abstract class PeriodRepository<Model extends DocumentModel> exte
   protected override async createListenerQuery(): Promise<Query<any, DocumentData>> {
     // Before anything arrives: the listener could bring back the document it looks for
     await this.checkProbe();
-    return this.createUpdatedSinceQuery((await this.getRecentSince()).since);
+    await this.ensureCursor();
+    return this.createUpdatedSinceQuery(this.readCursor()!);
   }
 
   // ---- Server
 
   /**
-   * Brings what changed since the last time, in any period. The query is the same for the
-   * whole session, so while Firestore can resume it only the new changes are read. With the
-   * listener open they have already arrived.
+   * Nothing was read yet, so there is nothing to bring up to date: only what changes from now
+   * on. Taken before any period is read.
+   * @returns whether it was the first time.
+   */
+  private ensureCursor(): Promise<boolean> {
+    return this.readCursor() ? Promise.resolve(false) : this.starting ??= this.createCursor().finally(() => { this.starting = null; });
+  }
+
+  private async createCursor(): Promise<boolean> {
+    const sources = await this.createNewestQueries(getCursorLimit());
+    const newest = await Promise.all(sources.map((source) => this.fetch(source)));
+    if (newest.some((snap) => snap.metadata.fromCache)) throw new Error("The server did not answer");
+    ProjectStorage.remove(this.coverageKey);
+    await this.advanceCursor(newest.flatMap((snap) => snap.docs));
+    return true;
+  }
+
+  /**
+   * Brings what changed since the last time, in any period. With the listener open it has
+   * already arrived.
+   * @returns whether the server answered.
    */
   private syncRecent(): Promise<boolean> {
     if (this.hasSynced && this.isConfirmed()) return Promise.resolve(true);
     this.recentSync ??= (async () => {
       await this.checkProbe();
-      // Without a cursor nothing was read before, so there is nothing to bring up to date
-      if (!this.readState()) {
-        const now = Date.now();
-        this.writeState({ syncedAt: now, fullSyncAt: 0, wideSyncAt: now, startedAt: now });
-        return true;
-      }
+      if (await this.ensureCursor()) return true;
       const sync = this.syncWithServer();
       this.publishInBackground(sync);
       const { snap } = await sync;
@@ -430,45 +470,26 @@ export default abstract class PeriodRepository<Model extends DocumentModel> exte
   }
 
   /** @param isRecent result of syncRecent(), for several periods read in a row. */
-  private async download(range: DateRange, fresh: boolean, isRecent?: boolean): Promise<{ result: LoadResult; changed: boolean }> {
+  private async download(range: DateRange, isRecent?: boolean): Promise<{ result: LoadResult; changed: boolean }> {
     const missing = () => this.hasAll() ? [] : findMissing(this.readCoverage().ranges, range);
     if (isOffline()) {
       const left = missing();
       return { result: { complete: left.length === 0, confirmed: false, missing: left }, changed: false };
     }
 
-    // Read before the entries: a change in between makes them different, never the opposite
-    const counts = this.readChangeCounts(range);
     isRecent ??= await this.syncRecent();
-    let wanted = fresh ? [range] : [...missing(), ...counts ? this.findOutdated(range, counts) : []];
-    let isConfirmed = false;
-    if (wanted.length === 0) {
-      const source = this.createRangeQuery(range);
-      const local = await getDocsFromCache(source);
-      if (!await this.matchesServerCount(`${range.start.getTime()} ${range.end.getTime()}`, source, local)) {
-        wanted = [range];
-      } else {
-        const saved = this.readCoverage().counts;
-        isConfirmed = isRecent && !!counts && !hasPending(local)
-          && Object.entries(counts).every(([month, count]) => saved[month] === count);
-      }
-    }
-    // The recent changes may be in this period
-    if (wanted.length === 0) return { result: { complete: true, confirmed: isConfirmed, missing: [] }, changed: this.hasRecent };
-
-    const isWhole = wanted.length === 1 && wanted[0].start <= range.start && wanted[0].end >= range.end;
-    let pending = false;
+    const source = this.createRangeQuery(range);
+    const wanted = missing();
     for (const part of wanted) {
       const snap = await this.fetch(this.createRangeQuery(part)).catch(this.toNull);
       if (!snap || snap.metadata.fromCache) {
         return { result: { complete: missing().length === 0, confirmed: false, missing: missing() }, changed: true };
       }
-      pending ||= hasPending(snap);
-      const read = counts && this.readChangeCounts(part);
-      const months = Object.keys(read ?? {}).map((month) => [month, counts![month]]);
-      this.cover(part, snap.docs[0]?.id, Object.fromEntries(months));
+      this.cover(part, snap.docs[0]?.id);
     }
-    return { result: { complete: true, confirmed: isWhole && isRecent && !pending, missing: [] }, changed: true };
+    const confirmed = isRecent && !hasPending(await getDocsFromCache(source));
+    // The recent changes may be in this period
+    return { result: { complete: true, confirmed, missing: [] }, changed: this.hasRecent || wanted.length > 0 };
   }
 
   private async fetch(source: Query<any, DocumentData>): Promise<QuerySnapshot<any>> {
@@ -491,27 +512,6 @@ export default abstract class PeriodRepository<Model extends DocumentModel> exte
     } catch (error) {
       console.warn(`Could not look for undated entries in ${this.collectionName}`, error);
       return null;
-    }
-  }
-
-  private async hasOlder(from: Date, until: Date): Promise<boolean> {
-    const source = this.createRangeQuery({ start: from, end: new Date(until.getTime() - 1) });
-    const snap = await this.fetch(query(source, limit(1)));
-    return snap.docs.length > 0 || snap.metadata.fromCache;
-  }
-
-  /**
-   * Once per session and period, for 1 read per 1000 entries: finds physical deletions and
-   * what was created without `_updatedAt`, as the mobile apps do.
-   */
-  private async matchesServerCount(key: string, source: Query<any, DocumentData>, local: QuerySnapshot<any>): Promise<boolean> {
-    if (this.counted.has(key) || hasPending(local)) return true;
-    try {
-      const matches = await this.count(source) === local.docs.length;
-      this.counted.add(key);
-      return matches;
-    } catch {
-      return true;
     }
   }
 
@@ -597,8 +597,8 @@ export default abstract class PeriodRepository<Model extends DocumentModel> exte
   }
 
   private readCoverage(): Coverage {
-    // Without a cursor, or with one from the future, changes may have been missed
-    if (!this.readState()) return EMPTY;
+    // Without a cursor changes may have been missed
+    if (!this.readCursor()) return EMPTY;
     try {
       return { ...EMPTY, ...JSON.parse(ProjectStorage.get(this.coverageKey) || "{}") };
     } catch {
@@ -611,18 +611,11 @@ export default abstract class PeriodRepository<Model extends DocumentModel> exte
     ProjectStorage.set(this.coverageKey, JSON.stringify(coverage));
   }
 
-  private writeState(state: SyncState): void {
-    if (this.isClosed) return;
-    ProjectStorage.set(syncStateKey(this.collectionName), JSON.stringify(state));
-    ProjectStorage.remove(this.coverageKey);
-  }
-
-  private cover(range: DateRange, probe?: string, counts: Record<string, string> = {}): void {
+  private cover(range: DateRange, probe?: string): void {
     const coverage = this.readCoverage();
     this.writeCoverage({
       ...coverage,
       ranges: addRange(coverage.ranges, range),
-      counts: { ...coverage.counts, ...counts },
       probe: coverage.probe ?? probe,
     });
   }
@@ -631,59 +624,15 @@ export default abstract class PeriodRepository<Model extends DocumentModel> exte
   private checkProbe(): Promise<void> {
     this.probed ??= (async () => {
       const { probe } = this.readCoverage();
-      if (!probe) return;
-      const snap = await getDocFromCache(doc(this.ref, probe)).catch(() => null);
-      if (!snap?.exists()) ProjectStorage.remove(this.coverageKey);
+      const isHere = probe
+        ? (await getDocFromCache(doc(this.ref, probe)).catch(() => null))?.exists()
+        // Covered while there was nothing: any document tells that the cache was not erased
+        : !(await getDocsFromCache(query(this.ref, limit(1)))).empty;
+      if (!isHere) ProjectStorage.remove(this.coverageKey);
     })();
     return this.probed;
   }
 
-  /**
-   * Months already read where the counters say another device changed something since. It has
-   * usually arrived with the recent changes, but not when it was made long ago by a device
-   * that was offline until now.
-   */
-  private findOutdated(range: DateRange, counts: Record<string, string>): DateRange[] {
-    const { ranges, counts: saved } = this.readCoverage();
-    const config = readLocalFinancialMonth();
-    const outdated: DateRange[] = [];
-    for (let end = range.end; end > range.start;) {
-      const start = maxDate(range.start, startOfMonth(end));
-      const month = toFinancialMonth(end, config);
-      const isRead = findMissing(ranges, { start, end }).length === 0;
-      if (isRead && saved[month] !== undefined && saved[month] !== counts[month]) outdated.push({ start, end });
-      end = new Date(start.getTime() - 1);
-    }
-    return outdated;
-  }
-
-  /** The count changed only by what is already on this device. */
-  protected replaceCount(month: string, before: string, after: string): void {
-    if (this.readCoverage().counts[month] === before) this.setCount(month, after);
-  }
-
-  private setCount(month: string, count: string): void {
-    const coverage = this.readCoverage();
-    this.writeCoverage({ ...coverage, counts: { ...coverage.counts, [month]: count } });
-  }
-
-  /** Change count of each financial month of the range. Null when not known or when it cuts a month. */
-  private readChangeCounts({ start, end }: DateRange): Record<string, string> | null {
-    const config = readLocalFinancialMonth();
-    const isBoundary = (date: Date) => toFinancialMonth(date, config) !== toFinancialMonth(new Date(date.getTime() - 1), config);
-    if (!isBoundary(start) || !isBoundary(new Date(end.getTime() + 1))) return null;
-
-    const counts: Record<string, string> = {};
-    let date = end;
-    while (date > start) {
-      const month = toFinancialMonth(date, config);
-      const count = this.getChangeCount(month);
-      if (count === null || Object.keys(counts).length > MAX_COUNTED_MONTHS) return null;
-      counts[month] = count;
-      date = new Date(startOfMonth(date).getTime() - 1);
-    }
-    return counts;
-  }
 }
 
 type DocumentSnap = QuerySnapshot<any>["docs"][number];
@@ -692,22 +641,15 @@ const hasPending = (snap: QuerySnapshot<any>) => snap.docs.some((document) => do
 const maxDate = (a: Date, b: Date) => (a > b ? a : b);
 const minDate = (a: Date, b: Date) => (a < b ? a : b);
 
-/** First instant of the financial months that end with the one of the date, in the time zone of this device. */
-function startOfMonth(date: Date, months = 1): Date {
+/** First instant of the financial month of the date, in the time zone of this device. */
+function startOfMonth(date: Date): Date {
   const { day } = readLocalFinancialMonth();
   const isBefore = date < new Date(date.getFullYear(), date.getMonth(), day);
-  return new Date(date.getFullYear(), date.getMonth() - (isBefore ? months : months - 1), day);
+  return new Date(date.getFullYear(), date.getMonth() - (isBefore ? 1 : 0), day);
 }
 
 /** Last instant of the financial month of the date. */
 function endOfMonth(date: Date): Date {
   const start = startOfMonth(date);
   return new Date(new Date(start.getFullYear(), start.getMonth() + 1, start.getDate()).getTime() - 1);
-}
-
-function getMonthRange(key: string): DateRange {
-  const { day, mode } = readLocalFinancialMonth();
-  const [year, month] = key.split("-").map(Number);
-  const start = new Date(year, month - (mode === "next" ? 2 : 1), day);
-  return { start, end: endOfMonth(start) };
 }

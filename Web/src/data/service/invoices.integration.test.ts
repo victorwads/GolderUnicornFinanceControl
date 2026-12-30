@@ -13,8 +13,8 @@ vi.mock('firebase/firestore', async (original) => {
 });
 vi.mock('../repositories/ResourcesUseRepositoryShared', async (original) => ({ ...(await original<object>()), addResourceUse: vi.fn() }));
 
-import { CreditCardInvoice, CreditCardRegistry, RegistryType } from '@models';
-import getRepositories, { clearRepositories, getBalanceSnapshots, resetRepositories, waitUntilReady } from '@repositories';
+import { CreditCard, CreditCardInvoice, CreditCardRegistry, RegistryType } from '@models';
+import getRepositories, { clearRepositories, getBalanceCache, resetRepositories, waitUntilReady } from '@repositories';
 import { clearServices, getServices, resetServices } from '.';
 import Encryptor from '../crypt/Encryptor';
 
@@ -44,7 +44,7 @@ describe('invoices and account balances', () => {
     fake = holder.fake = new FakeFirestore();
     fake.server = server;
     resetServices('u', await resetRepositories('u', hash));
-    const store = getBalanceSnapshots();
+    const store = getBalanceCache();
     const save = store.save.bind(store);
     store.save = (...args) => {
       const saving = save(...args);
@@ -106,7 +106,7 @@ describe('invoices and account balances', () => {
     for (const id of ['a', 'b']) expect(accounts.get(id)).toBeCloseTo(direct[id], 3);
     return [accounts.get('a'), accounts.get('b')];
   }
-  const savedBalances = () => JSON.stringify([...fake.server].filter(([path]) => path.includes('/BalanceSnapshots/')).sort());
+  const savedBalances = () => JSON.stringify([...fake.server].filter(([path]) => path.includes('/BalanceCache/')).sort());
   const purchase = (value: number, month = JULY_2025, installment?: CreditCardRegistry['installment']) => new CreditCardRegistry(
     getRepositories().creditCardsTransactions.newId(), 'c', month.month, month.year, new Date(2025, 5, 20), 'x', value,
     [], undefined, undefined, undefined, installment
@@ -235,8 +235,8 @@ describe('invoices and account balances', () => {
     const { invoices, balance } = getServices();
     await expect(invoices.close('c', { year: 2024, month: 1 }, 10)).rejects.toThrow('not on this device');
     await invoices.close('c', JULY_2025, 800, PAYMENT);
-    // The last one known, from before the payment, and never the partial sum without May
-    expect(await balance.load(['a'], NOW)).toEqual({ accounts: new Map([['a', 1010.1]]), complete: false });
+    // Never the partial sum without May
+    expect(await balance.load(['a'], NOW)).toEqual({ accounts: new Map(), complete: false });
     setOnline(true);
     expect(await balances()).toEqual([510.1, 1010.1]);
   }, 30_000);
@@ -301,6 +301,25 @@ describe('invoices and account balances', () => {
     const values = async (month: number) => (await summary({ year: 2025, month })).entries.map(({ value }) => value);
     await getServices().invoices.moveEntries([Object.assign(inMonth(7, 1), { id: first[0].id })], 1, true);
     expect([await values(7), await values(8), await values(9), await values(10)]).toEqual([[], [12], [], [11]]);
+  }, 30_000);
+
+  it('reads each month once for the current invoices, however many cards there are', async () => {
+    const cards = ['c', 'd', 'e', 'f', 'g', 'h'].map((id) => new CreditCard(id, id, 0, 'Visa', 'a', 1, 10));
+    const { creditCardsTransactions: entries, creditCardsInvoices: saved } = getRepositories();
+    const [ofEntries, ofInvoices] = [vi.spyOn(entries, 'loadInvoiceMonth'), vi.spyOn(saved, 'loadInvoiceMonth')];
+    let answers = 0;
+    const found = await new Promise<Map<string, unknown>>((resolve, reject) => {
+      const stop = getServices().invoices.watchCurrent(() => cards, (invoices) => {
+        // The ones of this device, and then the answer of the server
+        if (++answers < 2) return;
+        stop();
+        resolve(invoices);
+      }, reject);
+    });
+    expect([...found.keys()]).toEqual(['c', 'd', 'e', 'f', 'g', 'h']);
+    // On this device, on the server and at most once more for a change told meanwhile
+    expect(ofEntries.mock.calls.length).toBeLessThanOrEqual(3);
+    expect(ofInvoices.mock.calls.length).toBe(ofEntries.mock.calls.length * 2);
   }, 30_000);
 
   it('keeps the timeline equal to what left the account', async () => {

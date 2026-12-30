@@ -3,7 +3,10 @@ import { getAnalytics, isSupported } from "firebase/analytics";
 import { connectAuthEmulator, getAuth, User } from "firebase/auth";
 import { connectFunctionsEmulator, getFunctions } from "firebase/functions";
 import { clearIndexedDbPersistence, getFirestore, terminate } from "firebase/firestore";
-import { CACHE_SIZE_UNLIMITED, initializeFirestore, persistentLocalCache, persistentMultipleTabManager } from 'firebase/firestore';
+import {
+  CACHE_SIZE_UNLIMITED, enablePersistentCacheIndexAutoCreation, getPersistentCacheIndexManager, initializeFirestore, persistentLocalCache,
+  persistentMultipleTabManager,
+} from 'firebase/firestore';
 
 import { ProjectStorage } from '@utils/ProjectStorage';
 
@@ -53,10 +56,15 @@ if (typeof window !== 'undefined' && window.isDevelopment) {
 }
 
 
-initializeFirestore(app, {
+const firestore = initializeFirestore(app, {
   localCache: persistentLocalCache({ cacheSizeBytes: CACHE_SIZE_UNLIMITED, tabManager: persistentMultipleTabManager() }),
   ...firestoreAddConfig,
 });
+
+// Queries on the device otherwise read the whole collection. The SDK fills the indexes by itself,
+// 50 documents a minute while the app is open, and gives no way to do it faster.
+const indexes = getPersistentCacheIndexManager(firestore);
+if (indexes) enablePersistentCacheIndexAutoCreation(indexes);
 
 export async function clearFirestore() {
   const db = getFirestore(app);

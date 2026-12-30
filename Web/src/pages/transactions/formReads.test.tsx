@@ -129,13 +129,15 @@ describe("reads of the history made by the entry forms", () => {
   it("editing an account entry reads only that entry", async () => {
     const result = open(useAccountTransactionModel, "/entry/account/entry", "/entry/account/:id");
     await waitFor(() => expect(result.current.watch("description")).toBe("Mercado"));
-    expect(names()).toEqual(["entry"]);
+    // And the newest one, to know from when to ask for changes
+    expect(names()).toEqual(["entry", "old0"]);
   });
 
   it("editing a card entry reads only that entry", async () => {
     const result = open(useAddCreditCardTransactionModel, "/entry/credit/purchase", "/entry/credit/:id");
     await waitFor(() => expect(result.current.watch("description")).toBe("Livro"));
-    expect(names()).toEqual(["purchase"]);
+    // And the newest one, to know from when to ask for changes
+    expect(names()).toEqual(["old0", "purchase"]);
   });
 
   it("tells apart being offline without the entry from the entry not existing, and tries again", async () => {
@@ -159,6 +161,7 @@ describe("reads of the history made by the entry forms", () => {
     const result = open(useCreateTransferModel, "/entry/transfer/out", "/entry/transfer/:id");
     await waitFor(() => expect(result.current.watch("amount")).toBe(50));
     expect(result.current.warning).toBeUndefined();
-    expect(names()).toEqual(["in", "out"]);
+    // And the newest one, to know from when to ask for changes
+    expect(names()).toEqual(["in", "old0", "out"]);
   });
 });

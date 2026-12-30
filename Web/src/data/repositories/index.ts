@@ -20,13 +20,12 @@ import RepositoryWithCrypt from "./RepositoryWithCrypt";
 import CryptoPassRepository from "./CryptoPassRepository";
 import AiCallsRepository from "./AiCallsRepository";
 import RecurrentTransactionsRepository from "./RecurrentRegistryRepository";
-import BalanceSnapshotsRepository from "./BalanceSnapshotsRepository";
+import BalanceCacheRepository from "./BalanceCacheRepository";
 export { default as AiCallsRepository } from './AiCallsRepository';
 export { default as CryptoPassRepository } from './CryptoPassRepository';
 export { default as RepositoryWithCrypt } from './RepositoryWithCrypt';
 export { default as BaseRepository } from './BaseRepository';
 export type { WriteState } from './BaseRepository';
-export type { AccountBalances, BalanceChange } from './BalanceSnapshotsRepository';
 export type { DateRange, LoadResult, WalkOptions, WalkVisitor } from './PeriodRepository';
 export type { FinancialMonthConfig } from './financialMonth';
 export { readLocalFinancialMonth } from './financialMonth';
@@ -61,7 +60,7 @@ export type RepositoriesInstance = {
   instances: Repositories
   encryptor: Encryptor;
   /** Derived data: outside of Repositories so it is not in backups or in the re-encryption. */
-  balanceSnapshots: BalanceSnapshotsRepository;
+  balanceCache: BalanceCacheRepository;
 }
 let repositorieInstances: RepositoriesInstance | null = null;
 
@@ -91,13 +90,13 @@ export async function resetRepositories(uid: string, secretHash?: Hash | null): 
 
   const encryptor = new Encryptor(CryptoPassRepository.ENCRYPTION_VERSION);
   const { accounts, accountTransactions, creditCardsInvoices, user } = instances;
-  const balanceSnapshots = new BalanceSnapshotsRepository(uid, encryptor);
-  accountTransactions.setBalanceSnapshots(balanceSnapshots);
-  creditCardsInvoices.setBalanceSnapshots(balanceSnapshots);
-  accounts.setBalanceSnapshots(balanceSnapshots);
-  user.setBalanceSnapshots(balanceSnapshots);
-  repositorieInstances?.balanceSnapshots.stop();
-  repositorieInstances = { uid, instances, encryptor, balanceSnapshots };
+  const balanceCache = new BalanceCacheRepository(uid, encryptor);
+  accountTransactions.setBalanceCache(balanceCache);
+  creditCardsInvoices.setBalanceCache(balanceCache);
+  accounts.setBalanceCache(balanceCache);
+  user.setBalanceCache(balanceCache);
+  repositorieInstances?.balanceCache.stop();
+  repositorieInstances = { uid, instances, encryptor, balanceCache };
 
   // Documents older than the password use a key made from the uid (version `true`).
   // It is always loaded, so an interrupted migration can still read them.
@@ -114,7 +113,7 @@ export async function resetRepositories(uid: string, secretHash?: Hash | null): 
   });
   
   await Promise.all(toWait);
-  balanceSnapshots.start();
+  balanceCache.start();
 
   return instances;
 }
@@ -124,14 +123,14 @@ export function getEncryptor(): Encryptor {
   return repositorieInstances?.encryptor;
 }
 
-export function getBalanceSnapshots(): BalanceSnapshotsRepository {
-  if (!repositorieInstances) throw new Error('getBalanceSnapshots not initialized. Call resetRepositories() first.');
-  return repositorieInstances.balanceSnapshots;
+export function getBalanceCache(): BalanceCacheRepository {
+  if (!repositorieInstances) throw new Error('getBalanceCache not initialized. Call resetRepositories() first.');
+  return repositorieInstances.balanceCache;
 }
 
 export function clearRepositories(): void {
   resetWaiter.reset();
-  repositorieInstances?.balanceSnapshots.stop();
+  repositorieInstances?.balanceCache.stop();
   Object.values(repositorieInstances?.instances ?? {}).forEach((repo: Repositories[RepoName]) => repo.close());
   repositorieInstances = null;
 }
@@ -161,6 +160,13 @@ export async function waitUntilReady(...names: RepoName[]): Promise<void> {
   if (toWait.length === 0) return;
 
   await Promise.all(toWait.map(name => repos[name].waitUntilReady()));
+}
+
+/** As waitUntilReady(), with what is on this device while the server is read. */
+export async function waitUntilLocal(...names: RepoName[]): Promise<void> {
+  await resetWaiter.wait();
+  const repos = getRepositories();
+  await Promise.all(names.map(name => repos[name].waitUntilLocal()));
 }
 
 export function isAllReady(...names: RepoName[]): boolean {

@@ -4,7 +4,6 @@ import { CollectionStatus, describeCollection, MissingValue } from "@components/
 import { QuickActions } from "@components/QuickActions";
 import { Card } from "@components/ui/card";
 import { CreditCard, Wallet } from "lucide-react";
-import { Skeleton } from "@components/ui/skeleton";
 import {
   Accordion,
   AccordionContent,
@@ -32,13 +31,6 @@ export default function Home({ model }: HomeProps) {
     toAccountTimeline,
     toCreditCardInvoice,
   } = model;
-  const locale = CurrentLangInfo.short;
-  const formatCurrency = (value: number) =>
-    value.toLocaleString(locale, {
-      style: "currency",
-      currency: "BRL",
-      minimumFractionDigits: 2,
-    });
 
   return (
     <div className="max-w-7xl mx-auto p-4 space-y-6 animate-fade-in">
@@ -144,10 +136,8 @@ export default function Home({ model }: HomeProps) {
                       </div>
                       {card.isInvoiceMissing ? (
                         <MissingValue />
-                      ) : !card.invoice && card.invoice !== 0 ? (
-                        <Skeleton className="h-5 w-20" />
                       ) : (
-                        <p className="text-sm font-bold text-foreground">{formatCurrency(card.invoice || 0)}</p>
+                        <BalanceValue value={card.invoice} status="current" className="text-right text-sm font-bold text-foreground" skeletonClassName="h-5 w-20" />
                       )}
                     </button>
                   ))}
@@ -158,10 +148,8 @@ export default function Home({ model }: HomeProps) {
                   <p className="text-xs font-semibold text-muted-foreground">{Lang.visual.home.totalInvoices}</p>
                   {invoicesStatus === "missing" ? (
                     <MissingValue />
-                  ) : totalInvoices === null ? (
-                    <Skeleton className="h-6 w-28" />
                   ) : (
-                    <p className="text-base font-bold text-primary">{formatCurrency(totalInvoices)}</p>
+                    <BalanceValue value={totalInvoices} status="current" className="text-right text-base font-bold text-primary" skeletonClassName="h-6 w-28" />
                   )}
                 </div>
               </div>

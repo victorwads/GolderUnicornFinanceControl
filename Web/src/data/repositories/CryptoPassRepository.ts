@@ -8,6 +8,7 @@ import { Collections } from '../firebase/Collections';
 import { Progress } from '../crypt/progress';
 import Encryptor, { Hash } from '../crypt/Encryptor';
 import RepositoryWithCrypt from './RepositoryWithCrypt';
+import { readUserDocument } from './userDocument';
 import getRepositories, { getEncryptor, RepoName, waitUntilReady } from './';
 
 const encryptCallable = httpsCallable<EncryptPayload, DecryptPayload>(functions, 'cryptoPassEncrypt');
@@ -102,9 +103,11 @@ export default class CryptoPassRepository {
    * Compares the hash with the stored `privateHash`, without touching the active key.
    * Only the string decides: it is AES-GCM, which fails with the wrong key. The encrypted
    * `fullyMigrated` never fails, it just returns some value (false in about 1 of 8 keys).
+   * @param isStart shares the read of the start of the app. Never before writing with the hash: the
+   * password may have been created or changed on another device since.
    */
-  public async checkHash(secretHash: Hash): Promise<HashCheck> {
-    const snap = await getDoc(doc(getFirestore(), Collections.Users, this.uid));
+  public async checkHash(secretHash: Hash, isStart = false): Promise<HashCheck> {
+    const snap = isStart ? await readUserDocument(this.uid) : await getDoc(doc(getFirestore(), Collections.Users, this.uid));
     const data: DocumentData = snap.data() ?? {};
     const stored = data.privateHash;
 

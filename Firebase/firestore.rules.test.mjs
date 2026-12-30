@@ -22,7 +22,7 @@ const run = `rules-test-${Date.now()}`;
 
 const COLLECTIONS = [
   'Categories', 'Accounts', 'AccountsRegistries', 'CreditCards', 'CreditCardRegistries', 'CreditCardInvoices',
-  'GroceriesItems', 'GroceriesProducts', 'RecurrentRegistries', 'BalanceSnapshots', 'AiCalls',
+  'GroceriesItems', 'GroceriesProducts', 'RecurrentRegistries', 'BalanceCache', 'AiCalls',
 ];
 
 const users = {};

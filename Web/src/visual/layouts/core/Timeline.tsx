@@ -47,6 +47,7 @@ export default function Timeline({ model, embedded = false }: TimelineProps) {
     toggleSearch,
     timelineData,
     summary,
+    balance,
     areTotalsMissing,
     balanceStatus,
     isLoading,
@@ -127,7 +128,7 @@ export default function Timeline({ model, embedded = false }: TimelineProps) {
             <div>
               <p className="text-xs text-muted-foreground mb-1">{texts.summaryBalanceLabel}</p>
               <BalanceValue
-                value={summary?.balance}
+                value={balance}
                 status={balanceStatus}
                 className="text-2xl font-bold text-foreground"
                 skeletonClassName="h-8 w-32"
@@ -576,7 +577,8 @@ export interface TimelineViewModel {
   toggleSearch: () => void;
   timelineData: TimelineData | null;
   /** The balance is null until it is known. */
-  summary: { income: number; expense: number; balance: number | null } | null;
+  summary: { income: number; expense: number } | null;
+  balance: number | null;
   /** Entries of the period are missing, so the income and the expenses cannot be shown. */
   areTotalsMissing: boolean;
   balanceStatus: BalanceStatus;

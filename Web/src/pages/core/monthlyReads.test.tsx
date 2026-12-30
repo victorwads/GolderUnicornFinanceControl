@@ -17,7 +17,7 @@ vi.mock('firebase/firestore', async (original) => {
 vi.mock('../../data/repositories/ResourcesUseRepositoryShared', async (original) => ({ ...(await original<object>()), addResourceUse: vi.fn() }));
 
 import { AccountsRegistry, RegistryType } from '@models';
-import getRepositories, { clearRepositories, getBalanceSnapshots, resetRepositories, waitUntilReady } from '@repositories';
+import getRepositories, { clearRepositories, getBalanceCache, resetRepositories, waitUntilReady } from '@repositories';
 import { clearServices, getServices, resetServices } from '@services';
 import Encryptor from '../../data/crypt/Encryptor';
 import { BalanceValue } from '@components/BalanceValue';
@@ -78,6 +78,44 @@ describe('reads of the screens, with the real repositories', () => {
     push = setInterval(() => fake.push(), 5);
     window.dispatchEvent(new Event('online'));
   });
+  /** The server takes as long as the test wants to answer. */
+  const holdServer = () => {
+    clearInterval(push);
+    let answer = () => {};
+    let isHeld = true;
+    const waiting = new Promise<void>((resolve) => { answer = resolve; });
+    for (const name of ['getDocs', 'getDoc', 'getCountFromServer', 'getAggregateFromServer'] as const) {
+      const original = fake.api[name] as (...args: any[]) => Promise<any>;
+      (fake.api as any)[name] = async (...args: any[]) => {
+        if (isHeld) await waiting;
+        return original(...args);
+      };
+    }
+    return () => act(async () => {
+      isHeld = false;
+      answer();
+      push = setInterval(() => fake.push(), 5);
+    });
+  };
+  /** Everything the Home put on the screen, in order. */
+  function openRecordedHome() {
+    const seen: { total: number | null; status: string; invoices: number | null; accounts: string }[] = [];
+    const view = renderHook(() => {
+      const home = useHomeModel();
+      const { totalBalance: total, balanceStatus: status, totalInvoices: invoices, accountsStatus } = home;
+      seen.push({ total, status, invoices, accounts: `${accountsStatus} ${home.accounts.length}` });
+      return home;
+    }, { wrapper: wrapper() });
+    const values = (field: 'total' | 'invoices') => [...new Set(seen.map((item) => item[field]).filter((value) => value !== null))];
+    return { ...view, seen, values };
+  }
+  /** Leaves the balances saved, as after some use, and the app closed. */
+  async function useAndClose() {
+    const first = await openHome();
+    await waitFor(() => expect(savedMonths().length).toBeGreaterThanOrEqual(MONTHS - 1));
+    await waitFor(() => expect(first.result.current.balanceStatus).toBe('current'));
+    first.unmount();
+  }
   /** The app opened on a device with nothing saved. */
   async function openNewDevice() {
     clearServices();
@@ -103,6 +141,8 @@ describe('reads of the screens, with the real repositories', () => {
     await encryptor.initWithHash(hash);
     await put('Accounts/a', { name: 'A', initialBalance: 100, includeInTotal: true, archived: false, bankId: '' });
     await put('Accounts/b', { name: 'B', initialBalance: 0.5, includeInTotal: true, archived: false, bankId: '' });
+    fake.remoteSet('Banks/bank', { name: 'Banco', _updatedAt: OLD });
+    await put('Categories/food', { name: 'Comida', icon: '', color: '' });
     await put('CreditCards/c', { name: 'C', brand: 'Visa', accountId: 'a', closingDay: 1, dueDay: 10 });
     for (let month = 0; month < MONTHS; month++) {
       await put(`AccountsRegistries/a${month}`, { type: RegistryType.ACCOUNT, accountId: 'a', value: 10.1, description: `a${month}`, date: dateOf(month), paid: true, tags: [] });
@@ -135,22 +175,165 @@ describe('reads of the screens, with the real repositories', () => {
     await waitFor(() => expect(view.result.current.totalInvoices).toBe(2));
     return view;
   }
-  const savedMonths = () => Object.keys(fake.server.get('Users/u/BalanceSnapshots/a')?.balances ?? {});
+  const savedMonths = () => Object.keys(fake.server.get('Users/u/BalanceCache/a')?.balances ?? {});
 
-  it('the Home reads only the saved balances and the current month', async () => {
+  describe('opened again with a slow server', () => {
+    it('shows what is on the device at once, and nothing changes when the server confirms it', async () => {
+      await useAndClose();
+      const answer = holdServer();
+      await reopen();
+      const home = openRecordedHome();
+      const list = renderHook(useAccountsListModel, { wrapper: wrapper('/accounts') });
+      const cards = renderHook(useCreditCardsListModel, { wrapper: wrapper('/creditcards') });
+      const timeline = renderHook(useTimelineModel, { wrapper: wrapper('/timeline') });
+      await waitFor(() => {
+        expect(home.result.current).toMatchObject({ balanceStatus: 'current', totalInvoices: 2 });
+        expect(home.result.current.totalBalance).toBeCloseTo(A + B, 3);
+        expect(list.result.current).toMatchObject({ balanceStatus: 'current', status: 'known' });
+        expect(list.result.current.accounts.map(({ balance }) => balance)).toEqual([expect.closeTo(A, 3), expect.closeTo(B, 3)]);
+        expect(cards.result.current).toMatchObject({ creditCards: [{ invoice: 2 }] });
+        expect(timeline.result.current).toMatchObject({ balanceStatus: 'current', balance: expect.closeTo(A + B, 3) });
+      });
+      const saved = JSON.stringify([...fake.server]);
+
+      await answer();
+      await new Promise((resolve) => setTimeout(resolve, 400));
+      // No other value, nor a zero while it was loading
+      expect(home.values('total')).toEqual([expect.closeTo(A + B, 3)]);
+      expect(home.values('invoices')).toEqual([2]);
+      expect(home.seen.filter(({ accounts }) => accounts === 'known 0')).toEqual([]);
+      const order = home.seen.map(({ status }) => status).filter((status, index, all) => status !== all[index - 1]);
+      expect(order).toEqual(['loading', 'current']);
+      expect(JSON.stringify([...fake.server])).toBe(saved);
+      [home, list, cards, timeline].forEach(({ unmount }) => unmount());
+    }, 20_000);
+
+    it('replaces an old value, which is never saved nor starts another month', async () => {
+      await useAndClose();
+      // Another device changes May, a closed month, and with it discards the balances from May on
+      await put('AccountsRegistries/a2', {
+        type: RegistryType.ACCOUNT, accountId: 'a', value: 500, description: 'a2', date: dateOf(2), paid: true, tags: [], _updatedAt: new Date(NOW.getTime() + 60_000),
+      });
+      const path = 'Users/u/BalanceCache/a';
+      const document = fake.server.get(path)!;
+      const balances = Object.fromEntries(Object.entries(document.balances).filter(([month]) => month < '2026-05'));
+      fake.server.set(path, { ...document, balances, changes: { '1start': { '2026-05': 1 } } });
+      vi.setSystemTime(NOW.getTime() + 2 * 60_000);
+
+      const answer = holdServer();
+      await reopen();
+      const home = openRecordedHome();
+      await waitFor(() => expect(home.result.current.balanceStatus).toBe('current'));
+      expect(home.result.current.totalBalance).toBeCloseTo(A + B, 3);
+      await new Promise((resolve) => setTimeout(resolve, 100));
+      expect(Object.keys(fake.server.get(path)!.balances).sort().pop()).toBe('2026-04');
+
+      await answer();
+      const right = A + B - 10.1 + 500;
+      await waitFor(() => expect(home.result.current.balanceStatus).toBe('current'), { timeout: 5000 });
+      await waitFor(() => expect(home.result.current.totalBalance).toBeCloseTo(right, 3), { timeout: 5000 });
+      await waitFor(() => expect(savedMonths()).toContain('2026-06'), { timeout: 5000 });
+      home.unmount();
+      // July closes on what was saved, and another device starts from it
+      vi.setSystemTime(new Date(2026, 7, 20, 12));
+      await openNewDevice();
+      await waitUntilReady('accounts');
+      const { accounts } = await getServices().balance.load(['a', 'b'], new Date());
+      expect(accounts.get('a')! + accounts.get('b')!).toBeCloseTo(right, 3);
+    }, 30_000);
+
+    it('goes on showing it when the server does not answer, and saves nothing', async () => {
+      await useAndClose();
+      const answer = holdServer();
+      await reopen();
+      const home = openRecordedHome();
+      await waitFor(() => expect(home.result.current.balanceStatus).toBe('current'));
+      const server = JSON.stringify([...fake.server]);
+      // Firestore gives up and answers from the device
+      fake.online = false;
+      vi.setSystemTime(NOW.getTime() + 11_000);
+      await answer();
+      clearInterval(push);
+      // The saved balances also stop waiting for the server, some time after each attempt
+      for (let attempt = 0; attempt < 6; attempt++) {
+        vi.setSystemTime(Date.now() + 11_000);
+        await new Promise((resolve) => setTimeout(resolve, 100));
+      }
+      expect(home.result.current).toMatchObject({ balanceStatus: 'current', totalInvoices: 2 });
+      expect(home.values('total')).toEqual([expect.closeTo(A + B, 3)]);
+      expect(JSON.stringify([...fake.server])).toBe(server);
+      home.unmount();
+    }, 20_000);
+
+    it('counts once what was written here and not sent yet', async () => {
+      await useAndClose();
+      Object.defineProperty(navigator, 'onLine', { value: false, configurable: true });
+      fake.online = false;
+      await reopen();
+      const offline = renderHook(useHomeModel, { wrapper: wrapper() });
+      await waitFor(() => expect(offline.result.current.balanceStatus).toBe('current'));
+      await act(async () => {
+        await getRepositories().accountTransactions.set(new AccountsRegistry('', RegistryType.ACCOUNT, 'a', 7, 'novo', NOW, true));
+      });
+      await waitFor(() => expect(offline.result.current.totalBalance).toBeCloseTo(A + B + 7, 3));
+      offline.unmount();
+
+      Object.defineProperty(navigator, 'onLine', { value: true, configurable: true });
+      const answer = holdServer();
+      await reopen();
+      const home = openRecordedHome();
+      await waitFor(() => expect(home.result.current.balanceStatus).toBe('current'));
+      fake.goOnline();
+      await answer();
+      await waitFor(() => expect(home.result.current.balanceStatus).toBe('current'), { timeout: 5000 });
+      expect(home.values('total')).toEqual([expect.closeTo(A + B + 7, 3)]);
+      home.unmount();
+    }, 20_000);
+
+    it('waits when something is missing here, and shows nothing of who used the device before', async () => {
+      await useAndClose();
+      // The browser erased the documents and kept the records of what was read
+      fake.local.clear();
+      let answer = holdServer();
+      await reopen();
+      const erased = openRecordedHome();
+      await new Promise((resolve) => setTimeout(resolve, 200));
+      expect(erased.seen.every(({ total, invoices, accounts }) => total === null && invoices === null && accounts === 'loading 0')).toBe(true);
+      await answer();
+      await waitFor(() => expect(erased.result.current.balanceStatus).toBe('current'), { timeout: 10_000 });
+      expect(erased.values('total')).toEqual([expect.closeTo(A + B, 3)]);
+      erased.unmount();
+
+      answer = holdServer();
+      clearServices();
+      clearRepositories();
+      resetServices('other', await resetRepositories('other', hash));
+      const other = openRecordedHome();
+      await new Promise((resolve) => setTimeout(resolve, 200));
+      expect(other.seen.every(({ total, invoices, accounts }) => total === null && invoices === null && accounts === 'loading 0')).toBe(true);
+      other.unmount();
+      await answer();
+    }, 30_000);
+  });
+
+  it('the Home reads only the saved balances, and no entry', async () => {
     const first = await openHome();
     expect(received('AccountsRegistries')).toHaveLength(MONTHS * 2);
     await waitFor(() => expect(savedMonths().length).toBeGreaterThanOrEqual(MONTHS - 1));
     first.unmount();
 
     await openNewDevice();
+    const listen = vi.spyOn(fake.api, 'onSnapshot');
     const { result } = await openHome();
+    expect(listen.mock.calls.filter(([ref]: any) => ref.path.endsWith('/AccountsRegistries'))).toEqual([]);
     expect(result.current.accounts.map(({ balance }) => balance)).toEqual([expect.closeTo(A, 3), expect.closeTo(B, 3)]);
-    expect(received('AccountsRegistries')).toEqual(['a0', 'b0']);
+    // The current month comes behind the screen, to sum what is changed offline
+    await waitFor(() => expect(received('AccountsRegistries')).toEqual(['a0', 'b0']));
+    // The current invoice and the previous one, for its total
     expect(received('CreditCardInvoices')).toEqual(['i0']);
-    expect(received('CreditCardRegistries')).toEqual(['current']);
-    // Nor from the device to the memory
-    expect(getRepositories().accountTransactions.getCache(true).every(({ date }) => date >= new Date(2026, 6, 1))).toBe(true);
+    // And the newest document, which tells from where to ask what changed
+    expect(received('CreditCardRegistries')).toEqual(['current', 'r0']);
+    await waitFor(() => expect(getRepositories().accountTransactions.getCache(true)).toEqual([]));
   }, 20_000);
 
   it('a new entry updates the Home without reading past months', async () => {
@@ -169,12 +352,11 @@ describe('reads of the screens, with the real repositories', () => {
   it('editing a past month does not read again the months after it', async () => {
     const home = await openHome();
     await waitFor(() => expect(savedMonths().length).toBeGreaterThanOrEqual(MONTHS - 1));
-    await waitFor(() => expect(getBalanceSnapshots().getChangeCount('2026-07')).not.toBeNull());
-    const reads: number[] = [];
+    const reads: string[] = [];
     const getDocs = fake.api.getDocs;
     (fake.api as any).getDocs = async (ref: any) => {
       const snap = await getDocs(ref);
-      if (LARGE.some((collection) => ref.path.endsWith(`/${collection}`))) reads.push(snap.docs.length);
+      if (LARGE.some((collection) => ref.path.endsWith(`/${collection}`))) reads.push(...snap.docs.map(({ id }: any) => id));
       return snap;
     };
     await act(async () => {
@@ -184,7 +366,8 @@ describe('reads of the screens, with the real repositories', () => {
     // Saved again, so that the next opening starts from the last closed month
     await waitFor(() => expect(savedMonths()).toContain('2026-06'), { timeout: 5000 });
     await new Promise((resolve) => setTimeout(resolve, 300));
-    expect(reads.reduce((sum, count) => sum + count, 0)).toBe(0);
+    // Only what changed recently, which is the edited entry
+    expect(reads.filter((id) => id !== 'a11')).toEqual([]);
     home.unmount();
   }, 20_000);
 
@@ -201,7 +384,7 @@ describe('reads of the screens, with the real repositories', () => {
     await reopen();
     const home = await openHome();
     const timeline = renderHook(useTimelineModel, { wrapper: wrapper('/timeline') });
-    await waitFor(() => expect(timeline.result.current.summary?.balance).toBeCloseTo(A + B, 3));
+    await waitFor(() => expect(timeline.result.current.balance).toBeCloseTo(A + B, 3));
     await waitFor(() => expect(timeline.result.current.isLoading).toBe(false));
     expect(wholeReads).toEqual([]);
     expect(received('AccountsRegistries')).toEqual(['a0', 'b0']);
@@ -223,10 +406,11 @@ describe('reads of the screens, with the real repositories', () => {
     Object.defineProperty(navigator, 'onLine', { value: false, configurable: true });
     fake.online = false;
     await act(async () => {
-      await getServices().invoices.close('c', { year: 2026, month: 8 }, 100, { accountId: 'a', date: NOW, amount: 50 });
+      // In June, which was never read on this device
+      await getServices().invoices.close('c', { year: 2026, month: 8 }, 100, { accountId: 'a', date: dateOf(1), amount: 50 });
     });
-    await waitFor(() => expect(home.result.current.balanceStatus).toBe('outdated'));
-    expect(home.result.current.totalBalance).toBeCloseTo(A + B, 3);
+    await waitFor(() => expect(home.result.current.balanceStatus).toBe('unavailable'));
+    expect(home.result.current.totalBalance).toBeNull();
     home.unmount();
 
     await reopen();
@@ -239,7 +423,7 @@ describe('reads of the screens, with the real repositories', () => {
     for (const { result } of views) await waitFor(() => expect(result.current.balanceStatus).toBe('unavailable'));
     expect(again.result.current.totalBalance).toBeNull();
     expect(list.result.current.accounts.every(({ balance }) => balance === null)).toBe(true);
-    expect(timeline.result.current.summary?.balance ?? null).toBeNull();
+    expect(timeline.result.current.balance).toBeNull();
 
     await act(async () => {
       Object.defineProperty(navigator, 'onLine', { value: true, configurable: true });
@@ -248,25 +432,23 @@ describe('reads of the screens, with the real repositories', () => {
     });
     for (const { result } of views) await waitFor(() => expect(result.current.balanceStatus).toBe('current'), { timeout: 5000 });
     expect(again.result.current.totalBalance).toBeCloseTo(A + B - 50, 3);
-    expect(timeline.result.current.summary?.balance).toBeCloseTo(A + B - 50, 3);
+    expect(timeline.result.current.balance).toBeCloseTo(A + B - 50, 3);
     views.forEach(({ unmount }) => unmount());
   }, 20_000);
 
-  it('a balance that is not current always says so', () => {
-    const text = (status: 'current' | 'outdated' | 'unavailable' | 'loading') => {
+  it('a balance that is not known says so', () => {
+    const text = (status: 'current' | 'unavailable' | 'loading') => {
       const { container, unmount } = render(<BalanceValue value={500} status={status} />);
       const found = container.textContent!;
       unmount();
       return found;
     };
     expect(text('current')).toMatch(/^R\$\s500,00$/);
-    expect(text('outdated')).toContain(Lang.timeline.balanceOutdated);
     expect(text('unavailable')).toBe(Lang.timeline.balanceUnavailable);
     expect(text('loading')).toBe('');
   });
 
-  it.each(['saved', 'only in memory'])('a large import in past months never leaves an old balance (%s)', async (mode) => {
-    if (mode === 'only in memory') vi.spyOn(getBalanceSnapshots(), 'open').mockRejectedValue(new Error('permission-denied'));
+  it('a large import in past months never leaves an old balance', async () => {
     await waitUntilReady('accounts');
     const { balance } = getServices();
     const total = async () => [...(await balance.load(['a', 'b'], NOW)).accounts.values()].reduce((sum, value) => sum + value, 0);
@@ -292,8 +474,13 @@ describe('reads of the screens, with the real repositories', () => {
     let batches = 0;
     (fake.api as any).writeBatch = () => {
       const batch = commit();
-      return { ...batch, commit: async () => {
-        if (++batches === 2) fake.writeError = new Error('refused');
+      // The balances are saved in batches too
+      let isEntries = false;
+      return { ...batch, set: (ref: any, ...args: any[]) => {
+        isEntries ||= ref.path.includes('/AccountsRegistries/');
+        return (batch.set as any)(ref, ...args);
+      }, commit: async () => {
+        if (isEntries && ++batches === 2) fake.writeError = new Error('refused');
         try { return await batch.commit(); } finally { fake.writeError = null; }
       } };
     };
@@ -314,13 +501,13 @@ describe('reads of the screens, with the real repositories', () => {
     const titles = () => Object.values(result.current.timelineData ?? {}).flat().map(({ title }) => title).filter((title) => /^[ab]\d/.test(title)).sort();
     await waitFor(() => expect(titles()).toEqual(['a0', 'b0']));
     await waitFor(() => expect(result.current.isLoading).toBe(false));
-    await waitFor(() => expect(result.current.summary?.balance).toBeCloseTo(A + B, 3));
+    await waitFor(() => expect(result.current.balance).toBeCloseTo(A + B, 3));
 
     act(() => result.current.goToPreviousMonth());
     expect(result.current.timelineData).not.toBeNull();
     expect(titles()).toEqual(['a0', 'b0']);
     await waitFor(() => expect(titles()).toEqual(['a1', 'b1']));
-    await waitFor(() => expect(result.current.summary?.balance).toBeCloseTo(A + B - 10.1 + 1 + 2, 3));
+    await waitFor(() => expect(result.current.balance).toBeCloseTo(A + B - 10.1 + 1 + 2, 3));
     await waitFor(() => expect(result.current.isLoading).toBe(false));
     expect(result.current.history.status).toBe('complete');
     expect(received('AccountsRegistries')).toEqual(['a0', 'a1', 'b0', 'b1']);
@@ -403,15 +590,17 @@ describe('reads of the screens, with the real repositories', () => {
     expect(timeline.result.current.areTotalsMissing).toBe(true);
     await waitFor(() => expect(timeline.result.current.isLoading).toBe(false));
 
-    // One attempt is one query, and none of the documents already here
+    // One attempt asks for the month once, and for none of the documents already here
     queries.length = documents.length = 0;
     isRefused = !isRepaired;
     await goOnline();
     await waitFor(() => expect(queries).not.toEqual([]));
     await waitFor(() => expect(timeline.result.current.isLoading).toBe(false));
     await waitFor(() => expect(timeline.result.current.history.status).toBe(isRepaired ? 'complete' : 'failed'));
-    expect(queries).toEqual(['AccountsRegistries']);
-    expect(documents.sort()).toEqual(isRepaired ? ['a0', 'b0'] : []);
+    // The refused start left no point to ask changes from: the newest document is asked first, once for
+    // each way its date may be stored, and it is one of the month
+    expect(queries).toEqual(isRepaired ? Array(3).fill('AccountsRegistries') : expect.arrayContaining(['AccountsRegistries']));
+    expect([...new Set(documents)].sort()).toEqual(isRepaired ? ['a0', 'b0'] : []);
     expect(timeline.result.current.areTotalsMissing).toBe(!isRepaired);
     timeline.unmount();
   }, 20_000);

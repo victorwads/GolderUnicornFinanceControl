@@ -156,8 +156,9 @@ it("a new attempt reads only what is missing of the month", async () => {
     await act(async () => result.current.retry());
     await waitFor(() => expect(result.current.status).toBe("ready"));
     expect(sent()).toEqual(expected);
-    // The missing part, and in each collection what changed recently
-    expect(queries).toBeLessThanOrEqual(3);
+    // The missing part, and in each collection what changed recently. While a collection was never answered,
+    // the newest document is asked first instead, once for each way its date may be stored
+    expect(queries).toBeLessThanOrEqual(4);
   }
   expect(result.current.summary?.spent).toBe(15);
 });

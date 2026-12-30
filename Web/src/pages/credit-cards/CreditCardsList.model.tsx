@@ -2,7 +2,7 @@ import { useEffect, useState } from "react";
 import { useNavigate, useParams } from "react-router-dom";
 
 import { toast } from "@hooks/use-toast";
-import getRepositories, { waitUntilReady } from "@repositories";
+import getRepositories, { waitUntilLocal } from "@repositories";
 import { useCollectionStatus } from "@pages/core/useCollectionStatus";
 import { watchCurrentInvoices } from "./watchCurrentInvoices";
 import {
@@ -64,10 +64,13 @@ function toVisualCreditCards(): Omit<CreditCard, "invoice">[] {
 export function useCreditCardsListModel(): CreditCardsListViewModel {
   const router = useNavigate();
   const { id } = useParams<{ id?: string }>();
-  const [creditCards, setCreditCards] = useState<Omit<CreditCard, "invoice">[]>([]);
+  /** Null until they are read. */
+  const [stored, setCreditCards] = useState<Omit<CreditCard, "invoice">[] | null>(null);
+  const creditCards = stored ?? [];
   const [invoices, setInvoices] = useState<Map<string, number | null>>(new Map());
   const [showArchived, setShowArchived] = useState(false);
-  const status = useCollectionStatus("creditCards");
+  const collection = useCollectionStatus("creditCards");
+  const status = collection === "known" && !stored ? "loading" : collection;
 
   useEffect(() => {
     let active = true;
@@ -79,13 +82,15 @@ export function useCreditCardsListModel(): CreditCardsListViewModel {
     };
 
     const load = async () => {
-      await waitUntilReady("creditCards");
+      await waitUntilLocal("creditCards");
       if (!active) return;
 
       sync();
       dispose = [
         getRepositories().creditCards.addUpdatedEventListenner(sync),
-        watchCurrentInvoices((current) => setInvoices(new Map([...current].map(([id, invoice]) => [id, invoice && invoice.total])))),
+        watchCurrentInvoices((current) => {
+          setInvoices(new Map([...current].map(([id, invoice]) => [id, invoice && invoice.total])));
+        }),
       ];
     };
 

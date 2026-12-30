@@ -1,10 +1,13 @@
+import type { Timestamp } from "firebase/firestore";
 import { Data, DocRef, FakeFirestore, mergeData, Ref, store } from "./fakeFirestore";
 
 type Operation = [path: string, data: Data | null, merge: boolean];
 type Write = { operations: Operation[]; resolve: () => void };
 type Listener = { ref: Ref; next: (snap: any) => void; known: Map<string, Data>; metadata?: string };
 
-const apply = (base: Data | undefined, [, data, merge]: Operation) => data ? mergeData(merge ? base : undefined, data) : undefined;
+const apply = (base: Data | undefined, [, data, merge]: Operation, time?: Timestamp) => (
+  data ? mergeData(merge ? base : undefined, data, time) : undefined
+);
 const wait = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 
 /**
@@ -101,9 +104,10 @@ export class FakeDevice extends FakeFirestore {
 
   private send() {
     for (let write = this.queue[0]; write; write = this.queue[0]) {
+      const time = this.now();
       for (const operation of write.operations) {
         const [path] = operation;
-        const data = apply(this.server.get(path), operation);
+        const data = apply(this.server.get(path), operation, time);
         if (data) this.server.set(path, data);
         else this.server.delete(path);
       }

@@ -147,7 +147,7 @@ describe("reads of the AI conversations", () => {
   it("removes also the conversations that were never loaded", async () => {
     await repository.deleteAll();
 
-    expect([...fake.server.keys()]).toEqual([]);
+    expect([...fake.server.keys()]).toEqual(["Users/u/AiCalls/_wiped"]);
     expect(repository.getHistory()).toEqual({ items: [], hasMore: false });
   });
 });

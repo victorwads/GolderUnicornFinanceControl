@@ -397,7 +397,9 @@ export function useTimelineImportModel(): TimelineImportViewModel {
   const createRegistry = (entry: ImportEntry, importType: ImportType): AccountsRegistry | CreditCardRegistry => {
     const { identity, previewId, transaction: { amount, date, description, fitId } } = entry;
     const key = `${importType} ${targetId} ${previewId}`;
-    const id = importIds.current.get(key) ?? crypto.randomUUID();
+    // An id of the repository tells it the entry is new: the saved balances of before it stay
+    const repository = importType === "account" ? repositories.accountTransactions : repositories.creditCardsTransactions;
+    const id = importIds.current.get(key) ?? repository.newId();
     importIds.current.set(key, id);
     const info = { source: "ofx", fileName: state.fileName, fitId: fitId ?? null, identity };
 

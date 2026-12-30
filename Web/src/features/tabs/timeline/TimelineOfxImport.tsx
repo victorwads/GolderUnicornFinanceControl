@@ -291,7 +291,7 @@ const TimelineOfxImport = ({
 
       acc.push(
         new AccountsRegistry(
-          crypto.randomUUID(),
+          accountRegistries.newId(),
           RegistryType.ACCOUNT,
           accountId,
           value,
@@ -328,7 +328,7 @@ const TimelineOfxImport = ({
         const normalizedAmount = Math.round(Math.abs(amount) * 100) / 100;
         const { month, year } = resolveInvoiceReference(date, card);
         return new CreditCardRegistry(
-          crypto.randomUUID(),
+          creditCardsRegistries.newId(),
           card.id,
           month,
           year,

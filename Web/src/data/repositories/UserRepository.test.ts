@@ -22,7 +22,7 @@ const USER = "Users/u";
 let fake: FakeFirestore;
 let encryptor: Encryptor;
 let user: UserRepository;
-const clear = vi.fn(async () => {});
+const deleteAll = vi.fn(async () => {});
 const saved = async () => encryptor.decrypt(fake.server.get(USER)!);
 
 /** The storage is of the device; the server is the same. */
@@ -31,7 +31,7 @@ async function openDevice(day?: number) {
   if (day) localStorage.setItem("guapp_financeDay", String(day));
   user = new UserRepository();
   user.config(encryptor);
-  user.setBalanceSnapshots({ clear } as any);
+  user.setBalanceCache({ deleteAll } as any);
   await user.reset("u");
 }
 
@@ -42,7 +42,7 @@ beforeEach(async () => {
   encryptor = new Encryptor(1);
   await encryptor.initWithPass("password");
   fake.remoteSet(USER, await encryptor.encrypt({ onboardingDone: true }));
-  clear.mockClear();
+  deleteAll.mockClear();
   vi.spyOn(console, "error").mockImplementation(() => {});
 });
 afterEach(() => { vi.useRealTimers(); vi.restoreAllMocks(); });
@@ -63,7 +63,7 @@ describe("financial month of the person", () => {
     await user.setFinancialMonth({ day: 14, mode: "next" });
     expect(await saved()).toMatchObject({ financeDay: 14, financeMode: "next" });
     expect(readLocalFinancialMonth()).toMatchObject({ day: 14, mode: "next" });
-    expect(clear).toHaveBeenCalledTimes(1);
+    expect(deleteAll).toHaveBeenCalledTimes(1);
   });
 
   it("changes nothing when the server refuses or does not answer", async () => {
@@ -78,18 +78,18 @@ describe("financial month of the person", () => {
     await vi.advanceTimersByTimeAsync(11_000);
     await rejection;
     expect(readLocalFinancialMonth().day).toBe(15);
-    expect(clear).not.toHaveBeenCalled();
+    expect(deleteAll).not.toHaveBeenCalled();
     await expect(user.setFinancialMonth({ day: 31, mode: "start" })).rejects.toThrow("Invalid");
   });
 
   it("erases the balances later when that was interrupted", async () => {
     await openDevice(15);
     await user.getFinancialMonth();
-    clear.mockRejectedValueOnce(new Error("closed"));
+    deleteAll.mockRejectedValueOnce(new Error("closed"));
     await user.setFinancialMonth({ day: 14, mode: "start" });
     await user.getFinancialMonth();
-    expect(clear).toHaveBeenCalledTimes(2);
+    expect(deleteAll).toHaveBeenCalledTimes(2);
     await user.getFinancialMonth();
-    expect(clear).toHaveBeenCalledTimes(2);
+    expect(deleteAll).toHaveBeenCalledTimes(2);
   });
 });

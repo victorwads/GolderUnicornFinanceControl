@@ -2,7 +2,7 @@ import { useEffect, useState } from "react";
 import { useNavigate, useParams } from "react-router-dom";
 
 import { toast } from "@hooks/use-toast";
-import getRepositories, { waitUntilReady } from "@repositories";
+import getRepositories, { waitUntilLocal } from "@repositories";
 import { useCollectionStatus } from "@pages/core/useCollectionStatus";
 import { getBalanceStatus, getServices } from "@services";
 import type { BalanceStatus } from "@components/BalanceValue";
@@ -30,11 +30,14 @@ function toVisualAccounts(accounts: WithInfoAccount[]): Omit<Account, "balance">
 export function useAccountsListModel(): AccountsListViewModel {
   const router = useNavigate();
   const { id } = useParams<{ id?: string }>();
-  const [accounts, setAccounts] = useState<Omit<Account, "balance">[]>([]);
+  /** Null until they are read. */
+  const [stored, setAccounts] = useState<Omit<Account, "balance">[] | null>(null);
+  const accounts = stored ?? [];
   const [balances, setBalances] = useState<Map<string, number> | null>(null);
   const [balanceStatus, setBalanceStatus] = useState<BalanceStatus>("loading");
   const [showArchived, setShowArchived] = useState(false);
-  const status = useCollectionStatus("accounts");
+  const collection = useCollectionStatus("accounts");
+  const status = collection === "known" && !stored ? "loading" : collection;
 
   useEffect(() => {
     let active = true;
@@ -46,7 +49,7 @@ export function useAccountsListModel(): AccountsListViewModel {
     };
 
     const load = async () => {
-      await waitUntilReady("banks", "accounts");
+      await waitUntilLocal("banks", "accounts");
       if (!active) return;
 
       sync();

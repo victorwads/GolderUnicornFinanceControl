@@ -117,8 +117,7 @@ export default class ResourcesUseRepository extends BaseRepository<ResourcesUseM
         id: this.safeUserId,
         ...incrementUseValues(this.toSendCache),
       } as ResourcesUseModel,
-      true,
-      false
+      true
     );
     this.clearSendCache();
   }
